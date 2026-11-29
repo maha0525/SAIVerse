@@ -230,7 +230,7 @@ def test_playbook_names_come_from_builtin_files_and_the_main_db(tmp_path):
     names, complete = known_playbook_names(main)
     assert complete
     assert "world_made_flow" in names
-    # builtin_data/playbooks/ の public と archive の両方
+    # builtin_data/playbooks/ のファイルと、退役した Playbook の名前の両方
     assert {"novel_writing", "memory_research"} <= names
     assert "world_made_flow" not in known_playbook_names(None)[0]
     # 本体 DB が無いのは欠けではない (世界にその名前が無い)

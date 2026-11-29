@@ -748,17 +748,43 @@ def _builtin_playbooks_dir() -> Path:
     return Path(__file__).resolve().parents[1] / "builtin_data" / "playbooks"
 
 
+#: builtin_data/playbooks/archive/ にあった、退役した Playbook の ``name``。
+#: archive のファイルは 2026-11 に削除された (v0.3.37)。古い記録にはこれらの名前を
+#: 含む行が残っているので、規則 3 が同じ行に当たり続けるように、名前だけをここに残す。
+#: 中身は削除の直前のコミットの archive/*.json の ``name`` (20 ファイル、17 種類)。
+RETIRED_BUILTIN_PLAYBOOK_NAMES: FrozenSet[str] = frozenset({
+    "autonomy_creation",
+    "autonomy_memory_organization",
+    "autonomy_web_research",
+    "deep_research",
+    "deep_work",
+    "fragment_organize",
+    "memopedia_edit",
+    "memopedia_note",
+    "memopedia_write",
+    "memory_research",
+    "research_task",
+    "source_chronicle",
+    "source_document",
+    "source_memopedia",
+    "source_messagelog",
+    "source_pdf",
+    "source_web",
+})
+
+
 def known_playbook_names(main_db: Optional[Path] = None) -> Tuple[FrozenSet[str], bool]:
     """規則 3 の「実在する Playbook 名」と、それを欠けなく読めたか。
 
-    builtin_data/playbooks/ (archive も含む) のファイルの ``name`` と、本体 DB の
-    ``playbooks`` 表の ``name`` (読み取り専用で開く)。読めないファイル・本体 DB が
+    builtin_data/playbooks/ のファイルの ``name``、退役した Playbook の名前
+    (:data:`RETIRED_BUILTIN_PLAYBOOK_NAMES`)、本体 DB の ``playbooks`` 表の ``name``
+    (読み取り専用で開く)。読めないファイル・本体 DB が
     あれば、読めた分の名前と ``False`` を返す — 欠けた名前の集合で走査すると、
     規則 3 に当たるはずの行が確認待ちに回る。呼び出し側はその起動で完了の印を
     立てず、次の起動で読み直す (:data:`MARKER_HELD_PLAYBOOK_NAMES`)。本体 DB が
     無い・``playbooks`` 表が無いのは欠けではない (世界にその名前が無い)。
     """
-    names = set()
+    names = set(RETIRED_BUILTIN_PLAYBOOK_NAMES)
     complete = True
     root = _builtin_playbooks_dir()
     try:

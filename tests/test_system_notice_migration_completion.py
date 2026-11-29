@@ -161,7 +161,8 @@ def test_incomplete_playbook_names_hold_the_marker_until_they_can_be_read(
     monkeypatch.setattr(mig, "_builtin_playbooks_dir", lambda: root)
 
     names, complete = mig.known_playbook_names(None)
-    assert names == {"other_flow"} and not complete
+    # 読めたファイルの名前と、退役した Playbook の名前 (ファイルに依らない)
+    assert names == {"other_flow"} | mig.RETIRED_BUILTIN_PLAYBOOK_NAMES and not complete
 
     (result,), _ = run_migration(db_path=None, saiverse_home=tmp_path)
 
