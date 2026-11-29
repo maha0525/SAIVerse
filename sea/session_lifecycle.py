@@ -426,6 +426,7 @@ class SessionLifecycle:
     def _handle_perception_over_budget(
         self, persona, rows_chars: int, total_chars: int, watermarks: Watermarks,
         model_key: Optional[str] = None,
+        *, before_reply: bool = False,
     ) -> bool:
         """入口の事前チェックで「合計は上限超え・会話は圧縮できない」と判定されたときの処置。
 
@@ -444,13 +445,17 @@ class SessionLifecycle:
         前提条件つきの呼び出し) の二つ。**LLM は呼ばない** — 事前チェックが今まで持って
         いた「何も生成しない」性質はそのまま。
 
+        ``before_reply=True`` は返答直前の緊急圧縮経路
+        (:meth:`maybe_run_emergency_precompaction`) からの呼び出しで、短縮後の
+        キャッシュ状態更新において有効期限内の窓を維持する。
+
         Returns: 警告フラグが立ったか (呼び出し側の従来のログ分岐はこの値のまま)。
         """
         if not self._note_perception_over_budget(
             persona, rows_chars, total_chars, watermarks,
         ):
             return False
-        self.reduce_presentation(persona, model_key)
+        self.reduce_presentation(persona, model_key, before_reply=before_reply)
         return True
 
     def get_metabolism_watermarks(
@@ -684,6 +689,69 @@ class SessionLifecycle:
         except Exception as exc:
             LOGGER.warning(
                 "[metabolism] Failed to save folded ranges for %s/%s: %s",
+                persona_id, model_key, exc,
+            )
+        finally:
+            db.close()
+
+    def _update_cache_state_after_presentation_change(
+        self,
+        persona_id: Optional[str],
+        model_key: Optional[str],
+        *,
+        preserve_active_window: bool = False,
+    ) -> None:
+        """提示内容が変わった直後に SessionAnchor の (TTL_SECONDS, UPDATED_AT) を更新する。
+
+        ``reduce_presentation`` が単発実行で実際に head の再生成や知覚データの短縮・
+        操作通知の除外を行ったときに呼ぶ。``ANCHOR_MESSAGE_ID`` と
+        ``FOLDED_RANGES_JSON`` には触らず、Beat ロック外からの呼び出しでも並走する
+        アンカー移動や直近のキャッシュ更新を上書きしないよう条件付き UPDATE (CAS) で
+        書き込む。
+
+        - ``preserve_active_window=False`` (返答後・手動整理・定期監視ワーカー):
+          :meth:`cache_broken_stamp` で失効扱いにする。
+        - ``preserve_active_window=True`` (返答直前の緊急圧縮経路):
+          :meth:`save_folded_ranges` と同じく、その行がキャッシュ有効期限内なら
+          :meth:`cache_fresh_stamp` (現行設定の TTL + 現在時刻) で有効状態を維持し、
+          既に期限切れなら :meth:`cache_broken_stamp` を書き込む。
+        """
+        if not self.manager or not hasattr(self.manager, "SessionLocal"):
+            return
+        if not persona_id or not model_key:
+            return
+        db = self.manager.SessionLocal()
+        try:
+            from database.models import SessionAnchor
+            row = db.query(SessionAnchor).filter_by(
+                PERSONA_ID=persona_id, MODEL_KEY=str(model_key),
+            ).first()
+            if row is None:
+                return
+            if preserve_active_window and self._anchor_entry_is_hot(
+                self._row_to_entry(row), str(model_key), persona_id,
+            ):
+                ttl, updated_at = self.cache_fresh_stamp(model_key, persona_id)
+            else:
+                ttl, updated_at = self.cache_broken_stamp()
+            db.query(SessionAnchor).filter(
+                SessionAnchor.PERSONA_ID == persona_id,
+                SessionAnchor.MODEL_KEY == str(model_key),
+                SessionAnchor.ANCHOR_MESSAGE_ID == row.ANCHOR_MESSAGE_ID,
+                SessionAnchor.UPDATED_AT == row.UPDATED_AT,
+                SessionAnchor.TTL_SECONDS == row.TTL_SECONDS,
+            ).update(
+                {
+                    SessionAnchor.TTL_SECONDS: ttl,
+                    SessionAnchor.UPDATED_AT: updated_at,
+                },
+                synchronize_session=False,
+            )
+            db.commit()
+        except Exception as exc:
+            LOGGER.warning(
+                "[metabolism] Failed to update cache state after presentation "
+                "reduction for %s/%s: %s",
                 persona_id, model_key, exc,
             )
         finally:
@@ -3262,7 +3330,8 @@ class SessionLifecycle:
             # レート制限後のクールダウン中は LLM を伴う処理だけを止める — 会話以外の
             # 知覚データ短縮 (reduce_presentation) は LLM を呼ばないので、
             # 短縮対象があるときだけ走らせる (2026-09-10)。
-            self.reduce_presentation(persona, model_key)
+            # 返答直前の経路なので、有効な窓を同じ Pulse 内で失効させないよう before_reply=True。
+            self.reduce_presentation(persona, model_key, before_reply=True)
             return "skip"
         watermarks = self.get_metabolism_watermarks(persona, model_key)
         if watermarks is None or watermarks.high is None:
@@ -3295,6 +3364,7 @@ class SessionLifecycle:
         rows_chars = stored_message_chars(window.presented)
         if self._handle_perception_over_budget(
             persona, rows_chars, current_chars, watermarks, model_key,
+            before_reply=True,
         ):
             return "skip"
         # ここから先は実際に圧縮する — 機構1 の前進をこの時点で永続化する (上の
@@ -5323,7 +5393,9 @@ class SessionLifecycle:
             # この分岐は「圧縮対象が U に届くまで毎回入る」通常の経路なので、
             # 無条件だと超過が続く間ずっと head の凍結が解除され続け、プロンプト先頭 (head)
             # が毎ターン書き変わる (2026-09-10 レビュー二巡目)。
-            self.reduce_presentation(persona, model_key)
+            self.reduce_presentation(
+                persona, model_key, before_reply=before_reply,
+            )
             if not self._note_perception_over_budget(
                 persona, plan.stored_chars, plan.total_chars, watermarks,
             ):
@@ -5635,7 +5707,9 @@ class SessionLifecycle:
             # LLM を呼ばないので、失敗の巻き添えで止める理由が無い。前提条件つき
             # (短縮・除外対象が無ければ head の再生成ごとスキップする) なので、
             # 再試行のたびにプロンプト先頭 (head) のキャッシュ一致が割れることはない。
-            self.reduce_presentation(persona, model_key)
+            self.reduce_presentation(
+                persona, model_key, before_reply=before_reply,
+            )
             if chronicle_status not in ("ok", "disabled"):
                 message = "記憶の整理を見送りました（Chronicle生成が完了しなかったため、次回に再試行します）"
                 ret = chronicle_status  # "failed" / "deferred" (手動入口の結果報告用)
@@ -5682,15 +5756,24 @@ class SessionLifecycle:
         (fail-open) — Metabolism 本体は既に確定しており、短縮・除外に失敗しても
         提示が従来どおり大きいだけで、失われるものは無い。次の Metabolism がやり直す。
 
-        Returns: 短縮・除外の記録を書けたか。
+        Returns: 短縮・除外によって提示内容が実際に変わったか (境界の前進または部屋の短縮が
+            1 件以上発生し commit できたとき True)。
         """
         adapter = getattr(persona, "sai_memory", None)
         if adapter is None or not getattr(adapter, "is_ready", lambda: False)():
             return False
         try:
-            from sai_memory.presented_reduction import mark_presentation_reductions
+            from sai_memory.presented_reduction import (
+                get_notice_cutoff,
+                mark_presentation_reductions,
+            )
             with adapter._db_lock:
                 try:
+                    prev_cutoff = (
+                        get_notice_cutoff(adapter.conn, model_key)
+                        if (drop_notices and model_key)
+                        else 0
+                    )
                     result = mark_presentation_reductions(
                         adapter.conn, model_key, drop_notices=drop_notices,
                     )
@@ -5710,11 +5793,19 @@ class SessionLifecycle:
             "[metabolism] presentation reduction recorded (persona=%s): %s",
             getattr(persona, "persona_id", "?"), result,
         )
-        return True
+        notices_advanced = bool(
+            drop_notices and model_key
+            and int(result.get("notices_through", 0)) > prev_cutoff
+        )
+        rooms_shrunk = int(result.get("rooms_shrunk", 0)) > 0
+        return notices_advanced or rooms_shrunk
 
     def reduce_presentation(
         self, persona, model_key: Optional[str] = None,
-        *, require_pending: bool = True,
+        *,
+        require_pending: bool = True,
+        before_reply: bool = False,
+        update_cache_state: Optional[bool] = None,
     ) -> bool:
         """head を再生成してから提示を短縮・整理する — reduce_presentation への**唯一の入口**。
 
@@ -5772,7 +5863,24 @@ class SessionLifecycle:
         の回の**head の再生成は走らせる** — あちらは可視化の同期という別の
         仕事で、記憶の読み書きに依らない (短縮・除外処理への便乗でその処理をスキップしない)。
 
-        Returns: 短縮・除外の記録まで進んだか (前提条件が偽 / 読めなかった回は False)。
+        ``update_cache_state`` (既定は ``require_pending`` と同値) が True のときは、
+        実際に提示内容が変わった回 (head の再生成または知覚データの短縮・通知除外が
+        発生した回) に限り :meth:`_update_cache_state_after_presentation_change` で
+        ``SessionAnchor`` の ``(TTL_SECONDS, UPDATED_AT)`` を更新する:
+
+        - 何も変わらなかった回 (短縮対象なし / head 再生成なし・部屋短縮 0 件) は
+          ``SessionAnchor`` に一切触れず、生きているキャッシュの状態をそのまま保つ。
+        - ``before_reply=False`` (返答後・手動整理・定期監視ワーカー) は
+          :meth:`cache_broken_stamp` で失効扱いにする。
+        - ``before_reply=True`` (返答直前の緊急圧縮経路) は有効期限内の行なら
+          :meth:`cache_fresh_stamp` で現行設定の TTL と現在時刻へ更新し、直後の
+          ``resolve_metabolism_anchor`` による §14-2 自動前進で復元直後の窓が同じ
+          Pulse 内で閉じられるのを防ぐ (既に期限切れの行は失効扱いのまま)。
+        - ``require_pending=False`` (古い会話の圧縮や要約表示への再圧縮の後) は直前の
+          :meth:`save_folded_ranges` が既にキャッシュ状態を更新済みなので既定では触らない。
+
+        Returns: 提示内容の変更 (head 再生成または短縮・除外の記録) が成立したか
+            (前提条件が偽 / 読めなかった回・SAIMemory 未 ready の回は False)。
         """
         adapter = getattr(persona, "sai_memory", None)
         memory_ready = (
@@ -5806,6 +5914,7 @@ class SessionLifecycle:
                     getattr(persona, "persona_id", "?"), resolved_model,
                 )
                 return False
+        head_dispatched = False
         head_rebuilt = False
         stale_sections: FrozenSet[str] = frozenset()
         try:
@@ -5823,6 +5932,7 @@ class SessionLifecycle:
             # (2026-09-10 Codex 三巡目の指摘 — 未初期化の True を成功と読むと、
             # head が一度も生成されていない環境で通知だけが除外される)。
             if dispatched and head_pipeline_ready():
+                head_dispatched = True
                 # dispatch が成功しても、Section ごとの capture 失敗は例外に
                 # ならない (古い値の据え置き / 欠損)。**通知を出す Section**
                 # (コア記憶・机・Memopedia 目次・スペル一覧) が一つでも再取得
@@ -5837,11 +5947,25 @@ class SessionLifecycle:
             LOGGER.exception("[dynamic_state] on_metabolism failed")
         if not head_rebuilt:
             self._note_head_not_redrawn(persona, resolved_model, stale_sections)
+        perceptions_changed = (
+            bool(self._reduce_presented_perceptions(
+                persona, resolved_model, drop_notices=head_rebuilt,
+            ))
+            if memory_ready else False
+        )
+        presentation_changed = head_dispatched or perceptions_changed
+        should_update_cache = (
+            require_pending if update_cache_state is None else update_cache_state
+        )
+        if should_update_cache and presentation_changed:
+            self._update_cache_state_after_presentation_change(
+                getattr(persona, "persona_id", None),
+                resolved_model,
+                preserve_active_window=before_reply,
+            )
         if not memory_ready:
             return False
-        return self._reduce_presented_perceptions(
-            persona, resolved_model, drop_notices=head_rebuilt,
-        )
+        return presentation_changed
 
     def _retry_extraction_backlog(
         self,
