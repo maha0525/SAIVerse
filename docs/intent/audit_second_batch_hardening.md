@@ -10,7 +10,7 @@
 
 1. LAN利用は残す。既定はloopback、明示LAN modeでは単一owner認証を必須にする。
 2. 任意absolute pathは禁止し、SAIVerse管理rootとユーザーが明示登録した外部mountだけを許可する。
-3. 暗黙paid fallbackは禁止する。将来はmodel単位の任意fallback chainを実装するが、今回はprocess-global paid固定を止める安全化を先行する。詳細は `model_provider_management.md` の将来Phaseを正典とする。
+3. 暗黙paid fallbackは禁止する。将来はmodel単位の任意fallback chainを実装するが、今回はprocess-global paid固定を止める安全化を先行する。詳細は `model_provider_management.md` の将来Phaseを基準仕様とする。
 4. 未署名third-party Addonは明示警告・確認付きで許可を残す。公式catalogはHTTPS、full object ID、署名を必須とする。
 
 ## 不変条件
@@ -31,7 +31,7 @@ text spell、pre-spell、realtime spell、Playbook node/finalizer、native/MCP t
 
 password、OAuth access/refresh token、provider credentialのAPI応答はmaskと`is_set`に限定する。credentialを任意endpointと組み合わせず、provider recordと接続先policyへ束縛する。
 
-### world backup / restore / updateの正典は一つ
+### world backup / restore / updateの基準仕様は一つ
 
 world snapshot、restore、update前復元点は共通engineへ集約する。restoreは停止状態だけで実行し、全archive/DB検証、staging、swap、rollbackを一単位にする。
 
@@ -46,7 +46,7 @@ world snapshot、restore、update前復元点は共通engineへ集約する。re
 
 ### version不整合・chain欠落はfail closed
 
-upgrade registry import失敗、handler遷移graphの穴、未来version、変換不能dataは起動失敗とする。City移動はprotocol互換rangeが設計されるまで完全一致versionだけを受理する。cross-DB副作用は実行台帳で冪等化する。
+upgrade registry import失敗、handler遷移graphの欠損、未来version、変換不能dataは起動失敗とする。City移動はprotocol互換rangeが設計されるまで完全一致versionだけを受理する。cross-DB副作用は実行記録テーブル (execution_ledger) で冪等化する。
 
 ## 実装結果
 
@@ -80,12 +80,12 @@ upgrade registry import失敗、handler遷移graphの穴、未来version、変�
 - `scripts/gen_reference_docs.py --check`: pass。`git diff --check`: pass。
 - 全体回帰中に発見したテスト側の `SAIVERSE_HOME` 復元漏れ3箇所と、閉じたevent loopを再利用する順序依存も修正した。
 
-## 経緯: 監査第二陣・共通境界hardening (2026-08-04 in_flight 台帳より移送)
+## 経緯: 監査第二陣・共通境界hardening (2026-08-04 in_flight 記録テーブルより移送)
 
-> 台帳の器の再設計 (次アクション欄=前向きのみ) に伴い、それまで台帳セルに積もっていた経緯の全文をここへ移した。時系列の生の堆積であり、整理はしていない。
+> 記録テーブルの形式の再設計 (次アクション欄=前向きのみ) に伴い、それまで記録テーブルのセルに積もっていた経緯の全文をここへ移した。時系列の生の堆積であり、整理はしていない。
 
 Discordを除く第二陣を実装。
-中央実行時認可、user command durability/idempotency、外部retry commit point、LAN owner認証、secret/path/upload/provider境界、world snapshot/restore/updater正典化、upgrade chain/City versionを回帰固定。
+中央実行時認可、user command durability/idempotency、外部retry commit point、LAN owner認証、secret/path/upload/provider境界、world snapshot/restore/updaterの基準仕様化、upgrade chain/City versionを回帰固定。
 **自動回帰2419件+subtest 34件成功、ruff/tsc/生成doc整合も通過**。
 監査対象外の外部Stack-chan addonは現実装と旧avatar test 118件が不整合。
 残る外部作業は公式Addon registryのEd25519鍵生成・署名済みenvelope publish・public key配布。

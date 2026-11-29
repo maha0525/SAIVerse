@@ -1,6 +1,6 @@
 # Intent: 自律の源泉（欲求エンジンとやりたいこと候補）
 
-> ⚠ **v1 メタ判断経由の経路は退役 (2026-08-14, [../track_retirement.md](../track_retirement.md) §7.4)**: 本文書の「META 判断で候補を昇格 (promote)」「LIFE_PURPOSE 未設定なら目的設定判断を最優先」は v1 メタ判断の退役で発火経路を失った。候補の採用はスペル（purpose_adopt 等）と v2 判断点が現役。**生きる目的の初期設定は現在発火経路なし** — スキーマ再設計と合わせて別途設計する（track_retirement §7.3 裁定 3、まはー）。
+> ⚠ **v1 メタ判断経由の経路は退役 (2026-08-14, [../track_retirement.md](../track_retirement.md) §7.4)**: 本文書の「META 判断で候補を昇格 (promote)」「LIFE_PURPOSE 未設定なら目的設定判断を最優先」は v1 メタ判断の退役で発火経路を失った。候補の採用はスペル（purpose_adopt 等）と v2 判断点が現役。**生きる目的の初期設定は現在発火経路なし** — スキーマ再設計と合わせて別途設計する（track_retirement §7.3 設計決定 3、まはー）。
 
 > **ステータス**: ✅ 実装完了・実機検証済 v0.2（2026-06-27 設計確定 → 2026-06-28 §8 タスク 1〜7 実装完了・テスト緑 → 2026-07-08 実機検証済＋`LIFE_PURPOSE` 実 DB migration 適用済、まはー）
 >
@@ -39,7 +39,7 @@
 ## 3. ① 欲求エンジン（A案: 共通の薄い駆動）
 
 - 欲求は**全ペルソナ共通の薄い駆動**（成長欲求・知的好奇心 等）として持つ。具体タスクは生まず、候補（③）生成時の**プロンプト常駐の駆動文**として働く。
-- **初期セットは作り込まない**（まはー裁定）。最小限から始め、**②聞き取りと運用を通じてラベルを後から増やす**。設計を欲求の網羅で止めない。
+- **初期セットは作り込まない**（まはーの設計決定）。最小限から始め、**②聞き取りと運用を通じてラベルを後から増やす**。設計を欲求の網羅で止めない。
 - **パラメータ化（B案）は不採用**。欲求の強弱を数値化しても"雰囲気"にしかならず、意味を持たせようとすると"ルール"になって自律行動に向かない。個体差は②目的で出す。
 
 ---
@@ -101,23 +101,23 @@ AI に新カラム **`LIFE_PURPOSE`（JSON）**。`{purpose, interests[], vocati
 - ✅ Note の CRUD・スペル（`NoteManager`、`note_create`/`note_open`/`note_close`/`note_search`）、`self.note_manager` 配線済み。`TrackOpenNote` モデル + `attach_to_track` / `list_open_notes` CRUD。
 - ✅ **Task は ③-0 で `persona_task` テーブルに一本化済み**（`unified_task_model.md`）。`PersonaTask.note_id`（FK note）/ `parent_kind='note'` を既に持ち、`PersonaTaskManager.create_task(parent_kind='note', note_id=)` / `list_tasks(note_id=)` / `promote_to_track(note_id→track_id)` も実装済み。
 - ✅ **Note↔Task の紐付けは存在する**（③-0 成果）: 当初「`NoteTask` 表 or tasks の note_id 列が無い」と書いたが、③-0 で `PersonaTask.note_id` 列として実装された。§7.2 の新設は不要になった。
-- ✅ **open ノートの head 注入 = 実装済み（2026-06-28）**: `open_notes` head セクション（`sea/head_pipeline/sections/open_notes.py`）が **desire ノート内の候補 Task ＋ 現 running Track に attach された open ノート**の両方を head に焼く。
+- ✅ **open ノートの head 注入 = 実装済み（2026-06-28）**: `open_notes` head セクション（`sea/head_pipeline/sections/open_notes.py`）が **desire ノート内の候補 Task ＋ 現 running Track に attach された open ノート**の両方を head に含めてキャッシュを作成する。
 
 ### 7.1.1 cache 安定性の扱い（2026-06-28、まはー指摘で確定）
 
 §7.3 の「現 Track の `TrackOpenNote` ∪ desire ノート」をそのまま実装する。当初
 「head は Metabolism 凍結で `LineHeadInput` が track_id を持たない → Track 依存の
-`TrackOpenNote` を焼くと cache が壊れる」と誤認し desire のみに絞ろうとしたが、これは
+`TrackOpenNote` を head に含めてキャッシュを作成すると cache が壊れる」と誤認し desire のみに絞ろうとしたが、これは
 **既存の visual_context / memory_weave が解決済みのパターンを見落とした誤り**だった
 （まはー指摘）。
 
 正しい手法（visual_context 準拠）:
 - capture 時点の running Track（`TrackManager.get_running(persona_id)`、building_id 相当の
-  解決子）の open ノートを焼く。
+  解決子）の open ノートを head に含めてキャッシュを作成する。
 - Track が凍結窓内で切り替わっても **head は凍結したまま**（古い Track の open ノートを保持）。
 - 切替の事実は **末尾通知**で流す（`diff_to_notifications` の `open_notes_changed`）。
 - 次の **Metabolism で初めて再 capture**。
-- これは VisualContextSection が `current_building_id` を焼いて building 移動に追従する
+- これは VisualContextSection が `current_building_id` を head に含めてキャッシュを作成し、building 移動に追従する
   （`refresh_on_events` から移動イベントを意図的に外す）のと同じトレードオフ。
   `OpenNotesSection.refresh_on_events = frozenset()`（Metabolism のみ）。
 
@@ -165,7 +165,7 @@ desire ノートに候補 Task をぶら下げる関連を作る（`NoteTask(not
 
 ---
 
-## 10. 初回の目的設定 — META 専用状況（2026-06-28 実装、まはー裁定）
+## 10. 初回の目的設定 — META 専用状況（2026-06-28 実装、まはーの設計決定）
 
 §4 の「聞き取り」を実装に落とす。設計は 2 段階で却下を経て確定した:
 

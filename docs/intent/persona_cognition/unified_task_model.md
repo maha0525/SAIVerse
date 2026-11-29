@@ -38,7 +38,7 @@ standalone の豊かなフィールドを**正**とし、親を `note_id` / `tra
 
 ### 2.1 保存先は main DB（saiverse.db）
 
-`note` / `action_tracks` は main DB にある。task が両者に FK で繋がるには、**統合 task テーブルは main DB に置く**（per-persona tasks.db を main DB に吸収）。per-persona 分離は `persona_id` 列で表現する。
+`note` / `action_tracks` は main DB にある。task が両者に FK で繋がるには、**統合 task テーブルは main DB に置く**（per-persona tasks.db を main DB に統合）。per-persona 分離は `persona_id` 列で表現する。
 
 ### 2.2 スキーマ（standalone を踏襲 + 親バインド追加）
 
@@ -59,7 +59,7 @@ task_history:(既存 standalone のまま)
 
 ## 3. 移行（touch points は実地調査済み 2026-06-27）
 
-### 3.1 データ移行（2ストアで安全バーが非対称 — まはー裁定 2026-06-27）
+### 3.1 データ移行（2ストアで安全バーが非対称 — まはーの設計決定 2026-06-27）
 
 2つのストアは**監督できる相手か**で安全バーが違う。
 
@@ -114,14 +114,14 @@ task_history:(既存 standalone のまま)
      互換 API（同メソッド署名・同 `TaskRecord`/`TaskStepRecord`/`TaskHistoryEntry` dataclass
      戻り値）を持つ persona バインドアダプタ `PersonaTaskStore` を新設し、内部で
      `PersonaTaskManager`（main DB）へ委譲。消費者は `TaskStorage` → `PersonaTaskStore` の
-     差し替えのみ（属性アクセス・FastAPI 直列化契約 `TaskRecordModel` 無改変）:
+     差し替えのみ（属性アクセス・FastAPI シリアライズ契約 `TaskRecordModel` 無改変）:
      `persona/core.py` / `api/routes/people/tasks.py`（4 endpoint）/ `persona/tasks/creation.py`
      （task_request_creation backend）/ スペル3本 `task_change_active`/`task_close`/`task_update_step`。
      `get_task_summary` は core の `task_storage` 経由で自動追従。**重要**: アダプタの
      `list_tasks` は `parent_kind='track'` を除外（Track チェックリストが standalone 一覧に混入しない）。
      `tests/test_task_tools.py` を新アーキ  に追従（temp main DB + `SessionLocal` パッチ +
-     LLM オフで決定論化）。api 直列化経路も e2e 検証済み。
-5. ✅ スペル整合 + `TASK_CONTROL_SPELLS` 更新（まはー裁定 2026-06-28）。タスク生成は
+     LLM オフで決定論化）。api シリアライズ経路も e2e 検証済み。
+5. ✅ スペル整合 + `TASK_CONTROL_SPELLS` 更新（まはーの設計決定 2026-06-28）。タスク生成は
    「add で直接追加 + decompose で steps 分解」に整理（旧「依頼→タスク化モジュール」間接構造を撤去）。
    - **アドレッシング統一**: タスクは `short_id`（`task:N`、所属横断）で指す。`PersonaTask.short_id`
      + `PersonaTaskManager.resolve_task_ref`。**不変条件**: 行は物理削除しない（§4-4）→ 番号再利用なし。

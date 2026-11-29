@@ -16,7 +16,7 @@
 |---|---|---|
 | 上部のお知らせのバナー (`SystemAlertBanner`、`GET /api/system/alerts`、`manager.startup_alerts`) | 起動時の処理で作られる知らせ。アドオンの環境が壊れている、旧ログが読めない、といった続いている状態のほか、「記憶の移行が済みました」のような一回きりの出来事も載る。動作中に中身を差し替える箇所もある (`saiverse/system_notice_review.py`) | 閉じると、その起動のあいだは閉じたまま (閉じた記録はメモリにだけ置く)。次の起動で作り直される |
 | 上部のモデル設定の警告のバナー (`startupWarningBanner`、`GET /api/config/startup-warnings`) | ペルソナが話せないモデル設定の警告 ([persona_model_selection.md](persona_model_selection.md) の決まったこと 8) | ページを開くたびに今の設定から作る |
-| 右下の数秒で消える知らせ (`frontend/src/app/page.tsx` の `toasts`) | 画面の操作の結果 (「更新が終わりました」、更新の開始の失敗など)。**サーバーからの警告も来ている** — 「記憶の保存に失敗しました。会話内容が記録されていない可能性があります。」(`memorize_failed`、`sea/runtime_llm.py:1548`・`sea/runtime_engine.py:447`・`:607`)、記憶の整理を見送った知らせ (`chronicle_skipped`、`sea/session_lifecycle.py:6489`)、許可の確認が時間切れになった知らせ (`permission_timeout`、`sea/runtime.py:1340`) | 5・8・15 秒で消える。サーバーからの警告は、チャットの返事のストリーミング (NDJSON) で届くので、そのとき画面を見ていた人にしか届かない |
+| 右下の数秒で消える知らせ (`frontend/src/app/page.tsx` の `toasts`) | 画面の操作の結果 (「更新が終わりました」、更新の開始の失敗など)。**サーバーからの警告も来ている** — 「記憶の保存に失敗しました。会話内容が記録されていない可能性があります。」(`memorize_failed`、`sea/runtime_llm.py:1548`・`sea/runtime_engine.py:447`・`:607`)、記憶の整理をスキップした知らせ (`chronicle_skipped`、`sea/session_lifecycle.py:6489`)、許可の確認が時間切れになった知らせ (`permission_timeout`、`sea/runtime.py:1340`) | 5・8・15 秒で消える。サーバーからの警告は、チャットの返事のストリーミング (NDJSON) で届くので、そのとき画面を見ていた人にしか届かない |
 | チャット欄の警告 (`isWarning`) | チャットの返事のストリーミングで届く警告のうち、右下に出さないもの | 次の操作で消える (`clearTransientNotices`) |
 | チャット欄のエラー表示 | 返事が失敗したときの案内 (再送ボタンへの案内つき) | 次の操作で消える |
 | お知らせのベル (`/api/system/announcements`) | 配布元が出すお知らせ | ユーザーが既読にする |

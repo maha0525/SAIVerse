@@ -106,7 +106,7 @@ Resources, Prompts, Sampling, Elicitation, Progress notifications, Cancellation,
 ## 優先順位（次に手を付けるなら）
 
 1. **Cancellation** — 効果範囲が広い、コスト中。spell/tool 中断の UX 改善
-2. **Progress notifications** — Kitchen と統合して長時間処理の可視化、AddonEvents SSE に相乗り
+2. **Progress notifications** — Kitchen と統合して長時間処理の可視化、既存の AddonEvents SSE に便乗
 3. **Elicitation** — 投稿系アドオンの安全性向上、`x_integration.md` の投稿前確認とマージ
 4. **Resources** — `saiverse://` との統合設計が要る、中期課題
 5. **Sampling** — セキュリティ設計を先に固める必要、allowlist 前提

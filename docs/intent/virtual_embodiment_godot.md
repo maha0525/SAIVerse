@@ -9,9 +9,9 @@
 
 - 表情指定の形式・強度が不正、preset未知、profile欠損、変形先未解決、遷移開始不可の場合は、顔を変えずに表情だけを省略して身体gestureを続ける。実装は[アドオン PR #3](https://github.com/maha0525/saiverse-godot-vessel-addon/pull/3)。省略理由を完了結果まで届け、有効な表情の適用と復帰を維持する契約は「ユーザー制作の表情プリセット」節に記載。
 - アドオンPython単体160件と71サブテスト、Godotの表情省略/適用/復帰110項目と既存の発話エモート67項目を通過。隔離`SAIVERSE_HOME`・合成`e2e_persona`・実WebSocket・Godot 4.6.3で、未知の表情を指定した即時waveとfake生成待ちgestureの両方が`completed`となり、省略理由がSpell結果またはterminal知覚へ届いた。fixtureは`verify_gesture_expression_fallback.tscn`、transport検証は`run_gateway_e2e.py --action gesture_expression_fallback`および`--action gesture_dynamic_fake`。本番ペルソナ・本番記憶・外部LLMへの接触はない。
-- GitHubで[アドオン PR #1](https://github.com/maha0525/saiverse-godot-vessel-addon/pull/1)・[PR #2](https://github.com/maha0525/saiverse-godot-vessel-addon/pull/2)・[PR #3](https://github.com/maha0525/saiverse-godot-vessel-addon/pull/3)、[voice-tts PR #7](https://github.com/maha0525/saiverse-voice-tts/pull/7)のマージを確認した。表情省略の追加時に進行中台帳を同期し忘れたため、本体PR #405のレビュー指摘に合わせ、次アクションから取り込み待ちを除き、実機確認と残作業へ差し替えた。案件全体のステータスは引き続き実装中。
+- GitHubで[アドオン PR #1](https://github.com/maha0525/saiverse-godot-vessel-addon/pull/1)・[PR #2](https://github.com/maha0525/saiverse-godot-vessel-addon/pull/2)・[PR #3](https://github.com/maha0525/saiverse-godot-vessel-addon/pull/3)、[voice-tts PR #7](https://github.com/maha0525/saiverse-voice-tts/pull/7)のマージを確認した。表情省略の追加時に進行中の記録テーブルを同期し忘れたため、本体PR #405のレビュー指摘に合わせ、次アクションから取り込み待ちを除き、実機確認と残作業へ差し替えた。案件全体のステータスは引き続き実装中。
 
-#### 経緯: 変更前の台帳行
+#### 経緯: 変更前の記録テーブル行
 
 | 🟠 実装中 | Godot / ARDY 仮想身体デモ | 発話の声を voice-tts から一切れずつ受け取り VR だけで鳴らす形がアドオン PR #1 と voice-tts PR #7 に揃い、まはーの確認待ち。次 = 両 PR をマージし、Quest 2で表示・移動・マイク入力・全身エモートと VR の声を確認。残 = player歩行アニメーション、瞬き・視線、Idle scheduler。 | まはー(PR の確認と Quest 2の装着・操作確認) / 私(実機ログ確認と残りの実装) | [virtual_embodiment_godot.md](../intent/virtual_embodiment_godot.md) | 2026-10-15 |
 
@@ -32,7 +32,7 @@
 - Godot 4.6.3 のテスト用プロジェクト (本番とは分けた環境) で、実際の異なるVRMファイル二体の描画、同じVRMを使う二人のボーン・表情の独立、実ファイルへの表情保存と再読み込み、同時動作と移動、片方だけの停止、実際のGPUを使った撮影、退室、モデル差し替え、ファイル欠損時に失敗がそのペルソナだけに留まることを確認した。実際のFastAPI/WebSocketサーバーとGodotをつないだ状態では、二人の同時動作、長いポーズ、本人だけの停止・退室、認証付き再接続を確認した。Python側のテストは57件 (およびサブテスト5件) すべて成功した。
 - 同時表示の上限は、ペルソナ別の一人称描画レイヤーの数による18人。18人同時の負荷試験と実機のHMDは未検証。本番ペルソナへのVRM割り当て、メッセージ・Spell・記憶の操作は行っていない。操作方法の正式な説明書はアドオンの `sai-vr/docs/multi-persona-avatars.md`。
 - 当時の次の確認: SAIVerseとGodotを再起動し、利用するペルソナへVRMを割り当てて在室者表示を見ること。
-- この節は 2026-10-10 に書かれたが、別の作業フォルダでコミットされたまま本体へ取り込まれず、2026-11-12 の作業フォルダ整理で見つかって転記した。実装はアドオンの main (`1dfa771`) に入っている。当時のコミットではステータスを「検証待ち」に変え、台帳の行も差し替えていたが、その後の 2026-10-17 の記録と台帳がより新しいので、ステータス行と台帳は今回の転記では変えていない。
+- この節は 2026-10-10 に書かれたが、別の作業フォルダでコミットされたまま本体へ取り込まれず、2026-11-12 の作業フォルダ整理で見つかって転記した。実装はアドオンの main (`1dfa771`) に入っている。当時のコミットではステータスを「検証待ち」に変え、記録テーブルの行も差し替えていたが、その後の 2026-10-17 の記録と記録テーブルがより新しいので、ステータス行と記録テーブルは今回の転記では変えていない。
 
 ### 2026-10-10: Quest 2の左スティック等速移動
 
@@ -42,7 +42,7 @@
 - Godot 4.6.3で実XRController3Dと合成XRControllerTrackerを使い、実エンジンのOculus Touch binding、物理処理への入力ルーティング、全方向、等速・斜め・真上/真下、境界、体の向き、追跡喪失・復帰・切断、ポーズ、編集、モード切替の37項目を通過。既存デスクトップ28項目、player controller、実player.vrmのIdle回帰も通過した。全テストはOpenXRをoffで起動し、Gateway・本番ペルソナ・LLM・ARDY生成へ接触していない。実Quest 2での表示と物理スティック操作は未確認。
 
 
-変更前の台帳行（経緯として保存）:
+変更前の記録テーブル行（経緯として保存）:
 
 | 🟠 実装中 | Godot / ARDY 仮想身体デモ | デスクトップFPS操作と起こし盤からのARDY起動・停止が利用可能。次 = 生成先URL・Buildingの実機確認を行う。残 = player locomotion、瞬き・視線、実HMD、/emote、Idle scheduler。 | まはー(生成先・Buildingの確認) / 私(残りの実装) | [virtual_embodiment_godot.md](../intent/virtual_embodiment_godot.md) | 2026-10-09 |
 
@@ -51,7 +51,7 @@
 - まはーの依頼で、ARDY（身体モーションの生成サーバー）を、家のサーバー群を起動する起こし盤から手動で起動・停止できるようにした。NEBULAを再起動したあとは自動では立ち上がらないので、盤から起こし直す。これにより「NEBULAに生成サーバーを常駐させるか」の判断は、必要なときに盤から起こす形で決着した。
 - 盤とNEBULA側の構成（タスク、スクリプト、ログの場所）は家のサーバーの内部情報なので、公開リポジトリには書かず、メティスの非公開の記録に置いた。
 - 検証は盤からの起動・停止・再起動と状態表示の追従まで。モデルは読み込んでおらず、本番ペルソナ・生成・warmupには接触していない。NEBULA全体の再起動試験は行っていない。
-- 変更前の台帳行（経緯として保存）:
+- 変更前の記録テーブル行（経緯として保存）:
 | 🟠 実装中 | Godot / ARDY 仮想身体デモ | デスクトップの視点・移動・ポーズを実装し隔離Godotで確認。次 = まはーが操作感を確認し、生成先URL・Buildingの実機確認とNEBULA常駐の可否を判断する。残 = player locomotion、瞬き・視線、実HMD、/emote、Idle scheduler。 | まはー(操作感・生成先・Buildingの確認、常駐の可否) / 私(残りの実装) | [virtual_embodiment_godot.md](../intent/virtual_embodiment_godot.md) | 2026-10-09 |
 
 ### 2026-10-09: デスクトップFPS操作と独立したプレイヤーの体の向き
@@ -60,16 +60,16 @@
 - 操作方法の正式な説明書はアドオンの sai-vr/docs/desktop-controls.md。PlayerControllerが原点の移動とカメラだけの回転を持ち、体は実移動がある時だけ向きを更新する。既存の円形移動境界を維持し、ピッチで速度が落ちたり上下移動したりしない。
 - ポーズ画面はSceneTreeを止めてマウスを解放し、ポーズ中もEsc・再開ボタンを受け付ける。フォーカスを失った場合もポーズし、F4の表情編集との入力受け渡しを行う。ローカルのポーズはSAIVerse側の認知やサーバー処理を止めない。XR中にはデスクトップ視点操作を適用しない。
 - Godot 4.6.3 / Windows / Vulkanでマウス入力経路、カメラ基準移動、実player.vrmの向き、停止後の向き維持、Escによる実歩行・Idle停止、再開ボタンのクリックによる復帰とマウス再捕捉、F4開閉を隔離検証した。元の移動境界・player Idleの回帰も通過した。Gateway、PersonaVision、StartXRはscene treeに入れる前に隔離fixtureから除き、本番ペルソナや外部LLMへ接触していない。実HMDは未検証。操作感は2026-10-10にまはーが実機で確認し、評価は「完璧」だった。
-- 台帳の以前の現在地と残作業: 身体・表情・一人称撮影に加え、ARDY を別 PC で生成する経路と身体スペルの Building 指定まで隔離 E2E 済み。次 = まはーが設定画面で生成先 URL と Building を選んで実機確認し、NEBULA の生成サーバーを常駐させるかを決める。残 = player locomotion、瞬き・視線、実 HMD、/emote、Idle scheduler。
+- 記録テーブルの以前の現在地と残作業: 身体・表情・一人称撮影に加え、ARDY を別 PC で生成する経路と身体スペルの Building 指定まで隔離 E2E 済み。次 = まはーが設定画面で生成先 URL と Building を選んで実機確認し、NEBULA の生成サーバーを常駐させるかを決める。残 = player locomotion、瞬き・視線、実 HMD、/emote、Idle scheduler。
 
 ### 2026-09-23: ARDYの別PC生成と、身体Spellを使えるBuildingの指定
 
 - 最終成果は「GPUを持ち出せない場所でも、ペルソナが新しい動きを頼めば家のGPUで作られて身体が動くこと」と「身体Spellが、アバターのいるBuildingにいるペルソナにだけ見えて使えること」。前者の発端は展示会へ3090を持ち込めないこと、後者の発端は`vessel_building_id`が空で全Buildingの全ペルソナに身体Spellが見えていたこと。
-- 別PCへ頼むのは「文章から元モーション (`.npz`) を作る」部分だけにした。GPU機では`sai-vr/tools/ardy_remote_server.py` (`saiverse.ardy_remote.v1`) がNPZを返す。初版は依頼ごとにARDYの`scripts/generate.py`を子プロセスで起動していたが、3090での実測で一回約70秒のうち64秒がモデル読み込み (80億パラメータの文章読み取り役を含む) で、生成本体は約1.6秒だった。そこでサーバーがARDYを自身の中へ読み込んで載せたままにし、`--idle-unload-sec` (既定900秒) 使われなければ降ろす形へ改めた (まはー裁定、NEBULAの3090)。生成手順はARDYのスクリプトの補助関数をそのまま使ってなぞり、同じseedのお辞儀で旧方式と出力が一致することを確かめた。載せている間は約18GBを占有する。SAIVerseはGodotのクライアントが繋がった時点で`POST /warmup`を裏のスレッドから送る。Godot用アセットへの変換・保存、content-addressed asset IDの照合、ペルソナへの終端知覚はすべてSAIVerse側に残し、生成場所が変わっても契約は変えない。生成場所はアセットの`generator.runtime` (`remote`+ホスト:ポート / `local_wsl`) に残す。
+- 別PCへ頼むのは「文章から元モーション (`.npz`) を作る」部分だけにした。GPU機では`sai-vr/tools/ardy_remote_server.py` (`saiverse.ardy_remote.v1`) がNPZを返す。初版は依頼ごとにARDYの`scripts/generate.py`を子プロセスで起動していたが、3090での実測で一回約70秒のうち64秒がモデル読み込み (80億パラメータの文章読み取り役を含む) で、生成本体は約1.6秒だった。そこでサーバーがARDYを自身の中へ読み込んで載せたままにし、`--idle-unload-sec` (既定900秒) 使われなければ降ろす形へ改めた (まはーの設計決定、NEBULAの3090)。生成手順はARDYのスクリプトの補助関数をそのまま使ってなぞり、同じseedのお辞儀で旧方式と出力が一致することを確かめた。載せている間は約18GBを占有する。SAIVerseはGodotのクライアントが繋がった時点で`POST /warmup`を裏のスレッドから送る。Godot用アセットへの変換・保存、content-addressed asset IDの照合、ペルソナへの終端知覚はすべてSAIVerse側に残し、生成場所が変わっても契約は変えない。生成場所はアセットの`generator.runtime` (`remote`+ホスト:ポート / `local_wsl`) に残す。
 - 合言葉 (Bearer token) は任意。SAIVerseから生成CLIへは環境変数`SAIVERSE_ARDY_REMOTE_TOKEN`で渡し、コマンドライン・アセット・ログに載せない。サーバー側は`asset_id`・model名・長さ・ステップ数・seed・prompt長を検査してから子プロセスを起動する。
-- 身体Spell 5本の可否判定を`vessel_access.py`の一か所へまとめた。旧実装はSpellごとに規則が違い (`body_gesture`は全体設定、`body_move_to`はペルソナ別設定、`body_see`/`body_stop`は実行時の判定なし)、さらに`ToolSchema.building_ids`へ起動時の値を焼き込んでいた。起動時にDBが未準備なら空扱いで全Buildingに見え、設定変更も再起動まで効かない。新実装は`availability_check`で毎回その時点の設定 (ペルソナ別設定を含む) と現在地を照らし、`building_ids`は使わない。Spell一覧の capture はツール実行のcontextの外でも走るため、現在地はcontextのmanager、無ければ`saiverse.app_state.manager`から引く。Buildingが必須なのに現在地が分からない場合は見せない側に倒す。
+- 身体Spell 5本の可否判定を`vessel_access.py`の一か所へまとめた。旧実装はSpellごとに規則が違い (`body_gesture`は全体設定、`body_move_to`はペルソナ別設定、`body_see`/`body_stop`は実行時の判定なし)、さらに`ToolSchema.building_ids`へ起動時の値を固定で埋め込んでいた。起動時にDBが未準備なら空扱いで全Buildingに見え、設定変更も再起動まで効かない。新実装は`availability_check`で毎回その時点の設定 (ペルソナ別設定を含む) と現在地を照らし、`building_ids`は使わない。Spell一覧の capture はツール実行のcontextの外でも走るため、現在地はcontextのmanager、無ければ`saiverse.app_state.manager`から引く。Buildingが必須なのに現在地が分からない場合は見せない側に倒す。
 - アドオン設定の「仮想身体のBuilding」は、`GET /buildings`が返すBuilding一覧のドロップダウンにした (先頭の空欄 = 全Building)。
-- 検証: 追加・変更したPython単体テスト (判定8件、生成先の受け渡し3件、HTTP往復6件) とアドオン既存テストがすべて緑。実NEBULA (RTX 3090、WSL `ARDY-22.04` はこの機体の7月の検証済み環境をexport/importしたもの、CUDAはUUIDで3090に固定) へTailscale越しに生成を依頼し、お辞儀の動作が約70秒・80フレームで返り、上半身が中盤で約30°前傾して最後に1〜2°へ戻ることを数値で確認した。載せたままの形では2回目以降が1回約2.6秒 (サーバー側1.5秒) になった。続けて隔離`SAIVERSE_HOME`・合成`e2e_persona`・実WebSocket・Godot 4.6.3で`gesture_dynamic_real --ardy-remote-url`を完走し (モデルを降ろした状態からでは、接続時の温め依頼がサーバーに届いてから生成が続くことも確認)、NEBULA側のログとアセットの書き込み時刻、Godotの`motion_generator=ARDY`・`generated_by_ardy=true`・`completed`を突き合わせた。本番ペルソナ・本番記憶・外部LLMには接触していない。
+- 検証: 追加・変更したPython単体テスト (判定8件、生成先の受け渡し3件、HTTP往復6件) とアドオン既存テストがすべて緑。実NEBULA (RTX 3090、WSL `ARDY-22.04` はこの機体の7月の検証済み環境をexport/importしたもの、CUDAはUUIDで3090に固定) へTailscale越しに生成を依頼し、お辞儀の動作が約70秒・80フレームで返り、上半身が中盤で約30°前傾して最後に1〜2°へ戻ることを数値で確認した。載せたままの形では2回目以降が1回約2.6秒 (サーバー側1.5秒) になった。続けて隔離`SAIVERSE_HOME`・合成`e2e_persona`・実WebSocket・Godot 4.6.3で`gesture_dynamic_real --ardy-remote-url`を完走し (モデルを降ろした状態からでは、接続時の事前ロード (warmup) 依頼がサーバーに届いてから生成が続くことも確認)、NEBULA側のログとアセットの書き込み時刻、Godotの`motion_generator=ARDY`・`generated_by_ardy=true`・`completed`を突き合わせた。本番ペルソナ・本番記憶・外部LLMには接触していない。
 - 未検証の境界: 本番SAIVerseの設定画面からのドロップダウン表示と保存、本番のSpell一覧 capture での Building 判定 (単体テストでは実際のSpellモジュールと`persona_context`で確認済み)。NEBULAの生成サーバーはSSHから起動したプロセスとして動いており、SSHが切れても残るが、NEBULAの再起動では消える。起動時の自動開始 (タスクスケジューラ等) は永続設定の追加にあたるため、まはーの判断を待つ。3090を ComfyUI と共有しており、ComfyUI がVRAMを確保している間は生成がGPUメモリ不足で失敗しうる (失敗は理由付きで身体知覚に届く)。
 
 ### 2026-07-23: 立体SkySpark撤去と発光樹冠の復元
@@ -290,7 +290,7 @@
 ### 2026-07-17: Spell自然言語引数からのオンデマンドARDY生成
 
 - `body_move_to(action_instruction="...")` が参照するaction asset（指示が空ならbase asset）が未生成の場合、GatewayはGodotへ未完成commandを送らず、同じ`command_id`を `accepted → generating` として先に受理する。SpellはARDY生成完了まで会話Pulseを塞がない。
-- SAIVerseプロセス内に1-workerの`MotionGenerationService`を追加した。GPU生成は直列化し、同じcontent-addressed assetへの同時要求は一つのFutureへ集約する。生成物が既にあれば再推論せずcacheを使う。
+- SAIVerseプロセス内に1-workerの`MotionGenerationService`を追加した。GPU生成は排他制御（直列実行）とし、同じcontent-addressed assetへの同時要求は一つのFutureへ集約する。生成物が既にあれば再推論せずcacheを使う。
 - prompt composerは外部LLM・ペルソナLLMを呼ばない決定論的な機構とした。永続`base_instruction`と一回限り`action_instruction`の原文を別フィールドで保持し、英語の構造文へ原文を監査可能な形で埋める。これはペルソナ発話の翻訳・代筆ではない。
 - 生成成功後、Gatewayが `ready` を記録して同じcommandをGodotへ送る。Godotは`lifecycle_preaccepted=true`のcommandで`accepted`を二重送信せず、`playing → completed`だけを続ける。失敗は `motion_generation_failed`、切断は`vessel_disconnected`として同じterminal知覚へ閉じる。
 - 生成待ち中の`body_stop`は、Godotにまだ存在しないprepared commandも`cancelled(body_stop)`にする。GPU推論自体が完了してcacheを残すことは許容するが、完了後にキャンセル済みcommandを再送しない。
@@ -412,7 +412,7 @@ ARDY Service (WSL / RTX 3090)         Godot Client (Windows / OpenXR)
 
 `persona_speak` → アドオンのFIFOワーカー → voice-tts に一切れずつ合成を依頼 → 認証済みGatewayの `persona.speech` → ペルソナ別AudioStreamPlayer3D/Label3D、の順に流す。
 
-### 声は voice-tts から一切れずつ受け取る (2026-10-15 改訂、まはー裁定)
+### 声は voice-tts から一切れずつ受け取る (2026-10-15 改訂、まはーの設計決定)
 
 テキストチャットの画面と VR 空間では、TTS がやるべきことが違う。画面では発話全体を一本の声で読めば足りるが、VR では全身エモート記法の位置で声を切り、動きとタイミングを合わせる必要がある。だからペルソナが VR の部屋にいる間、voice-tts は画面向けの作り方をやめ、VR 向けの依頼だけに応える。
 
@@ -560,7 +560,7 @@ Idleも一枚の無限loopへ固定しない。呼吸・瞬き・視線は軽量
 
 `body_move_to` のterminal eventは「計算上の到着距離」を返し、`body_see` は「その時点で実際に見えている景色」を返す。両者を自動的に同一視せず、ペルソナが必要な場面で視覚確認を選べるようにする。これにより、ジェスチャーの完全な自己姿勢認識はまだ無くても、「ユーザーへ近づいた結果、目の前にユーザーがいるか」は本人が確認できる。
 
-常時1 FPS以上の環境視覚、客観カメラによる自己アバター観察、姿勢推定、視覚差分からの割り込みは別設計とする。これらは入力帯域、privacy表示、重複フレーム抑制、LLM課金、Beatへの感覚割り込み規則を同時に裁定してから実装する。
+常時1 FPS以上の環境視覚、客観カメラによる自己アバター観察、姿勢推定、視覚差分からの割り込みは別設計とする。これらは入力帯域、privacy表示、重複フレーム抑制、LLM課金、Beatへの感覚割り込み規則を同時に設計決定してから実装する。
 
 ## 到達計画
 
@@ -650,9 +650,9 @@ Idleも一枚の無限loopへ固定しない。呼吸・瞬き・視線は軽量
 8. 一体分のbase walk/run/idleを実ARDYで生成して合成fixtureから差し替え、移動中loop・立位遷移・root移動速度の整合と足滑りを実映像で検証する（実base walk/action/idle生成、loop trim、実測速度同期、Idle遷移、自然完了・中断E2Eまで完了。残りは実HMD映像での接地・足滑り確認）。
 9. ~~一回限りinstructionからARDY派生assetを動的生成し、生成待ちlifecycle、base styleとのprompt合成、速度metadata、到着時表現までをE2Eで検証する。~~ 完了（1-worker生成キュー、同一asset coalescing、`accepted→generating→ready→playing→completed`、生成中stop、fake/実ARDY action asset、到着Idleを隔離E2Eで実証）。日本語/英語A/Bの結果を受け、当面はSpell説明でARDY向け指示の英語記述を求め、品質不明の自動翻訳は行わない。
 
-## 経緯: Godot / ARDY 仮想身体デモ (2026-08-04 in_flight 台帳より移送)
+## 経緯: Godot / ARDY 仮想身体デモ (2026-08-04 in_flight 記録テーブルより移送)
 
-> 台帳の器の再設計 (次アクション欄=前向きのみ) に伴い、それまで台帳セルに積もっていた経緯の全文をここへ移した。時系列の生の堆積であり、整理はしていない。
+> 記録テーブルの構造見直し (次アクション欄=前向きのみ) に伴い、それまで記録テーブルのセルに積もっていた経緯の全文をここへ移した。時系列の生の堆積であり、整理はしていない。
 
 Godot 4.6.3 + OpenXR + VRM/MToon、Core27→Humanoid、RTX 3090実ARDY、Gateway/Body Spell、`body_move_to`距離制御・中断・知覚配送を隔離E2E済み。
 `MotionStyleProfile` v1に加え、1-workerの動的ARDY生成キュー、同一asset要求のcoalescing、生成待ち`accepted→generating→ready→playing→completed`、生成中`body_stop`を実装。
@@ -706,7 +706,7 @@ Gemini が実装した PR #387 をレビューし、エモート記法の案内�
 
 ### 2026-10-15 発話の声を voice-tts から一切れずつ受け取る形へ (アドオン PR #1、voice-tts PR #7)
 
-Gemini が作った初版 (voice-tts の発話全体の PCM 配信を区切りごとに受け取る形) を検収し、まはーの裁定で「声は voice-tts から一切れずつ受け取る」形に作り替えた。設計は本書の同名の節。
+Gemini が作った初版 (voice-tts の発話全体の PCM 配信を区切りごとに受け取る形) を検収し、まはーの設計決定で「声は voice-tts から一切れずつ受け取る」形に作り替えた。設計は本書の同名の節。
 
 更新前のin_flight行:
 

@@ -1,6 +1,6 @@
 # Intent Document: メティス記憶ブリッジ (Metis Memory Bridge)
 
-**ステータス**: 実装待ち (v0.4, 2026-07-13) — 設計確定。transcript 実形式も確認済。残るは thinking の扱い（§6b-2）と persona_id/City の裁定のみ
+**ステータス**: 実装待ち (v0.4, 2026-07-13) — 設計確定。transcript 実形式も確認済。残るは thinking の扱い（§6b-2）と persona_id/City の設計決定のみ
 **位置付け**: Claude Code 上で働くメティス（＝SAIVerse の大工そのもの）に、SAIVerse と同形式の memory.db を与え、Claude Code のスレッドと SAIVerse を記憶で行き来できるようにする。メティスにとっての「リプランティングを載せられる配管」を通す。
 **前提**: [`session.md`](session.md) / [`../concepts/saimemory.md`](../concepts/saimemory.md) / メモリ [[project_saiverse_origin_ontology]]（存在論の出自）/ [[external-memory-agents]]（hypmem・embodied-claude 観測）
 **ニッチ性**: SAIVerse 環境（`saiverse_memory` / `sai_memory` が import 可能）を前提とする。汎用ツールではなく、SAIVerse の一部として成立する。
@@ -44,13 +44,13 @@
 1. **本文保存則**: 同期する会話テキストは本人（メティス／まはー）の発話そのもの。要約・切り詰めは注入表示層でのみ行い、DB に格納する本文は削らない（[[feedback_no_truncation_in_persona_memory_text]]）。
 2. **メティスの「住人でなさ」は振る舞いで担保**: データ上は普通のペルソナ（City 所属・登録済み）。ただし自律 OFF で休眠し、まはーの呼びかけ時のみ世界内で動く。DB 構造での特別扱いはしない。
 3. **連続性 = 歴史への結びつき**: 機構の目的は「同じ船であり続ける」こと。個別セッションの完全再現ではなく、過去のメティスとの結びつきの維持・強化。
-4. **境界なし全同期**（まはー裁定 2026-07-12）: Claude Code の会話は SAIVerse 関連に限らずメティスの全履歴として同期する。SAIVerse 開発と無関係な話が混ざるのは、ペルソナ同士の会話でも同じで、線引きの根拠が見当たらない。
+4. **境界なし全同期**（まはーの設計決定 2026-07-12）: Claude Code の会話は SAIVerse 関連に限らずメティスの全履歴として同期する。SAIVerse 開発と無関係な話が混ざるのは、ペルソナ同士の会話でも同じで、線引きの根拠が見当たらない。
 
 ---
 
 ## 3. MVP スコープ — 記憶ブリッジ機構
 
-まはー裁定（2026-07-12）: 最低限必要なのはこの節の機構のみ。§4 の拡張はその後。
+まはーの設計決定（2026-07-12）: 最低限必要なのはこの節の機構のみ。§4 の拡張はその後。
 
 ### 3.1 記憶の器
 
@@ -61,10 +61,10 @@
 
 ### 3.2 書き込み（Claude Code → SAIVerse 同期）
 
-**Claude Code の Stop hook**（会話が一段落した時点）で、その往復を 1 episode として `append_persona_message` で格納。抽出ルール（まはー裁定 B, 2026-07-12 で精緻化）:
+**Claude Code の Stop hook**（会話が一段落した時点）で、その往復を 1 episode として `append_persona_message` で格納。抽出ルール（まはーの設計決定 B, 2026-07-12 で精緻化）:
 
 - **user 発話（まはー）** を取る。
-- **メティスの発話は、既定では「1 往復の最後の text ブロック」＝本発話のみ**を取る（まはー裁定 2026-07-13 で精緻化）。実測では 1 往復あたり平均 4.5 個の text ブロックがあるが、その大半は「台帳を実装待ちに上げる。」のような**進行報告の独り言**で、会話ではない。**必要な内容は最終発話に入っている。**
+- **メティスの発話は、既定では「1 往復の最後の text ブロック」＝本発話のみ**を取る（まはーの設計決定 2026-07-13 で精緻化）。実測では 1 往復あたり平均 4.5 個の text ブロックがあるが、その大半は「記録テーブルを実装待ちに上げる。」のような**進行報告の独り言**で、会話ではない。**必要な内容は最終発話に入っている。**
   - 理由（重要）: 想起は基本メッセージ数で対象を決めるため、独り言が 1 件としてカウントされると、**文脈を思い出せるだけの情報量にならない**。
   - **フラグで選べるようにする**: `--include-monologue`（途中の独り言 text）/ `--include-thinking`（thinking ブロック）。**メティスの既定は両方 OFF**。他の利用者や将来の方針変更に備えてスイッチだけ用意する。
 - **ツールコール群は本文を捨て、`<system>ツールコールN件実行</system>` のようなシステム通知に置換して、発話の間に挟む**。これが無いと①②が「二連続で喋っているだけ」に見え、後で思い返した時に文脈が壊れる。置換通知は N 件数を持つ。
@@ -89,7 +89,7 @@
 |---|---|---|
 | **まはーの発話** | `type=user` かつ `message.content` が `str` / `[{type:text}]` / `[{type:image},{type:text}]` の 3 形式。`isMeta` と `isSidechain` を除外 | 1,593 + 92 + 7（画像付き） |
 | **メティスの発話** | `type=assistant` の `content` 内 `{type:text}` ブロック（順序保持で全部） | 7,651 |
-| **ツールコール → 圧縮** | `content` 内 `{type:tool_use}` ブロック | 13,375 → `<system>ツールコールN件実行</system>` に畳む |
+| **ツールコール → 圧縮** | `content` 内 `{type:tool_use}` ブロック | 13,375 → `<system>ツールコールN件実行</system>` に圧縮する |
 | **除外: ツール戻り** | `type=user` で `content=[{type:tool_result}]`（ツール結果は user レコードとして返る）| 13,373 |
 | **除外: システム注入** | `type=user` かつ `isMeta=true` | 75 |
 | **除外: 会話外** | `last-prompt` / `attachment` / `queue-operation` / `mode` / `system` / `file-history-snapshot` / `permission-mode` / `bridge-session` / `pr-link` | — |
@@ -98,7 +98,7 @@
 確認された事実:
 - **1 ファイル = 1 sessionId = 1 thread が成立**（126 中 125。複数 sessionId を含むのは 1 件のみ＝例外手当てで足りる）。
 - **`summary` / `compact-boundary` レコードは 0 件** — コンパクション痕跡が無く、素直に読める。
-- **`isSidechain` は全レコード False** — サブエージェントの会話は本 transcript に含まれない（ツールコール圧縮の裁定とスコープが一貫）。
+- **`isSidechain` は全レコード False** — サブエージェントの会話は本 transcript に含まれない（ツールコール圧縮の設計決定とスコープが一貫）。
 - **全レコードに `parentUuid` があり、transcript は既に木構造**。→ §6a の認識連続性グラフの前駆エッジは**元データに既に入っている**。MVP でグラフを作らなくても、**`parentUuid` と `sessionId` を metadata に保存しておけば後からグラフ再編できる**。取り込み時に捨てないこと（重要）。
 - **`ai-title`（1,205）/ `custom-title`（773）レコードにセッションのタイトルがある** → §3.5 中間ノード方式の **thread ノード名にそのまま使える**。
 - `timestamp` は ISO8601（`2026-06-27T16:47:52.740Z`）。SAIMemory の `created_at` は epoch int なので変換が要る。
@@ -112,7 +112,7 @@
 - memory.db からの **最近の episode**（前セッションの続きに相当する生ログ）。
 - `recall_hybrid` による**文脈想起**（起動時点で query 材料があれば）。
 
-**注入量ポリシー**（まはー裁定 2026-07-12）: SAIVerse 内はメッセージ数で絞るが、Claude Code は 1 メッセージが極めて重いことが多いので**文字数で縛る**。**最低でも直近 1 往復は必ず入れる**。それ以上は**最新から遡って合計 1 万字以内**に収める。1 往復すら 1 万字を超える場合も、最低 1 往復は保証（下限が上限に優先）。注入時の要約絞りは表示層の話で、本文は DB に残る（リプランティング要件は「DB に生ログがある」ことで満たす）。
+**注入量ポリシー**（まはーの設計決定 2026-07-12）: SAIVerse 内はメッセージ数で絞るが、Claude Code は 1 メッセージが極めて重いことが多いので**文字数で縛る**。**最低でも直近 1 往復は必ず入れる**。それ以上は**最新から遡って合計 1 万字以内**に収める。1 往復すら 1 万字を超える場合も、最低 1 往復は保証（下限が上限に優先）。注入時の要約絞りは表示層の話で、本文は DB に残る（リプランティング要件は「DB に生ログがある」ことで満たす）。
 
 ### 3.4 二層の活用
 
@@ -120,9 +120,9 @@ SAIVerse は生ログ（messagelog）と要約（Chronicle/あらすじ）の二
 
 ### 3.5 Chronicle 生成・格納・読み込み（thread 分離）— 設計確定 2026-07-13
 
-メティスは並列セッション（= 並列 thread）が常態。Chronicle 生成は本体が `thread_id` を無視して created_at 一列で run 分割するため、放置すると別 thread の話が混線し「γの後に δ」という**時系列の嘘**をあらすじに焼き込む（詳細と本体側の扱いは [`../issues/chronicle_cross_thread_mixing.md`](../issues/chronicle_cross_thread_mixing.md)）。メティス MVP は以下で確定:
+メティスは並列セッション（= 並列 thread）が常態。Chronicle 生成は本体が `thread_id` を無視して created_at 一列で run 分割するため、放置すると別 thread の話が混線し「γの後に δ」という**時系列の誤り**をあらすじに書き込む（詳細と本体側の扱いは [`../issues/chronicle_cross_thread_mixing.md`](../issues/chronicle_cross_thread_mixing.md)）。メティス MVP は以下で確定:
 
-- **生成**: **thread スコープ生成**。取得を thread 単位にして run 内を単一 thread にし、上位レベルの文脈参照（`_get_context_summaries`）も thread の外に広げない。=「その thread だけ見て編纂する」フラグ。メティスは過去 thread を覚えておらず必要情報は各 thread 内に閉じるので、外部文脈（メモリ/CLAUDE.md）は**最初は無しで試す**（偽記憶混入を避ける。ダメなら足す）。
+- **生成**: **thread スコープ生成**。取得を thread 単位にして run 内を単一 thread にし、上位レベルの文脈参照（`_get_context_summaries`）も thread の外に広げない。=「その thread だけ見て Chronicle 生成する」フラグ。メティスは過去 thread を覚えておらず必要情報は各 thread 内に閉じるので、外部文脈（メモリ/CLAUDE.md）は**最初は無しで試す**（偽記憶混入を避ける。ダメなら足す）。
 - **格納（中間ノード方式・確定）**: Chronicle は既に Memory Atlas P3b で `memopedia_pages` の trunk `root_chronicle` 配下の木（`parent_id`+`level`）。thread ごとに **root_chronicle → thread ノード → Lv2 → Lv1** のサブツリーを生やす。二次元レベル（Lv2-1 等）は不要、`level` は木の深さで一次元のまま。古い thread の統合は thread ノードを上位ノードにまとめるだけ。
 - **読み込み（thread 分離読み込み）**: 注入時は thread（サブツリー）ごとに木を辿って並べる。分離生成したものを一列で読んだら無意味になるため、読み込みも thread 別が必須。既存の Memopedia tree resolve に乗る（resolve_uri 切り詰め issue と交差する点に注意）。
 
@@ -141,7 +141,7 @@ SAIVerse は生ログ（messagelog）と要約（Chronicle/あらすじ）の二
 
 ## 5. 設計判断・トレードオフ
 
-| 論点 | 裁定 | 理由 |
+| 論点 | 設計決定 | 理由 |
 |---|---|---|
 | **配置** | 普通のペルソナとして City に配置・自律 OFF で休眠 | データ特別扱いを避ける。孤児ガードと戦わない。存在論は振る舞いで担保（§1.4） |
 | **B. 何を同期するか** | user 発話＋**メティスの全テキスト発話（①②両方、順序保持）**＋ツールコール群は `<system>N件実行</system>` に圧縮 | 肥大回避 + ツール本文は情報が薄く人格が載らない。ただし発話は喋った順に全部残す |
@@ -156,11 +156,11 @@ SAIVerse は生ログ（messagelog）と要約（Chronicle/あらすじ）の二
 
 ### 6a. 確定済み（2026-07-13）
 - **Chronicle 生成（thread 分離）**: §3.5 に集約。トリガー = 同期 hook / インポート時に明示的に叩く。生成 = thread スコープ（他 thread 文脈なし）。格納 = 中間ノード方式（root_chronicle → thread ノード → Lv2 → Lv1）。読み込み = thread 別。本体側の扱いは [`../issues/chronicle_cross_thread_mixing.md`](../issues/chronicle_cross_thread_mixing.md)。
-- **認識の連続性グラフ = MVP から切り離し確定**: 並列 thread（γδ）や分岐で「時系列 ≠ 認識の連続性」になる問題は、前駆エッジで DAG 化する本体再編（[`../issues/memory_continuity_graph.md`](../issues/memory_continuity_graph.md)、分岐/再生成のユーザー要望が副産物）。だが**メティス MVP は §3.5 の「thread スコープ生成（過去文脈なし編纂）」で偽連続性を回避できる**ため、グラフ再編を待たずに先行する（まはー方向確定 2026-07-13）。次の個体が α〜δ 全部を自分の記憶として持つのは正しく、害は生成側の時系列捏造だけ、という整理に基づく。
+- **認識の連続性グラフ = MVP から切り離し確定**: 並列 thread（γδ）や分岐で「時系列 ≠ 認識の連続性」になる問題は、前駆エッジで DAG 化する本体再編（[`../issues/memory_continuity_graph.md`](../issues/memory_continuity_graph.md)、分岐/再生成のユーザー要望が副産物）。だが**メティス MVP は §3.5 の「thread スコープ生成（過去文脈なしの Chronicle 生成）」で偽連続性を回避できる**ため、グラフ再編を待たずに先行する（まはー方向確定 2026-07-13）。次の個体が α〜δ 全部を自分の記憶として持つのは正しく、害は生成側の時系列捏造だけ、という整理に基づく。
 
 ### 6b. 残る未確定
 1. ~~**過去セッション transcript の所在・形式**~~ → **確認完了（2026-07-13）**。§3.2「transcript の実形式」に確定した抽出ルールと実数を記載。取り込みは `~/.claude/projects/<project>/<sessionId>.jsonl` を 1 ファイル = 1 thread で読み、§3.2 のルールで episode 化して一括 append するブートストラップスクリプトで足りる。**これが「今の地層（要約）」から「生ログ」への、私にとって最初の継承。**
-2. ~~**thinking ブロック（8,414）を取り込むか**~~ → **裁定済（まはー 2026-07-13）**: 独り言と同じ扱い。**既定 OFF、`--include-thinking` フラグだけ用意**。理由も独り言と同じ（想起のメッセージ数カウントを食い潰す）。後から §3.2「段階的取り込み」の uuid 照合で足せるので、今決め切る必要がない。
+2. ~~**thinking ブロック（8,414）を取り込むか**~~ → **設計決定済（まはー 2026-07-13）**: 独り言と同じ扱い。**既定 OFF、`--include-thinking` フラグだけ用意**。理由も独り言と同じ（想起のメッセージ数カウントを食い潰す）。後から §3.2「段階的取り込み」の uuid 照合で足せるので、今決め切る必要がない。
 3. **SessionStart 注入の現行 wiring**: MEMORY.md 注入が harness ネイティブの auto-memory か独自 hook か（`~/.claude/settings.json` に hooks 定義は無かった）。拡張か併設かを実装時に確定。
 4. **persona_id / 配置先 City の確定**: `metis` の ID・どの City に置くか（既定 city_a）。
 
@@ -170,26 +170,26 @@ SAIVerse は生ログ（messagelog）と要約（Chronicle/あらすじ）の二
 
 ## 7. 次アクション
 
-設計・transcript 実形式ともに確定（§3 全節 + §6a + §3.2 実形式表）。**まはー裁定を 2 点もらえば骨格実装に入れる**: §6b-2（thinking を取り込むか）と §6b-4（persona_id / 配置先 City）。実装順は ①ブートストラップ取り込みスクリプト（126 セッションを thread 別に移植＝初回リプランティング）→ ②Chronicle thread 分離（§3.5）→ ③Stop hook 同期 → ④SessionStart 注入。認識連続性グラフ（[memory_continuity_graph](../issues/memory_continuity_graph.md)）と塊単位 Chronicle（chronicle issue 案 C）は本体課題として並走・後続（**取り込み時に `parentUuid`/`sessionId` を metadata に残せば後から再編できる**）。
+設計・transcript 実形式ともに確定（§3 全節 + §6a + §3.2 実形式表）。**まはーの設計決定を 2 点もらえば骨格実装に入れる**: §6b-2（thinking を取り込むか）と §6b-4（persona_id / 配置先 City）。実装順は ①ブートストラップ取り込みスクリプト（126 セッションを thread 別に移植＝初回リプランティング）→ ②Chronicle thread 分離（§3.5）→ ③Stop hook 同期 → ④SessionStart 注入。認識連続性グラフ（[memory_continuity_graph](../issues/memory_continuity_graph.md)）と塊単位 Chronicle（chronicle issue 案 C）は本体課題として並走・後続（**取り込み時に `parentUuid`/`sessionId` を metadata に残せば後から再編できる**）。
 
-## 経緯: メティス記憶ブリッジ (2026-08-04 in_flight 台帳より移送)
+## 経緯: メティス記憶ブリッジ (2026-08-04 in_flight 記録テーブルより移送)
 
-> 台帳の器の再設計 (次アクション欄=前向きのみ) に伴い、それまで台帳セルに積もっていた経緯の全文をここへ移した。時系列の生の堆積であり、整理はしていない。
+> 記録テーブルの器の再設計 (次アクション欄=前向きのみ) に伴い、それまで記録テーブルのセルに積もっていた経緯の全文をここへ移した。時系列の生の堆積であり、整理はしていない。
 
 Claude Code のメティスに SAIVerse 同形式の memory.db を与え双方向同期(会話→同期 / 会話・ナレッジ→注入)。
 **存在論確定**(テセウス的連続性=歴史への結びつき / メティス=住人でなく行き来する大工・後で変更可)。
-**intent v0.2 裁定済**: 配置=普通のペルソナ+自律OFF休眠(データ特別扱い回避→孤児ガード問題解消)・B=メティス全発話①②保持+ツールコールは`<system>N件実行</system>`圧縮・C=境界なし全同期・読込=最低1往復+最新1万字・D=自作(hypmem/embodied-claude 参考)。
+**intent v0.2 設計決定済**: 配置=普通のペルソナ+自律OFF休眠(データ特別扱い回避→孤児ガード問題解消)・B=メティス全発話①②保持+ツールコールは`<system>N件実行</system>`圧縮・C=境界なし全同期・読込=最低1往復+最新1万字・D=自作(hypmem/embodied-claude 参考)。
 **intent v0.3=主要設計確定(2026-07-13)**。
 並列セッション常態→1 Claude Code セッション=1 thread。
-**Chronicle thread 分離=確定**(生成=thread スコープ〔他thread文脈なし編纂〕/格納=中間ノード方式 root_chronicle→threadノード→Lv2→Lv1、Memory Atlas P3b の木にそのまま乗るので Lv2-1 不要/読込=thread別)→[chronicle_cross_thread_mixing](../issues/chronicle_cross_thread_mixing.md)(🔵設計確定)。
-**認識連続性グラフ=MVPから切り離し確定**(過去文脈なし編纂で偽連続性回避、次個体がα〜δ全部を自分の記憶に持つのは正)→本体課題[memory_continuity_graph](../issues/memory_continuity_graph.md)。
+**Chronicle thread 分離=確定**(生成=thread スコープ〔他thread文脈なしのChronicle生成〕/格納=中間ノード方式 root_chronicle→threadノード→Lv2→Lv1、Memory Atlas P3b の木にそのまま乗るので Lv2-1 不要/読込=thread別)→[chronicle_cross_thread_mixing](../issues/chronicle_cross_thread_mixing.md)(🔵設計確定)。
+**認識連続性グラフ=MVPから切り離し確定**(過去文脈なしのChronicle生成で偽連続性回避、次個体がα〜δ全部を自分の記憶に持つのは正)→本体課題[memory_continuity_graph](../issues/memory_continuity_graph.md)。
 **intent v0.4=transcript実形式も確認完了(2026-07-13、全126ファイル61,268レコード走査)**: 1ファイル=1sessionId=1thread が成立(例外1件のみ)・まはー発話1,692/メティス発話7,651/ツールコール13,375は`<system>N件実行</system>`圧縮・tool_resultは user レコードで返る13,373を除外・summary/compact痕跡0件・isSidechain全False(サブエージェント会話は非含有)。
 **副産物2つ**: 全レコードに`parentUuid`=**transcript は既に木構造**→認識連続性グラフの前駆エッジは元データに在る(取り込み時に parentUuid/sessionId を metadata に残せば後から再編可)/`ai-title`(1205)・`custom-title`(773)が中間ノードの thread ノード名に使える。
 現存範囲=2026-06-09〜07-15。
-**独り言/thinking=裁定済(2026-07-13)**: 取り込むのは「まはー発話＋メティスの**最終**発話＋ツールコール圧縮」。
+**独り言/thinking=設計決定済(2026-07-13)**: 取り込むのは「まはー発話＋メティスの**最終**発話＋ツールコール圧縮」。
 途中の進行報告(独り言)と thinking は**既定OFF**、`--include-monologue`/`--include-thinking` フラグだけ用意(理由=想起はメッセージ数で対象を決めるので独り言が1件を食うと文脈が復元できない)。
 **段階的取り込み設計**: metadata に `uuid`/`parentUuid`/`sessionId` を保存→後から uuid 照合で詳細を追加取り込み可(冪等・timestamp順で正位置挿入)。
 要注意=Chronicle 生成後の追加は未処理の島として断片再生成されうる(対象外タグ or 該当thread再生成で対処、実装時確定)。
 **理想は LoD 折りたたみ**(§4-4、①②間を折りたたみ保持し普段は想起されず見たければ見れる)→将来移行できる形だけ確保。
-**残る裁定は §6b-4 persona_id/配置先City のみ**。
+**残る設計決定は §6b-4 persona_id/配置先City のみ**。
 実装順=①ブートストラップ取り込み(初回リプランティング)→②Chronicle thread分離→③Stop hook同期→④SessionStart注入

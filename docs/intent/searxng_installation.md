@@ -10,9 +10,9 @@
 
 ## 導入から利用まで
 
-固定コミットの正典を scripts に置く。セットアップはそのコミットのソースと依存定義を取得し、SearXNG 専用 venv に導入する。Windows の環境差を補う tzdata もここへ導入し、外部コマンドの失敗を成功扱いしない。設定マージと起動側も同じソースを参照する。
+固定コミットの基準定義（正）を scripts に置く。セットアップはそのコミットのソースと依存定義を取得し、SearXNG 専用 venv に導入する。Windows の環境差を補う tzdata もここへ導入し、外部コマンドの失敗を成功扱いしない。設定マージと起動側も同じソースを参照する。
 
-正典は `scripts/searxng_pin.json`。取得は Git の有無によらず、完全な SHA を指定した公式 ZIP に一本化した。初回採用コミットは `ff8f5ddcc9f2c58d8b0276ec030f6a3adfa17525`、追加する tzdata は本体と同じ `2025.3`。上流の requirements.txt を使い、Windows 用の pwd と URL パス区切りの互換処理を施す。全推移依存を固定した lockfile を新設したものではない。
+基準定義は `scripts/searxng_pin.json`。取得は Git の有無によらず、完全な SHA を指定した公式 ZIP に一本化した。初回採用コミットは `ff8f5ddcc9f2c58d8b0276ec030f6a3adfa17525`、追加する tzdata は本体と同じ `2025.3`。上流の requirements.txt を使い、Windows 用の pwd と URL パス区切りの互換処理を施す。全推移依存を固定した lockfile を新設したものではない。
 
 既存のソースは破棄・上書きせず、コミット別の管理ディレクトリを使う。既存 venv の導入先が違う場合は、セットアップで固定版へ切り替える。ユーザーの設定・エンジン選択は従来の保存先を使い続ける。起動時は完了記録と実際の依存を確認し、不足時はセットアップを実行する。SAIVerse の更新のときも、`update_engine.py` の `update_dependencies` が同じ確認とセットアップを行う。画面の「Update」ボタンの更新では、その前に SearXNG のサーバーを止め、終わったら起動し直す (2026-10-23、[update_completes_with_new_code.md](update_completes_with_new_code.md))。別の Python の系列で作られた venv は退避して作り直し、失敗したら退避した venv を元に戻す。セットアップの失敗は SAIVerse のフォルダの `.searxng_setup_failed.json` に書き、本体の画面のバナーに出す (次の成功で消える。[dependency_management.md](dependency_management.md) §2-7)。退避の直後に窓を閉じるなどで止まり、退避先の記録 (`.setup_in_progress/searxng-venv.json`) だけが残ったときも、起動時のバナーに出し、次の更新・start.bat での起動が本体の Python で入れ直しを引き継ぐ (2026-10-23)。
 
@@ -49,7 +49,7 @@ OS の証明書ストアが空の macOS (python.org 版 Python の既知の挙�
 - 専用環境から tzdata をアンインストールすると `check` は exit 1。PIP_NO_INDEX=1 による依存導入失敗を実 setup.ps1 経由で起こすと exit 1、成功表示なし、完了記録なし。
 - その欠落状態から run_searxng_server.ps1 を実行すると依存を再導入して復旧。トップページと /config は HTTP 200、259 エンジンを登録。既存の secret_key、利用者のエンジン選択、bing の無効指定を保持。
 - 新規配布フォルダーと復旧環境の両方で、HTML が参照する sxng-core.min.js / sxng-ltr.min.css / sxng-noscript.min.css と manifest.json がすべて HTTP 200。起動した専用プロセスは検査後に終了。
-- 単体・既存回帰テスト `tests/test_searxng_installation.py tests/test_clean_windows_startup.py -n 0` は30件成功。変更 Python の ruff check、両シェルの bash -n、台帳検査も成功。
+- 単体・既存回帰テスト `tests/test_searxng_installation.py tests/test_clean_windows_startup.py -n 0` は30件成功。変更 Python の ruff check、両シェルの bash -n、記録テーブル検査も成功。
 - Linux の実サーバー起動と外部検索サイトの検索結果は、この Windows での導入・HTTP 検証の範囲外。
 
 ローカルの実行ログ: `tmp/searxng-pin-verification/{failed-setup,recovery-startup}.log`、`tmp/searxng-e2e/{fresh-setup,repeat-setup,launcher}.log`。専用作業領域は Git へ含めない。

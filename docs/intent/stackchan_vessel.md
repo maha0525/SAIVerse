@@ -1225,7 +1225,7 @@ stackchan-mcp の `set_avatar` を基盤にしつつ、別機種が出てきた�
 
 ### v0.1 → v0.2 で確定
 
-- **TTS 統合方針**: 案 D（voice-tts `audio_stream.subscribe` 相乗り）採用
+- **TTS 統合方針**: 案 D（voice-tts `audio_stream.subscribe` への便乗）採用
 - **Vessel Building の UI 表示**: 通常 Building と並べる（特別な区画にしない）
 - **本体改修要否**: `Building.PHYSICAL_VESSEL_ID` カラム追加 1 個を主、WebSocket 周りで必要なら汎用最小改修を許容
 - **認知モデル**: Building = 身体 / ペルソナ = 脳・魂 / マイク = 耳 / 音声理解 (Gemini inline、v0.7 で転換) = 聴覚野 / スピーカー = 口 / TTS = 発声 / カメラ = 目 / サーボ = 姿勢 / タッチ = 触覚 のメタファーで統一
