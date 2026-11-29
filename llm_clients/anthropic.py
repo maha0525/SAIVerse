@@ -238,7 +238,7 @@ class AnthropicClient(LLMClient):
         """送る ``max_tokens`` (build_request_params へ渡す ``self._max_tokens``)。
 
         per-call の ``max_output_tokens`` は受け取らず (generate の ``**_`` が
-        落とす)、この値が毎回送られる。既定 4,096、adaptive thinking で 16,000、
+        無視する)、この値が毎回送られる。既定 4,096、adaptive thinking で 16,000、
         モデル設定の ``max_output_tokens`` / ``ANTHROPIC_MAX_OUTPUT_TOKENS`` で
         上書きされ、思考の予算がそれ以上なら予算 + 4,096 に引き上がる
         (__init__ と configure_parameters)。

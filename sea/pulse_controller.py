@@ -179,10 +179,10 @@ class PulseController:
         # 記録する。メタ判断レーン (_current_meta) は載せない — メタ判断は停止
         # ボタンの対象外。読み書きは persona ごとの RLock (_get_lock) の内側で行う。
         self._running: Dict[str, List[ExecutionRequest]] = {}
-        # _running の読み書きはすべてこの鍵の内側で行う。persona ごとの RLock
+        # _running の読み書きはすべてこのロックの内側で行う。persona ごとの RLock
         # だけでは、終了処理 (全ペルソナを走査する) と各ペルソナの登録・削除が
-        # 同時に走ったとき、辞書の走査中の変更で例外になる。順序は常に
-        # persona の RLock → この鍵 (この鍵の内側で別の鍵を取らない)。
+        # 同時に走ったとき、辞書の走査中の変更で例外になる。ロック取得順序は常に
+        # persona の RLock → このロック (このロックの内側で別のロックを取らない)。
         self._running_lock = threading.Lock()
 
         # 終了処理中は新規 Pulse を受け付けない (shutdown() が立てる)。
@@ -207,28 +207,28 @@ class PulseController:
         self._on_user_complete_callbacks.append(callback)
 
     def shutdown(self, timeout: float = 8.0) -> bool:
-        """サーバー終了時に、走行中の全 Pulse を締めてから返る。
+        """サーバー終了時に、実行中の全 Pulse を終了させてから返る。
 
-        後始末の形は停止ボタンと同じ (取り消し → Beat の出口の後始末) だが、
+        後始末のフローは停止ボタンと同じ (キャンセル → Beat 終了時の後始末) だが、
         対象は停止ボタンが触らないメタ判断レーン (_current_meta) も含む —
-        終了時はすべて締める。
+        終了時はすべて終了させる。
 
-        走行中の request の cancellation_token に "server_shutdown" を刻んで
-        取り消し、Beat の出口の保存 (途中本文の確定・記憶書き込み。
-        ``sea/runtime_llm.py`` の ``_save_draft_on_beat_death``) と、返事の
-        一番外側の後始末 (印と中断の通告。``sea/reply_stop_exit.py``) が
-        走り終えるのを待つ。これを呼ばずにプロセスが死ぬと、daemon の生成
-        スレッドが凍った瞬間に下書き行 (content="") が未確定のまま残り、
+        実行中の request の cancellation_token に "server_shutdown" を設定して
+        キャンセルし、Beat 終了時の保存 (途中本文の確定・記憶書き込み。
+        ``sea/runtime_llm.py`` の ``_save_draft_on_beat_death``) と、返答処理の
+        最外周の後始末 (メタデータ付与と中断通知。``sea/reply_stop_exit.py``) が
+        完了するのを待つ。これを呼ばずにプロセスが終了すると、daemon の生成
+        スレッドが強制停止した瞬間に下書き行 (content="") が未確定のまま残り、
         発言が画面・記録・記憶から丸ごと消える。
 
         Returns:
-            全 Pulse が締切内に締まったら True。締切超過・待機の中断は False
+            全 Pulse がタイムアウト内に終了したら True。タイムアウト超過・待機の中断は False
             (呼び出し側は残りの終了処理を続けてよい)。
         """
-        # 最初に受付を閉じる — 取り消しで空いた席に新しい生成が座るのを防ぐ。
+        # 最初に受付を閉じる — キャンセルで空いた実行スロットに新しい生成が入るのを防ぐ。
         self._shutting_down = True
 
-        # 割り込まれて裏で走り続けている古い request (_running) にも刻む —
+        # 割り込まれて裏で走り続けている古い request (_running) にもキャンセル理由を設定する —
         # 固まったツールを待っているなら、"server_shutdown" で待つのをやめて
         # 抜ける (docs/intent/stop_button.md、sea/tool_wait.py)。
         active = list(self._current.items()) + list(self._current_meta.items())
@@ -243,8 +243,8 @@ class PulseController:
         if not active:
             # 記録テーブルが空なら即 True でよい: 全登録経路 (submit メインレーン /
             # メタレーン / _process_queue) が publish-then-validate — 記録テーブルへ
-            # 登録してから旗を再検査し、立っていたら自分で席を消す — を守る
-            # ので、この一覧に無い登録は必ず自分で席を立つ。
+            # 登録してから終了フラグを再確認し、立っていたら自分でスロットから登録解除する — を守る
+            # ので、この一覧に無い登録は必ず自分で終了する。
             LOGGER.debug("[PulseController] Shutdown: no active executions")
             return True
 
@@ -271,11 +271,11 @@ class PulseController:
                         "[PulseController] Shutdown: all active executions settled"
                     )
                     return True
-                # 打ち直しの回収網 (保険): 一覧取得の後に記録テーブルへ載った登録は
-                # publish-then-validate の登録後検査で自分で席を立つのが本線
-                # だが、万一それを外した登録が残っても、各周回で未取り消しの
-                # request に打ち直して最大 0.1 秒で回収する (cancel() は
-                # Event の再 set なので二度呼んで安全)。
+                # 再キャンセルのフォールバック (保険): 一覧取得の後に記録テーブルへ載った登録は
+                # publish-then-validate の登録後チェックで自分で登録解除して抜けるのが本流
+                # だが、万一それを漏れた登録が残っても、各ループで未キャンセルの
+                # request に再度キャンセルを呼び出し最大 0.1 秒で回収する (cancel() は
+                # Event の再 set なので二度呼んでも安全)。
                 late = (
                     list(self._current.values())
                     + list(self._current_meta.values())
@@ -348,10 +348,10 @@ class PulseController:
                 del self._running[request.persona_id]
 
     def _running_snapshot(self) -> List[tuple]:
-        """全ペルソナの走っている request を (persona_id, request) の一覧で写す。
+        """全ペルソナの実行中 request を (persona_id, request) の一覧としてスナップショット取得する。
 
-        終了処理が全ペルソナを走査するための写し。走査中に別スレッドが
-        登録・削除しても例外にならないよう、鍵の内側で写す。
+        終了処理が全ペルソナを走査するためのスナップショット。走査中に別スレッドが
+        登録・削除しても例外にならないよう、ロックの内側でコピーする。
         """
         with self._running_lock:
             return [
@@ -379,19 +379,19 @@ class PulseController:
         return [pid for pid in persona_ids if self.has_running(pid)]
 
     def cancel_running(self, persona_ids: Iterable[str], interrupted_by: str) -> int:
-        """渡されたペルソナの、走っている request と待機の列の request をすべて取り消す。
+        """渡されたペルソナの、実行中 request と待機キュー内の request をすべてキャンセルする。
 
         割り込まれて裏で走り続けている古い request にも ``interrupted_by`` を
-        刻む (割り込みの "user" のあとに停止の "user_stop" を刻めば停止に変わる。
+        設定する (割り込みの "user" のあとに停止の "user_stop" を設定すれば停止に変わる。
         逆に一度受けた停止は後の割り込みで消えない — sea/cancellation.py)。
 
-        待機の列 (割り込まれて再開を待つ request、忙しい間に届いて順番を待つ
-        request) にも刻む。刻まないと、停止のあと今の処理が終わった時点で列から
-        繰り上がって走り出す (PR #467 の Codex 指摘)。刻まれた request は繰り上がって
-        も、生成を始める前の取り消しの検査で止まる。
+        待機キュー (割り込まれて再開を待つ request、処理中に届いて順番を待つ
+        request) にも設定する。設定しないと、停止のあと今の処理が終わった時点でキューから
+        繰り上がって走り出す (PR #467 の Codex 指摘)。設定された request は繰り上がって
+        も、生成を始める前のキャンセルチェックで止まる。
 
         Returns:
-            取り消しを刻んだ request の数。
+            キャンセルを設定した request の数。
         """
         count = 0
         for persona_id in persona_ids:
@@ -419,8 +419,8 @@ class PulseController:
         actual LLM execution. This allows higher priority requests to send
         cancellation signals immediately.
         """
-        # 終了処理中 (shutdown() 後) は新規 Pulse を受け付けない — 取り消しで
-        # 空いた席に新しい生成が座ると、締めたそばから次の下書き行が生まれる。
+        # 終了処理中 (shutdown() 後) は新規 Pulse を受け付けない — キャンセルで
+        # 空いた実行スロットに新しい生成が入ると、終了させたそばから次の下書き行が作られてしまう。
         if self._shutting_down:
             request.dispatch_action = "skipped"
             LOGGER.info(
@@ -509,12 +509,12 @@ class PulseController:
                         )
                         action = "skipped"
 
-                # publish-then-validate: 記録テーブルへ登録した後に旗を再検査する。
-                # shutdown() は「旗を立てる → 記録テーブルの一覧を取る」の順で動くので、
-                # 一覧取得より後に載った登録は、この時点で必ず旗が見える —
-                # 見えたら自分で席を消して skipped で返る。これで「取り消されずに
+                # publish-then-validate: 記録テーブルへ登録した後に終了フラグを再確認する。
+                # shutdown() は「終了フラグを立てる → 記録テーブルの一覧を取る」の順で動くので、
+                # 一覧取得より後に載った登録は、この時点で必ず終了フラグが立っている —
+                # 立っていれば自分でスロットから登録解除して skipped で返る。これで「キャンセルされずに
                 # 走る登録」の経路が消える。queued / skipped (登録していない)
-                # の場合は席が無いので触らない。
+                # の場合はスロットに登録されていないので触らない。
                 if self._shutting_down and self._current.get(persona_id) is request:
                     del self._current[persona_id]
                     self._remove_running(request)
@@ -579,13 +579,13 @@ class PulseController:
     def _queue_for_resumption(self, request: ExecutionRequest) -> None:
         """Queue an interrupted request for resumption."""
         # Create a new request with resumption flag.
-        # args は純粋な入力データなのでコピーする — 落とすと schedule / phenomenon
+        # args は純粋な入力データなのでコピーする — 引き継がないと schedule / phenomenon
         # 発の Pulse (inject_persona_event の playbook_args 等) が中断復帰時に
         # 元と異なる入力で再開される (2026-07-31 Codex 六巡目)。
         # pre_spells は**コピーしない** — これは実行前アクション (任意の Spell =
         # メール送信・画像生成等の副作用) で、中断が起きる時点ではほぼ実行済み。
-        # 復帰 request に載せると割り込みのたびに再実行される (同七巡目)。
-        # 「未実行のまま中断された pre_spells が失われる」窓は残るが、副作用の
+        # 復帰 request に引き継ぐと割り込みのたびに再実行される (同七巡目)。
+        # 「未実行のまま中断された pre_spells が失われる」隙間は残るが、副作用の
         # 二重実行より害が小さい。
         resumed = ExecutionRequest(
             type=request.type,
@@ -638,9 +638,9 @@ class PulseController:
             return result
         except BeatGateClosedError as e:
             # チェックポイント fail-closed (execution_ledger.md §2.2): この persona 宛の
-            # pending が配送できず、実行は開始されていない (副作用ゼロ)。
+            # pending を配信できず、実行は開始されていない (副作用ゼロ)。
             # user はエラーとして API まで伝播しユーザーに見せる。
-            # auto / schedule 等は WARNING + 空で落とす — DB 記録 (execution_ledger) に prepared で
+            # auto / schedule 等は WARNING ログ + 空結果で処理を止める — DB 記録 (execution_ledger) に prepared で
             # 残る実行は回復処理 (execution_ledger_wiring) が拾う。
             request.runtime_outcome = "gate_closed"
             if request.type == "user":
@@ -792,9 +792,9 @@ class PulseController:
         next_request: Optional[ExecutionRequest] = None
 
         with lock:
-            # 終了処理中は待機列を繰り上げない — 取り消しで空いた席に待機列の
-            # 次が座って、終了処理中に新しい生成が始まるのを防ぐ。列に残った
-            # request はこのプロセスでは二度と走らないので、ここで捨てて
+            # 終了処理中は待機列を繰り上げない — 取り消しで空いたスロットに待機列の
+            # 次が入って、終了処理中に新しい生成が始まるのを防ぐ。列に残った
+            # request はこのプロセスでは二度と走らないので、ここで破棄して
             # それぞれに行を置く (docs/intent/no_utterance_error_notice.md 問い 2)。
             if self._shutting_down:
                 discarded = list(queue)
@@ -807,9 +807,9 @@ class PulseController:
                 self._current[persona_id] = next_request
                 self._add_running(next_request)
 
-                # publish-then-validate: 記録テーブルへ登録した後に旗を再検査する。
-                # shutdown() の一覧取得より後に載った登録は、この時点で必ず旗が
-                # 見える — 見えたら自分で席を消して繰り上げをやめる。
+                # publish-then-validate: 記録テーブルへ登録した後にフラグを再検査する。
+                # shutdown() の一覧取得より後に載った登録は、この時点で必ずフラグが
+                # 見える — 見えたら自分でスロットを消して繰り上げをやめる。
                 if self._shutting_down:
                     del self._current[persona_id]
                     self._remove_running(next_request)
@@ -857,9 +857,9 @@ class PulseController:
     def _cancel_cause(request: ExecutionRequest, exc: Optional[BaseException]) -> Optional[str]:
         """この実行が取り消されていたら、その原因 (interrupted_by) を返す。
 
-        LLM ノードは取り消しを LLMError に包み直すので、例外の連鎖もたどる
+        LLM ノードは取り消しを LLMError でラップし直すので、例外チェーンもたどる
         (sea/reply_stop_exit.py の _stopped_by_user と同じ読み方)。取り消されて
-        いなければ None。原因が刻まれずに取り消された回は ``""``。
+        いなければ None。原因が記録されずに取り消された回は ``""``。
         """
         token = request.cancellation_token
         try:
@@ -1068,9 +1068,9 @@ class PulseController:
             )
         self._current_meta[persona_id] = request
 
-        # publish-then-validate: 記録テーブルへ登録した後に旗を再検査する。shutdown()
-        # の一覧取得より後に載った登録は、この時点で必ず旗が見える — 見えたら
-        # 自分で席を消して skipped で返る (submit() メインレーンと同じ規律)。
+        # publish-then-validate: 記録テーブルへ登録した後にフラグを再検査する。shutdown()
+        # の一覧取得より後に載った登録は、この時点で必ずフラグが見える — 見えたら
+        # 自分でスロットを消して skipped で返る (submit() メインレーンと同じルール)。
         if self._shutting_down:
             if self._current_meta.get(persona_id) is request:
                 del self._current_meta[persona_id]

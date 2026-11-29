@@ -13,7 +13,7 @@ Metabolism のみで更新される**目次スナップショット**を head �
 このトグルは「Memopedia 全ページ一覧の常時表示（旧方式）」への後方互換として
 2026-07-04 に作られたもの (旧実装: ``builtin_data/tools/get_memory_weave_context.py``
 の ``_get_memopedia_context``、summary あり・深さ制限なし)。P4-d (2026-07-11) は
-器をこの Section に一本化する際に描画内容を「summary なし・深さ2階層まで」に
+実装をこの Section に一本化する際に描画内容を「summary なし・深さ2階層まで」に
 すり替えてしまい、トグルの意味（旧方式復元）が失われる回帰を生んでいた。
 2026-07-14 の設計決定でこれを修正し、summary 表示・深さ無制限の旧方式相当に戻した
 （[OPEN]（机基準）・★（is_important）・件数は P4-d の改善なので残す）。
@@ -297,7 +297,7 @@ class MemopediaIndexSection:
     def compact_notified_snapshot(
         self, old: Optional[MemopediaIndexSnapshot], new: MemopediaIndexSnapshot,
     ) -> MemopediaIndexSnapshot:
-        """全差分の配送後、または未通知差分ゼロの走査後にだけ既読を圧縮する。
+        """全差分の通知送信後、または未通知差分ゼロの走査後にだけ既読を圧縮する。
 
         秒精度の更新時刻を使うので、走査開始の一秒前まで基準を進める。
         境界以降の版は保持し、同秒の本文編集と通知済みの版を区別する。

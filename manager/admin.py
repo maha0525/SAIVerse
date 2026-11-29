@@ -54,8 +54,8 @@ class _Unset:
     City / Building などの更新は複数の画面から同じ 1 本の経路へ来る。新しい設定を
     知らない画面が項目ごと送らないのと、知っている画面が「空欄にした」と
     して null を送るのは意味が違う — 前者は触らない、後者は上書きを外す。
-    既定引数を None にするとこの二つが潰れて、古い画面で保存するたびに
-    新しい設定が黙って消える。
+    既定引数を None にするとこの二つが同一視されて、古い画面で保存するたびに
+    新しい設定がサイレントに消える。
     """
 
     __slots__ = ()
@@ -566,7 +566,7 @@ class AdminService(BlueprintMixin, HistoryMixin, PersonaMixin):
                     )
 
             # 利用者が選んだ ID (手で付けた ID・名前から作った ID) が使えなければ、
-            # 連番で黙って別の ID にせず、理由を返す。
+            # 連番でサイレントに別の ID へ変更せず、理由を返す。
             reason = ids.unusable_reason(building_id)
             if reason is not None:
                 return ids.error(building_id, reason)
@@ -882,7 +882,7 @@ class AdminService(BlueprintMixin, HistoryMixin, PersonaMixin):
 
             # 分離監査 P1-7 (W7 柱5): City は通常更新では immutable。
             # City 変更は User.CURRENT_BUILDINGID / Region 所属 / private room /
-            # tool・item link の全参照を検査・一括移送する専用 migration の領分で、
+            # tool・item link の全参照を検査・一括移送する専用 migration の責務であり、
             # multi-city 凍結中は提供しない (凍結解除時に監査の修正方針を基準仕様
             # として設計する)。
             if building.CITYID != city_id:
@@ -1073,10 +1073,10 @@ class AdminService(BlueprintMixin, HistoryMixin, PersonaMixin):
                     )
                 entrance_id = entrance_id_for(region_id)
                 # ここへ来る衝突は「名前から導いた ID」か「カスタム ID」の場合。
-                # どちらもユーザーが選んだものなので、連番で黙って別 ID にせず
+                # どちらもユーザーが選んだものなので、連番でサイレントに別 ID へ変更せず
                 # エラーで返す (上の予約は、機械が選ぶ連番候補にだけ効く)。
                 # 入口の ID は Region ID から決まる (delete_region はこの形で
-                # 自動生成の入口かを判定する) ので、別の ID に逃がすこともできない。
+                # 自動生成の入口かを判定する) ので、別の ID へ振り替えることもできない。
                 reason = building_ids.unusable_reason(entrance_id)
                 if reason is not None:
                     return building_ids.error(entrance_id, reason)
@@ -1698,11 +1698,11 @@ class AdminService(BlueprintMixin, HistoryMixin, PersonaMixin):
         avatar_upload: Optional[str],
         appearance_image_path: Optional[str] = None,
         # モデル欄の既定は UNSET (= 送られてこなかった欄は触らない)。None を既定に
-        # すると「知らない画面が項目ごと送らない」と「空欄にして外す」が潰れて、
-        # ワールドエディタの保存が設定モーダルの個別モデルを黙って消す (経緯:
+        # すると「知らない画面が項目ごと送らない」と「空欄にして外す」が同一視されて、
+        # ワールドエディタの保存が設定モーダルの個別モデルをサイレントに消す (経緯:
         # docs/issues/archive/world_editor_save_wipes_persona_model_overrides.md)。
-        # 入口が現在値を読んで詰め直す形は、読みと書きの間の並行保存を古い値で
-        # 巻き戻すので採らない — 印の解決は下の錠と refresh の後で行う。
+        # 入力受付側で現在値を読んで補完する方式は、読み取りと書き込みの間の並行保存を
+        # 古い値で巻き戻すので採らない — 印の解決は以下のロック取得と refresh の後で行う。
         memory_weave_model: Any = UNSET,
         reflex_judgment_model: Any = UNSET,
         chronicle_enabled: Optional[bool] = None,
@@ -2026,12 +2026,12 @@ class AdminService(BlueprintMixin, HistoryMixin, PersonaMixin):
                     ai_id, exc_info=True,
                 )
             logging.error("Failed to update AI '%s': %s", ai_id, exc, exc_info=True)
-            # commit の後で転んだ回でも、DB のモード変更はもう確定している。この経路
-            # では当てはめが失敗した = モデルは変わっていないので、いまの
-            # persona.model が正しい宛先。ここで発火を落とすと、同じ値を保存し直しても
-            # 「値が変わっていない」ので再発火せず、次の記憶整理まで旧いプロンプトが
-            # 残り続ける。commit より前の例外では DB が巻き戻るので発火しない。
-            # 通常経路で届け済みなら pending は下りているので、二重には発火しない。
+            # commit の後で例外が発生した場合でも、DB のモード変更はもう確定している。この経路
+            # ではモデル適用が失敗した = モデルは変わっていないので、いまの
+            # persona.model が正しい適用先。ここで発火をスキップすると、同じ値を保存し直しても
+            # 「値が変わっていない」ので再発火せず、次の記憶整理まで古いプロンプトが
+            # 残り続ける。commit より前の例外では DB がロールバックされるので発火しない。
+            # 通常経路で適用済みなら pending フラグは解除されているので、二重には発火しない。
             if committed and spell_toggle_pending and persona is not None:
                 self._deliver_spell_toggle(ai_id, persona)
             return f"Error: {exc}"

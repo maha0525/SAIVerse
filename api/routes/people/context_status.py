@@ -1,4 +1,4 @@
-"""提示コンテキストの現在量と水位を返す read-only endpoint。
+"""提示コンテキストの現在量と閾値 (watermarks) を返す read-only endpoint。
 
 チャットオプションの「データ送信量の管理」セクション用
 (docs/issues/chat_options_metabolism_section_redesign.md)。state を持たず、
@@ -6,7 +6,7 @@
 提示コンテキスト」の文字数を測る — コンテキストプレビューと同じ値を出すため
 (プレビューが嘘にならないの原則)。
 
-水位は model 定義一本で解決する (グローバル上書きは 2026-07-30 廃止)。
+閾値 (watermarks) は model 定義のみで決定する (グローバル上書きは 2026-07-30 廃止)。
 """
 from __future__ import annotations
 
@@ -24,9 +24,9 @@ router = APIRouter()
 
 @router.get("/{persona_id}/context-status")
 def get_context_status(persona_id: str, manager=Depends(get_manager)) -> dict[str, Any]:
-    """指定ペルソナの提示コンテキスト状態 (水位 + 現在文字数) を read-only で返す。
+    """指定ペルソナの提示コンテキスト状態 (閾値 + 現在文字数) を read-only で返す。
 
-    - ``watermarks``: 実効 model の二水位 (model 定義から解決)。model が水位を
+    - ``watermarks``: 実効 model の 2 つの閾値 (target / high。model 定義から解決)。model が閾値を
       持たない (null 設定) 場合は None = Metabolism を持たない。
     - ``presented_chars``: 次の user Pulse で実際に送られる提示コンテキストの
       文字数。§15 履歴の復元 (window_refill) が適用されるならその適用後 (プレビューと一致)。
@@ -49,12 +49,12 @@ def get_context_status(persona_id: str, manager=Depends(get_manager)) -> dict[st
     - ``perception_over_budget``: 合計は上限を超えているのに会話の行が残す量
       以下 = 整理しても圧縮できるものが無い (超過の主は知覚の供給)。判定の合計と
       行は**同じウィンドウ** (``window_rows_chars`` と同じ計画ウィンドウに知覚を足した列) から
-      取る — 別のウィンドウの合計と行を突き合わせると、ウィンドウの正規化の前後で旗が裏返る
+      取る — 別のウィンドウの合計と行を突き合わせると、ウィンドウの正規化の前後でフラグが逆転する
       (f288f003 の Codex レビュー残 #2)。``presented_chars`` は「いま実際に送る
       合計」で、正規化前のウィンドウの値なので、計画ウィンドウの合計とは違いうる。測れない
       ときは None。
     - ``fold_unit_chars``: 一次あらすじの標準要約サイズ U。整理処理は残す量より古い側を
-      U (材料字数 — 2026-08-29 設計決定) ずつの範囲に刻んで圧縮する。
+      U (材料字数 — 2026-08-29 設計決定) ずつの範囲に分割して圧縮する。
     - ``fold_ready`` / ``fold_shortfall_chars``: いま手動の圧縮で実際に fold が
       閉じるか、閉じないなら圧縮できる範囲の材料があと何字たまれば閉じるか。
       U 判定が材料字数になったため、生の超過と U の比較では「実行できるか」を
@@ -64,7 +64,7 @@ def get_context_status(persona_id: str, manager=Depends(get_manager)) -> dict[st
     - 一切の行を書かない (resolve は persist_advance=False、知覚ブロックの組成は
       2026-09-09 の知覚の合計上限の廃止で読み取り専用になった)。この画面は GET
       なのに、かつては知覚ブロックの組成が「合計が上限を超えたら古い側を提示対象から除外する
-      (reduce_presentation)」判定を連れており、提示除外の境界 (``perception_presentation``) を
+      (reduce_presentation)」判定を伴っており、提示除外の境界 (``perception_presentation``) を
       進めていた — しかも仮定のウィンドウ (履歴の復元 (window_refill) / 計画ウィンドウの下見) の
       列で。いまは書き込む経路自体が無い。
     """
@@ -80,7 +80,7 @@ def get_context_status(persona_id: str, manager=Depends(get_manager)) -> dict[st
     status: dict[str, Any] = {
         "persona_id": persona_id,
         "model": model_key,
-        "metabolism": False,          # 実効 model が水位を持つか
+        "metabolism": False,          # 実効 model が閾値 (watermarks) を持つか
         "target_chars": None,         # 残す量 (整理後にここへ揃える。anchor 未確立時の初期読み込み量も兼ねる)
         "high_chars": None,           # 上限 (超えたら整理が走る)
         "presented_chars": None,      # 実際に送られる合計文字数 (履歴の復元 (window_refill) 後)
@@ -114,7 +114,7 @@ def get_context_status(persona_id: str, manager=Depends(get_manager)) -> dict[st
             persona, model_key, persona_id=persona_id,
         )
     except Exception:
-        # 解決失敗を「水位を持たないモデル」(正常な metabolism=false) に偽装
+        # 解決失敗を「閾値 (watermarks) を持たないモデル」(正常な metabolism=false) に偽装
         # しない — 設定破損等の障害はエラーとして UI に届ける (Codex 指摘 2026-07-30)。
         LOGGER.warning(
             "context-status: watermark resolution failed for %s/%s",
@@ -131,14 +131,14 @@ def get_context_status(persona_id: str, manager=Depends(get_manager)) -> dict[st
         "high_chars": watermarks.high,
     })
 
-    # persona 未ロード = 会話中でない → 提示ウィンドウを組めない (水位だけ返す)
+    # persona 未ロード = 会話中でない → 提示ウィンドウを組めない (閾値 (watermarks) だけ返す)
     if persona is None:
         return status
 
     try:
         # raise_on_error: 既定の fail-open (内部失敗 → None) だと「履歴の復元 (window_refill) 適用
         # なし (正常)」と区別できず、元のウィンドウを測った誤った数字を正常表示してしまう
-        # (Codex 指摘 2026-07-30)。失敗はここまで届かせて measurement_failed に落とす。
+        # (Codex 指摘 2026-07-30)。例外をここまで伝播させて measurement_failed として扱う。
         refill_plan = lifecycle.preview_refilled_history(
             persona, model_key, raise_on_error=True,
         )
@@ -175,8 +175,8 @@ def get_context_status(persona_id: str, manager=Depends(get_manager)) -> dict[st
         # 「圧縮できるか」の下見は、本走行 (run_metabolism) が古い会話の圧縮 (eviction) 計画の前に通す
         # ウィンドウの正規化 (恒久欠落 fold の除外 → §15-3 要約表示への再圧縮 (_refold_raw_view_folds)) を書き込みなしで
         # 再現したウィンドウで測る。元のウィンドウで測ると、履歴の復元 (window_refill) で生ログに戻した区間のある
-        # ウィンドウで下見と本走行が別の答えを出す — 8/24 に潰した「押せたのに何も
-        # 起きない」の再発口 (Codex 指摘 2026-08-29)。
+        # ウィンドウで下見と本走行が別の答えを出す — 8/24 に修正した「押せたのに何も
+        # 起きない」の再発経路 (Codex 指摘 2026-08-29)。
         planning_window, refold_ranges = lifecycle.preview_planning_window(
             persona, model_key, window, watermarks, raise_on_error=True,
         )
@@ -190,7 +190,7 @@ def get_context_status(persona_id: str, manager=Depends(get_manager)) -> dict[st
             refold_ranges=refold_ranges,
         )
     except Exception:
-        # 測れないことは水位表示を妨げない — ただし「まだ起点が無い」(正常) と
+        # 測れないことは閾値 (watermarks) の表示を妨げない — ただし「まだ起点が無い」(正常) と
         # 区別できるよう、障害であることを明示して返す (Codex 指摘 2026-07-30)。
         LOGGER.warning(
             "context-status: presented-window measurement failed for %s/%s",
@@ -223,8 +223,8 @@ def _record_presented_chars(
     rows = stored_message_chars(presented)      # 会話の行だけ (残す量の主語)
     stored_rows_total = message_chars(presented)  # 保存行の生の合計
     # raise_on_error: 知覚一覧の内部失敗を「知覚 0 (正常)」として表示しない —
-    # ここは透明性の画面なので、失敗は上の except → measurement_failed に落とす
-    # (preview_refilled_history の raise_on_error と同じ型。Codex 指摘 2026-09-02)。
+    # ここは状態を可視化する画面なので、失敗は上の except へ伝播させて measurement_failed として扱う
+    # (preview_refilled_history の raise_on_error と同じパターン。Codex 指摘 2026-09-02)。
     total = message_chars(
         lifecycle.presented_with_perceptions(
             persona, presented, anchor_id, raise_on_error=True,

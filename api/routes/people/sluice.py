@@ -1,11 +1,11 @@
-"""Sluice (記憶抽出) の未処理範囲 (カバレッジ) — 通っていない範囲の読み口と、後から通す抽出ジョブ。
+"""Sluice (記憶抽出) の未処理範囲 (カバレッジ) — 通っていない範囲の取得 API と、後から通す抽出ジョブ。
 
 docs/intent/sluice_coverage_gaps.md 第一段 B の API 面。キャッシュ期限切れ (失効状態) のときにスキップした
 範囲 (memory.db の ``sluice_skipped_spans``) を一覧し、記録された範囲を後から
 Sluice (記憶抽出) へ通すジョブ (:func:`sea.sluice.run_sluice_capture`) を開始・監視する。
-第一段では UI の入口を作らない — 第二段 (期間選択 UI) がこの読み口を使う。
+第一段では UI の入口を作らない — 第二段 (期間選択 UI) がこの取得 API を使う。
 
-ジョブの器は Chronicle 生成 (arasuji.py) と同じ形: プロセス内メモリの記録テーブル、
+ジョブのデータ構造は Chronicle 生成 (arasuji.py) と同じ形: プロセス内メモリの記録テーブル、
 job_id を返してポーリング、cancel は単調フラグ。実行部の排他制御 (直列実行、Beat ロック)
 と中断からの再開 (範囲の記録の縮小) は実行部 (sea/sluice.py) が持つ。
 """
@@ -29,7 +29,7 @@ LOGGER = logging.getLogger(__name__)
 router = APIRouter()
 
 # -----------------------------------------------------------------------------
-# In-memory job store (arasuji.py の生成ジョブと同じ器)
+# In-memory job store (arasuji.py の生成ジョブと同じデータ構造)
 # -----------------------------------------------------------------------------
 _capture_jobs: Dict[str, dict] = {}
 _jobs_lock = threading.Lock()
@@ -76,7 +76,7 @@ def _has_running_job(persona_id: str) -> bool:
 
 
 # -----------------------------------------------------------------------------
-# 読み口
+# 取得 API
 # -----------------------------------------------------------------------------
 
 def _loaded_persona(manager, persona_id: str):
@@ -121,7 +121,7 @@ def list_sluice_skipped_spans_api(persona_id: str, manager=Depends(get_manager))
     """Sluice (記憶抽出) を通っていない範囲の記録一覧 (範囲・件数・日時)。
 
     ロード済み persona があれば adapter の接続 (＋ロック) で読む。無ければ
-    memory.db を直接開いて読む (読み出し + 冪等なテーブル用意のみ —
+    memory.db を直接開いて読む (読み出し + 再実行しても安全な (冪等な) テーブル作成のみ —
     arasuji.py の ``_get_arasuji_db`` と同じ流儀)。
     """
     persona = _loaded_persona(manager, persona_id)
@@ -153,9 +153,9 @@ def list_sluice_candidate_memos_api(
     status: Optional[str] = "open",
     manager=Depends(get_manager),
 ):
-    """機構が拾った手帳のメモ候補の一覧 (読み口 — 第一段は読むだけ)。
+    """機構が拾った手帳のメモ候補の一覧 (取得 API — 第一段は読むだけ)。
 
-    候補は本人の器 (手帳) には入っていない。採用・却下の操作は第二段の UI
+    候補は本人の保存先 (手帳) には入っていない。採用・却下の操作は第二段の UI
     (docs/intent/sluice_coverage_gaps.md 第二段) で作る。``status`` は既定
     'open' (未判定のみ)。'all' で全件。
     """
@@ -205,7 +205,7 @@ class SluiceCaptureRequest(BaseModel):
     大きさはモデルに入る量で変わる。``model`` は使用モデルの明示指定 (省略 = 本人の
     モデル。第二段 UI の軽量モデル選択がここに乗る)。``mode`` は判断の主体
     (docs/intent/sluice_coverage_gaps.md B 節): 'mechanism' (既定 — 機構が
-    候補を拾って置くだけ。本人の器には書かない) / 'persona' (現在の本人が
+    候補を拾って置くだけ。本人の保存先には書かない) / 'persona' (現在の本人が
     読み返す。コア記憶・手帳・約束を定常の Sluice (記憶抽出) と同じ経路で操作する)。
     """
     dry: bool = False
@@ -248,7 +248,7 @@ def _run_capture_job(
     try:
         # 進み具合の分母 (対象メッセージ件数)。見積もりが失敗しても走行は
         # 止めない — 分母なしの進み表示になるだけ。見積もりは実行と同じ
-        # モードとモデルで刻む (刻みの大きさはモデルに入る量で変わる)。
+        # モードとモデルでチャンク分割する (チャンクの大きさはモデルに入る量で変わる)。
         try:
             plan = plan_sluice_capture(
                 persona, mode=mode, model_key=model_name, lifecycle=lifecycle,

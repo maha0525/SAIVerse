@@ -21,14 +21,14 @@ from typing import Iterable, List, Optional
 from sai_memory.memory.pocketbook import owns_transaction, validate_epoch
 
 #: 1 文 (``IN (...)``) に載せるページ id の上限。SQLite の変数上限
-#: (古いビルドでは 999) に当たらない範囲へ刻む。
+#: (古いビルドでは 999) に当たらない範囲に分割する。
 _ID_CHUNK = 400
 
 
 def init_chunk_page_edge_tables(
     conn: sqlite3.Connection, *, commit: bool = True
 ) -> None:
-    """chunk_page_edges テーブルを用意する。冪等。
+    """chunk_page_edges テーブルを用意する (再実行しても安全 / 冪等)。
 
     (chronicle_page_id, entity_page_id) の複合 PRIMARY KEY が UNIQUE 制約と
     chronicle 起点のインデックスを兼ねる。逆向き (entity 起点) は専用
@@ -37,7 +37,7 @@ def init_chunk_page_edge_tables(
     Args:
         commit: False にすると確定しない。呼び出し元が既にトランザクションを
             開いている場合に渡す —— ここで commit すると他人の書き込みを
-            巻き込んで確定してしまう。渡し忘れても、呼び出し元が既に束を
+            巻き込んで確定してしまう。渡し忘れても、呼び出し元が既にトランザクションを
             開いていれば確定しない (:func:`~sai_memory.memory.pocketbook.owns_transaction`)。
     """
     owns_txn = owns_transaction(conn, commit)
@@ -79,8 +79,8 @@ def add_chunk_page_edge(
     """
     owns_txn = owns_transaction(conn, commit)
     # ページ ID は本システムでは常に文字列。非文字列は TEXT affinity の変換で
-    # '123' の顔に着地して Memopedia ページ ID と照合できない辺が永続する —
-    # 暗黙変換で救わず入口で拒否する (continuity.add_thread_edge と同族の口)。
+    # 文字列 '123' 扱いになって Memopedia ページ ID と照合できない辺が永続する —
+    # 暗黙変換で救わず入口で拒否する (continuity.add_thread_edge と同系統の検証)。
     if not isinstance(chronicle_page_id, str) or not chronicle_page_id.strip():
         raise ValueError(
             f"chronicle_page_id must be a non-empty string, got: {chronicle_page_id!r}"
@@ -109,7 +109,7 @@ def delete_chunk_page_edges(
     """指定したページに繋がる辺を**両向きとも**消す。消した本数を返す。
 
     ページを**物理削除**する側が、その削除と同じトランザクションで呼ぶ。
-    ``chunk_page_edges`` には外部キーも削除連鎖も無いため、呼ばなければ消えた
+    ``chunk_page_edges`` には外部キーもカスケード削除も無いため、呼ばなければ消えた
     ページを指す辺が残り続ける —— 実際に起きる経路が両側にある:
 
     - チャンク側: Chronicle の再生成 (``arasuji.storage.regenerate_entry``) は
@@ -120,7 +120,7 @@ def delete_chunk_page_edges(
       (``Memopedia.clear_all_pages`` / ``import_json(clear_existing=True)``)。
 
     両向きを 1 関数で消すのは、削除する側が「このページはチャンクか実体か」を
-    知らなくてよくするため —— 判定を呼び出し元へ配ると、片側だけ忘れた経路が
+    知らなくてよくするため —— 判定を呼び出し元へ任せると、片側だけ忘れた経路が
     必ず出る。
 
     **commit しない。** 確定は呼び出し元の削除と同じ tx に委ねる (辺だけ先に
@@ -146,11 +146,11 @@ def delete_chunk_page_edges(
             # 走っていない DB のこと。辺が無いのだから孤児参照も生まれない。
             #
             # ⚠ 例外の種類を見ずに捕捉すると、``database is locked`` や I/O エラーまで
-            # 握りつぶしてしまう。呼び出し元は辺の削除と**同じトランザクション**でページ
+            # 無視してしまう。呼び出し元は辺の削除と**同じトランザクション**でページ
             # 本体を消すので (docstring 参照)、途中で失敗したことに気づかないまま
             # 削除を進め、消えたページを指す辺が孤児参照として残る。返り値は呼び出し元
             # 4 箇所とも見ていないので、気づく機会は例外だけしかない
-            # (2026-08-22 掃討フェーズ 束 1 指摘 1)。
+            # (2026-08-22 一掃修正フェーズ 束 1 指摘 1)。
             if "no such table" not in str(exc):
                 raise
             return deleted

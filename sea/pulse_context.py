@@ -211,11 +211,11 @@ class LineFrame:
 
 @dataclass(frozen=True)
 class ExecutionContext:
-    """実行の身分証 — Beat 開始時に一度だけ解決する不変の器。
+    """実行の識別情報 — Beat 開始時に一度だけ解決する不変のデータ構造。
 
     intent: docs/intent/beat_execution_context.md §2.1。「今この実行が何者か」
     (誰の・どの thread の・どの line の・どの model の実行か) を一箇所に集め、
-    各層が persona の可変属性から都度推測するのをやめるための器。
+    各層が persona の可変属性から都度推測するのをやめるためのコンテナ。
 
     本段階 (移行手順 1「挙動不変の置換」) では LLM client 選択まわりの結線のみで、
     解決される値は従来の暗黙推測と同一。execution_id (実行記録テーブル execution_ledger, 柱1) は常に None。
@@ -372,13 +372,13 @@ class PulseContext:
     # PulseContext を作るサブプレイブックや、別スレッドで走るスペルにも届くよう
     # ここにも載せる。返事の外で作った PulseContext では None。
     model_binding: Optional[Any] = None
-    # リアルタイムスペルの器 ({"executed": bool, "result": {"content", "media"} | None})。
+    # リアルタイムスペル用の共有 dict ({"executed": bool, "result": {"content", "media"} | None})。
     # リアルタイム情報と自動想起を残すモデルの列だけが使い、同じ Pulse の中で
-    # 一度だけ実行して、実行しなかった Playbook の列にも同じ結果を届ける
+    # 一度だけ実行して、実行しなかった Playbook の列にも同じ結果を共有する
     # (docs/intent/persist_realtime_and_recall.md §4.1)。SUBPLAY・run_playbook
     # スペル・spell_args_decider・TOOL ノードからの起動など、子の入口がどれでも
-    # 同じ Pulse の器に届くよう、ここに一つだけ置く (分離した PulseContext を作る
-    # 子にも sea/runtime_graph.compile_with_langgraph が載せ替える)。OFF のモデル
+    # 同じ Pulse の共有コンテナに届くよう、ここに一つだけ置く (分離した PulseContext を作る
+    # 子にも sea/runtime_graph.compile_with_langgraph が引き継ぐ)。OFF のモデル
     # だけの Pulse では None。
     realtime_spells_once: Optional[Dict[str, Any]] = None
 
@@ -601,7 +601,7 @@ class PulseContext:
         """Sync ``pulse_scoped_parent`` in ``active_state.json`` with the stack.
 
         スタックが空でなければ最外周の親 (``stack[0]``) を書き、空になったら
-        消す。adapter 側のメソッドが無い (テストスタブ等) 場合は黙って skip —
+        消す。adapter 側のメソッドが無い (テストスタブ等) 場合はエラーを出さずに skip する —
         マーカーはクラッシュ復旧専用で、プロセス内の復元はスタックが正。
         ``set_active_thread`` はファイルを丸ごと書き直す (未知キーを保持しない)
         ため、push/pop で thread を切り替えた直後に毎回ここで書き直す。

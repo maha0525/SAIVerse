@@ -185,7 +185,7 @@ def condense_mechanism_text(text: str) -> str:
     """閾値超えの機構名義テキストを決定論の一行に短縮する (LLM 不使用)。
 
     名前は本文の ``[Spell Result: ◯◯]`` 形のプレフィックスから機械抽出し、
-    取れなければ先頭行の冒頭 + 字数に落とす。字数は元の全文の長さ。
+    取れなければ先頭行の冒頭 + 字数にフォールバックする。字数は元の全文の長さ。
     """
     total = len(text or "")
     first_line = next(
@@ -509,10 +509,10 @@ def generate_level1_arasuji(
             ``{"at", "text"}`` の list)。再生成の付記継承が旧 entry の
             バッチを渡す (_format_messages_for_prompt 参照)。
         db_lock: SAIMemoryAdapter の ``_db_lock`` (Codex 七巡 K1)。``conn`` が
-            adapter と共有のとき、文脈の読み取りと保存 (create/commit) を錠の
+            adapter と共有のとき、コンテキストの読み取りと保存 (create/commit) をロックの
             内側で行う — ロック外の commit は他所の開いたトランザクションを
-            途中で確定させる (memopedia_writers_bypass_adapter_lock と同族)。
-            LLM 呼び出しは錠の外のまま。None = 従来どおり (専用 conn の
+            途中で確定させる (memopedia_writers_bypass_adapter_lock と同種の問題)。
+            LLM 呼び出しはロックの外のまま。None = 従来どおり (専用 conn の
             CLI / API 再生成ルート)。
 
     Returns:

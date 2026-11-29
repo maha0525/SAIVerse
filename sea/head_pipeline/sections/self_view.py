@@ -77,7 +77,7 @@ class SelfViewItem:
 
 @dataclass(frozen=True)
 class SelfViewSnapshot:
-    #: False = 読み口が無い (manager 不在などの構造的な不在)。head に何も出さない
+    #: False = 取得経路が無い (manager 不在などの構造的な不在)。head に何も出さない
     #: — 「持ち物なし」と嘘を書かないため。
     available: bool = True
     persona_name: str = ""

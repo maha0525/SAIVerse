@@ -11,16 +11,16 @@
 - 未消費の間だけ型別 reduce (相殺・集約) できる。消費済みは相殺不可。
 - 揮発ではなく永続 (再起動耐性・任意タイミングのプレビューのため)。テーブルは
   ペルソナの memory.db に同居する (core_memory / Memopedia と同じ conn)。
-- 消費済み行も削除しない。記録テーブルがそのまま「その瞬間に知覚した」証跡であり、
-  古い会話の圧縮 (eviction / Chronicle fold) 時の決定論付記 (§10.4) と読み口の実体になる。
+- 消費済み行も削除しない。記録テーブルがそのまま「その瞬間に知覚した」記録であり、
+  古い会話の圧縮 (eviction / Chronicle fold) 時の決定論付記 (§10.4) と読み取り元の実体になる。
 - 「部屋の様子」だけは再訪で差分に短縮される — その書き込みと、付記と同一 tx で走る
   提示文面の移管は sai_memory/room_state.py が持つ。
 - 提示から知覚を除外した境界 (``perception_presentation`` の 1 行) は一方向に
   しか進まない (§10.9)。除外するのは提示だけ — 記録テーブルの行も付記印も変えないので、
   その期間の Chronicle 生成が来れば材料として引き取られる。2026-09-04 に入れた「合計が
-  上限を超えたら除外する」引き金は 2026-09-09 に廃止した (会話以外の大物は
-  Metabolism 時の知覚データの短縮 sai_memory/presented_reduction.py で減らす)。器は
-  残っていて、既に除外された区間はそのまま提示に戻らない。
+  上限を超えたら除外する」トリガーは 2026-09-09 に廃止した (会話以外の大物は
+  Metabolism 時の知覚データの短縮 sai_memory/presented_reduction.py で減らす)。
+  データ構造は残っていて、既に除外された区間はそのまま提示に戻らない。
 """
 from __future__ import annotations
 
@@ -51,7 +51,7 @@ class PerceptionItem:
     ``consumed_at`` / ``consumed_batch_id``: 消費印 (perception_buffer.md §10.2)。
         消費 = メッセージ行を書くことではなく、消費バッチ (:class:`PerceptionBatch`)
         を確定して記録テーブルにこの印を打つこと。消費済み行は削除しない — 記録テーブルがそのまま
-        証跡と読み口の実体になる。「消費のまとまり」はバッチ id が持つ (秒精度の
+        記録と読み取り元の実体になる。「消費のまとまり」はバッチ id が持つ (秒精度の
         時刻からは再構成しない)。
     """
     id: int
@@ -85,7 +85,7 @@ def _decode_media(raw: Optional[str]) -> list:
 class PerceptionBatch:
     """消費バッチ 1 件 (perception_buffer.md §10.2)。
 
-    flush が単一トランザクションで確定する「その瞬間に知覚した」証跡。
+    flush が単一トランザクションで確定する「その瞬間に知覚した」記録。
     ``rendered_text`` は消費時の reduce → format の**確定文面** — ペルソナが
     見た文そのものが永続化され、提示は後から生の項目を読み直して再構成しない
     (再構成は reduce で消えた中間状態を復活させ、秒精度の時刻衝突でグループを
@@ -97,7 +97,7 @@ class PerceptionBatch:
 
     ``boundary_created_at`` / ``boundary_rowid``: バッチ確定時点で最後に保存済み
     だった message の基準順序キー (無ければ NULL)。Chronicle 無効ペルソナの
-    窓絞りで anchor 行と同じ包含規則の比較に使う。
+    提示窓の絞り込みで anchor 行と同じ包含規則の比較に使う。
 
     ``room_state_json``: このバッチに含まれる「部屋の様子」エントリの DB 記録
     (sai_memory/room_state.py)。再訪の差分がどの全文を土台にしているかと、
@@ -180,7 +180,7 @@ def decode_recalled_keys(raw: Optional[str]) -> List[tuple]:
 def init_perception_buffer_table(
     conn: sqlite3.Connection, *, resource_id: Optional[str] = None,
 ) -> None:
-    """知覚バッファテーブルを初期化する (冪等)。
+    """知覚バッファテーブルを初期化する (再実行しても安全 / 冪等)。
 
     新設テーブルなので、将来使う ``salient`` / ``metadata`` も最初から DDL に含める
     (後のマイグレーションを不要にする)。
@@ -231,10 +231,10 @@ def init_perception_buffer_table(
         "CREATE INDEX IF NOT EXISTS idx_perception_buffer_consumed_batch "
         "ON perception_buffer(consumed_batch_id)"
     )
-    # 実行記録の配送 (execution ledger outbox) の冪等キー専用列 (2026-08-19 Codex
-    # 第八巡 #1)。metadata JSON の check-then-act 照合は同時配送の競合に破れ、
+    # 実行記録の送信 (execution ledger outbox) の冪等キー専用列 (2026-08-19 Codex
+    # 第八巡 #1)。metadata JSON の check-then-act 照合は同時送信の競合で破綻し、
     # 全行 LIKE 走査は消費済み行の蓄積で線形悪化する — UNIQUE 索引で DB 側に
-    # 原子的な冪等を強制する (SQLite の UNIQUE は NULL の重複を許すので、
+    # アトミックな冪等性 (重複防止) を強制する (SQLite の UNIQUE は NULL の重複を許すので、
     # 通常の push (NULL) には影響しない)。
     try:
         conn.execute(
@@ -249,7 +249,7 @@ def init_perception_buffer_table(
     # 消費バッチ (§10.2): 消費の単位とレンダリング済み文面の正準。
     # boundary_created_at / boundary_rowid = バッチ確定時点で最後に保存済み
     # だった message の基準順序キー (created_at, rowid)。Chronicle 無効ペルソナ
-    # の窓絞りが anchor 行と同秒のバッチを基準順どおりに判定するための境界
+    # の提示窓の絞り込みが anchor 行と同秒のバッチを基準順どおりに判定するための境界
     # (epoch 比較だけだと同秒の直前/直後が区別できない)。取れなければ NULL —
     # その行は epoch 比較へフォールバックする。
     conn.execute(
@@ -284,7 +284,7 @@ def init_perception_buffer_table(
     # のバッチは提示に出さない」で、**一方向にしか進まない**
     # (advance_presentation_cutoff)。記録テーブルの行も付記印も触らない — 除外するのは
     # 提示だけで、その期間の Chronicle 生成が来れば材料として引き取られる。
-    # 2026-09-04 に入れた引き金 (知覚の合計が上の水位を超えたら除外する) は
+    # 2026-09-04 に入れたトリガー (知覚の合計が上限閾値 (high watermark) を超えたら除外する) は
     # 2026-09-09 に廃止した (docs/intent/presented_context_reduction.md 設計 3)
     # ので、いまこの列を進める呼び出しは無い。既に進んでいる境界は尊重する
     # (一度除外したものを戻すと、揺り戻しでキャッシュの前方一致が割れる)。
@@ -349,14 +349,14 @@ _PERCEPTION_BATCH_ADDED_COLUMNS = (
 
 
 def ensure_perception_batch_columns(conn: sqlite3.Connection) -> bool:
-    """``perception_batches`` に後から足した列が揃っていることを保証する (冪等)。
+    """``perception_batches`` に後から足した列が揃っていることを保証する (再実行しても安全 / 冪等)。
 
     移行は SAIMemoryAdapter の初期化 (:func:`init_perception_buffer_table`) だけ
     では足りない — CLI (scripts/arasuji/build_arasuji_core.py) のように
     ``init_db`` → ``init_arasuji_tables`` で接続する経路は、その初期化を通らずに
-    この表を読み書きする。旧 DB で列が足りないまま全列の SELECT を撃つと
-    ``no such column`` で落ち、それを「記録テーブルなし」と取り違えると材料が黙って
-    消える (persist_realtime_and_recall.md 経緯 — Codex 一巡目 #6)。だから
+    この表を読み書きする。旧 DB で列が足りないまま全列の SELECT を実行すると
+    ``no such column`` で落ち、それを「記録テーブルなし」と取り違えると材料が
+    エラーも出さずに消える (persist_realtime_and_recall.md 経緯 — Codex 一巡目 #6)。だから
     表を作る・読む・書く全関数の入口でこの関数を呼ぶ。
 
     軽さ: 列の一覧 (``PRAGMA table_info``) を一度読むだけで、揃っていれば何も
@@ -406,7 +406,7 @@ def _reconcile_interrupted_two_phase_flush(
     おり、バッチを作ると同じ内容が二枚 (legacy 行 + マージブロック) 並ぶ —
     削除は旧実装の後始末 (削除だけやり直す) と同じ意味論で、提示は変わらない。
 
-    走査は旧 C6 と同じ絞り (2026-08-19 Codex 第八巡 #4 — 全履歴の LIKE 走査は
+    走査は旧 C6 と同じ絞り込み条件 (2026-08-19 Codex 第八巡 #4 — 全履歴の LIKE 走査は
     長寿ペルソナで移行を不必要に重くする): **pending が空なら何も読まない**。
     あるときは「最古 pending の created_at − 余裕 3600 秒」を下限に、
     (resource_id, created_at) の索引に乗る範囲だけを照合する — 中断 flush の
@@ -495,9 +495,9 @@ def push_perception(
     ``media`` は ``[{"path","mime_type","role"}, ...]`` の list (画像等)。JSON 化して
     保存し、提示時にマージブロックの metadata.media へ載せる。
 
-    ``ledger_outbox_id``: 実行記録テーブル (execution_ledger) の配送 (outbox) 由来のときの冪等キー。UNIQUE
-    索引で DB 側が原子的に重複を弾く — 既に同じキーの行が居たら積まず **None**
-    を返す (check-then-act の照合は同時配送の競合に破れる。2026-08-19 Codex
+    ``ledger_outbox_id``: 実行記録テーブル (execution_ledger) の送信キュー (outbox) 由来のときの冪等キー。UNIQUE
+    索引で DB 側がアトミックに重複を弾く — 既に同じキーの行が居たら積まず **None**
+    を返す (check-then-act の照合は同時送信の競合で破綻する。2026-08-19 Codex
     第八巡 #1)。None (通常 push) は UNIQUE の対象外で従来どおり必ず積まれる。
     """
     now = int(time.time())
@@ -577,7 +577,7 @@ def _row_to_batch(row) -> PerceptionBatch:
 def list_pending(conn: sqlite3.Connection) -> List[PerceptionItem]:
     """未消費の知覚を発生順 (created_at → id 昇順) で全件返す。
 
-    消費 (Beat 頭の flush) とプレビュー (任意タイミング) の両方がこの読み口を
+    消費 (Beat 頭の flush) とプレビュー (任意タイミング) の両方がこの読み取り関数を
     使う。プレビューは読むだけ、消費は読んで整形後に
     ``create_consumption_batch`` でバッチを確定する (行は削除しない — §10.2)。
     """
@@ -591,8 +591,8 @@ def list_pending(conn: sqlite3.Connection) -> List[PerceptionItem]:
 def count_pending(conn: sqlite3.Connection, kind: str) -> int:
     """未消費の知覚のうち指定 ``kind`` の件数を返す。
 
-    フィード配送の膨張ガード (saiverse/feed_manager.py) が「これ以上積まない」
-    判定に使う読み口。
+    フィード配信の膨張ガード (saiverse/feed_manager.py) が「これ以上積まない」
+    判定に使う読み取り関数。
     """
     row = conn.execute(
         "SELECT COUNT(*) FROM perception_buffer "
@@ -617,9 +617,9 @@ def create_consumption_batch(
     """消費バッチを単一トランザクションで確定する (§10.2)。
 
     バッチ行 (レンダリング済み文面 = ペルソナが見た文そのもの) を INSERT し、
-    消費した項目に (consumed_at, batch_id) の印を打つ。「知覚した」の証跡は
+    消費した項目に (consumed_at, batch_id) の印を打つ。「知覚した」という記録は
     このバッチであって messages の行ではない (§10.1)。旧 flush の「メッセージ
-    行を書く → 削除」二段が持っていた二度書きの口 (C6) は、消費がこの単一 tx に
+    行を書く → 削除」二段が持っていた二度書きの経路 (C6) は、消費がこの単一 tx に
     なったことで構造ごと消える。
 
     未消費でない id が混ざっていたら (呼び出し側の並び違反) rollback して
@@ -735,10 +735,10 @@ class WindowResolutionError(RuntimeError):
     """提示窓の解決に失敗した — 「窓なし」と区別する三値の「判定不能」。
 
     :func:`resolve_window_key` は三値を返す/送出する: 窓キー (tuple) / 窓なし
-    (None — 正当) / 解決失敗 (この例外)。失敗を None に丸めると「窓なし = 全件
+    (None — 正当) / 解決失敗 (この例外)。失敗を None として扱うと「窓なし = 全件
     可視」になり、検知が下限 (window_floor) で隠れた運搬役を「見えている」と誤判定して自己回復を
-    抑止する — 「検知は見えない側にしか倒れない」契約の破れ (2026-09-06 四巡目
-    修正 2)。逆に「全部見えない」へ倒すと、置き直しで作った新しいバッチまで
+    抑止する — 「検知は見えない側にしかフォールバックしない」契約の破れ (2026-09-06 四巡目
+    修正 2)。逆に「全部見えない」側へフォールバックすると、置き直しで作った新しいバッチまで
     見えない扱いになり、失敗が続く限り毎検知で置き直しが積もる。受け手
     (saiverse_memory/adapter.latest_room_snapshot → sea/head_pipeline/
     integration の検知) はその回の部屋の判定そのものをスキップし、WARN を出して
@@ -837,22 +837,22 @@ def _window_floor_key(
     - **一行窓**: 予算に収まる行が一つも無い — 最新の一行だけで予算を
       超える・予算が 0 以下・空内容の並びで勘定が進まない、すべて —
       なら**最新の候補行そのもの**が下限 (window_floor、最新一行だけの保守的な窓)。
-      None (= 窓なし・全件可視) に丸めると、巨大な最新メッセージがあるだけで
+      None (= 窓なし・全件可視) として扱うと、巨大な最新メッセージがあるだけで
       検知が下限の外の古い運搬役を「見えている」と誤認して自己回復を抑止する
-      (「検知は見えない側にしか倒れない」契約の破れ — 四巡目修正 2 と同じ
-      契約)。狭い窓に倒しても置き直しはループしない — 置き直しバッチの
+      (「検知は見えない側にしかフォールバックしない」契約の破れ — 四巡目修正 2 と同じ
+      契約)。狭い窓側に寄せても置き直しはループしない — 置き直しバッチの
       境界キーは最新の message なので ``>=`` の包含で窓の内に立つ。
     - **窓なし** (messages に行が無い): None — 正当な全件可視。
     - **判定不能**: 履歴は有るのに候補が一つも無い (created_at が全行
       NULL — スキーマは NULL を許す) は :class:`WindowResolutionError`。
-      None に丸めると「履歴が有るのに全件可視」へ反転し (上と同じ契約の
-      破れ)、最古の広い窓に倒しても向きが逆 — 基準順序キーの秩序が壊れた DB は
+      None として扱うと「履歴が有るのに全件可視」へ反転し (上と同じ契約の
+      破れ)、最古の広い窓側に寄せても向きが逆 — 基準順序キーの秩序が壊れた DB は
       近似そのものが成立しないので、受け手 (検知) がその回の判定を WARN で
       スキップする (四巡目修正 2 の三値と同じ向き)。
 
     **読みの失敗も** :class:`WindowResolutionError` — None (= 下限なし =
-    窓なし・全件可視) に丸めると、下限が要る劣化の回に検知だけ「全部見える」へ
-    倒れて自己回復を抑止する (2026-09-06 四巡目修正 2)。
+    窓なし・全件可視) にフォールバックすると、下限が要る劣化の回に検知だけ「全部見える」扱いになって
+    自己回復を抑止する (2026-09-06 四巡目修正 2)。
     """
     floor: Optional[tuple] = None
     newest: Optional[tuple] = None
@@ -1095,7 +1095,7 @@ def list_unannexed_batches(
 ) -> List[PerceptionBatch]:
     """付記印のない消費バッチを consumed_at → id 昇順で返す。
 
-    古い会話の圧縮 (eviction) 時の付記 (§10.4) の読み口 = 「まだ Chronicle 生成に引き取られていない」全件。**提示は
+    古い会話の圧縮 (eviction) 時の付記 (§10.4) の読み取り関数 = 「まだ Chronicle 生成に引き取られていない」全件。**提示は
     こちらではなく** :func:`list_presented_batches` を読む — 提示から除外した境界より
     古いバッチは、未付記のまま提示にだけ出なくなるため (§10.9)。記録テーブルから消える
     わけではないので、材料集めはここを読み続ける。
@@ -1166,7 +1166,7 @@ def advance_presentation_cutoff(
     差分も自分の土台が直前に見えている」をここで守る (付記で提示から除外されるときと
     同じ扱い。§10.8 / room_state_packages.md §6-4)。
 
-    ``in_window`` は置き直しの運搬役判定に渡す提示窓の篩
+    ``in_window`` は置き直しの運搬役判定に渡す提示窓のフィルタ
     (:func:`~sai_memory.room_state.reseat_current_room` の同名引数へそのまま
     配線する。None = 窓なし)。境界前進は Chronicle 無効ペルソナの提示組成
     (sea/runtime_context.list_presented_perception_blocks — 窓 = anchor /
@@ -1175,13 +1175,13 @@ def advance_presentation_cutoff(
     置き直しが抑止され、境界だけが確定してそのペルソナの提示から部屋の
     全文が一拍 (次の Pulse 頭の自己回復まで) 消える (2026-09-06 九巡目修正
     1)。もう一つの hook (:func:`mark_batches_annexed` — Chronicle 生成の付記) は
-    Chronicle 有効のみの経路で窓の概念が無いため、篩なしのまま。
+    Chronicle 有効のみの経路で窓の概念が無いため、フィルタなしのまま。
 
     置き直し・回復のどちらかが失敗したら**この tx を rollback して例外を送出
     する** — 境界だけが進むと、部屋の運搬役や土台の全文バッチが提示から除外された
     まま戻せない (検知の自己回復より先に送信が起きる経路では部屋なしで送られ
     る)。境界の前進は一方向で取り消せないので、中途半端に進めるより「何も
-    しなかった」へ倒す (次の機会に全体をやり直す)。
+    しなかった」として扱う (次の機会に全体をやり直す)。
 
     Returns: 進めた後の**実境界** (UPSERT 後に DB の行を読み直した値。呼び出し
         前より小さくはならず、別の接続が先に更に先へ進めていたら ``batch_id``
@@ -1269,7 +1269,7 @@ def list_presented_batches(
     """いま提示に出るバッチ = 未付記 **かつ** 提示から除外した境界より新しいもの。
 
     提示 (§10.3) と、提示の可視性に依存する判定 (部屋の様子の土台 §10.8) の
-    読み口。Chronicle 生成の材料集め (arasuji executor の
+    読み取り関数。Chronicle 生成の材料集め (arasuji executor の
     :func:`~sai_memory.arasuji.executor.collect_annex_items`) は**こちらを
     使わない** — 除外したのは提示だけで、記録テーブルの行も付記印もそのままなので、
     その期間の Chronicle 生成が来れば従来どおり材料として引き取られる。
@@ -1291,7 +1291,7 @@ def list_dropped_batches(
 def list_presented_batch_room_states(
     conn: sqlite3.Connection, *, cutoff: Optional[int] = None,
 ) -> List[tuple]:
-    """提示に出るバッチの ``(id, room_state_json)`` だけを読む軽い読み口。
+    """提示に出るバッチの ``(id, room_state_json)`` だけを読む軽量な読み取り関数。
 
     :func:`list_presented_batches` と同じ選び方 (未付記 かつ 下ろした境界より
     新しい) だが、確定文面 (``rendered_text``) とメディアを読まない — 下ろされて
@@ -1450,7 +1450,7 @@ def list_batches_annexed_to(
     """指定 Chronicle エントリへ付記済みのバッチを consumed_at → id 昇順で返す。
 
     Chronicle 再生成 (regenerate_entry) が旧 entry の付記を replacement へ
-    継承するための読み口 (2026-08-19 Codex 第三巡 #3)。
+    継承するための読み取り関数 (2026-08-19 Codex 第三巡 #3)。
     """
     if not entry_id:
         return []
@@ -1465,7 +1465,7 @@ def list_batches_annexed_to(
         from sai_memory.arasuji.storage import is_missing_table_error
         if is_missing_table_error(exc):
             return []  # 知覚記録テーブルの無い DB (旧テスト等)
-        raise  # ロック等 — 「付記バッチなし」の顔をしない (Codex 三巡 F2)
+        raise  # ロック等 — 「付記バッチなし」扱いにしない (Codex 三巡 F2)
     return [_row_to_batch(row) for row in rows]
 
 
@@ -1497,7 +1497,7 @@ def reassign_batches_annexed(
         from sai_memory.arasuji.storage import is_missing_table_error
         if is_missing_table_error(exc):
             return 0  # 知覚記録テーブルの無い DB (旧テスト等)
-        raise  # ロック等 — 付け替え失敗を件数 0 の顔にしない (Codex 三巡 F2)
+        raise  # ロック等 — 付け替え失敗を件数 0 扱いにしない (Codex 三巡 F2)
     return int(cur.rowcount)
 
 
@@ -1514,7 +1514,7 @@ def unmark_batches_annexed(
     (rendered_text はバッチ自身が持つので転写本文の引き継ぎは不要)。
 
     ``entry_ids`` が空なら 0。テーブルの無い DB (旧テスト・別用途 conn) は
-    黙って 0 (戻すものが無い)。
+    エラーを出さずに 0 を返す (戻すものが無い)。
     """
     if not entry_ids:
         return 0

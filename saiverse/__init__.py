@@ -12,7 +12,7 @@ def _read_version() -> str:
 
     pyproject.toml の `[tool.setuptools.dynamic]` も同じファイルを参照しており、
     これがバージョン情報の唯一のソース。読めなかった場合は明示的に
-    "0.0.0+unknown" を返し、ログに警告を残す（黙ってデフォルト値を返さない）。
+    "0.0.0+unknown" を返し、ログに警告を残す（サイレントにデフォルト値を返さない）。
     """
     version_file = Path(__file__).resolve().parent.parent / "VERSION"
     if not version_file.exists():

@@ -1460,9 +1460,9 @@ class SaveModelFromChatRequest(BaseModel):
     parameters: Dict[str, Any] = {}
     cache_enabled: Optional[bool] = None
     cache_ttl: Optional[str] = None
-    # Metabolism の二水位 (文字数)。未指定ならモデルファイルに書かない = 一律既定。
+    # Metabolism の二つの閾値 (文字数)。未指定ならモデルファイルに書かない = 一律既定。
     # (旧 metabolism_low_chars は 2026-09-04 廃止 — 旧クライアントが送ってきても
-    #  pydantic が黙って無視する)
+    #  pydantic がエラーを出さずに無視する)
     metabolism_target_chars: Optional[int] = None
     metabolism_high_chars: Optional[int] = None
     max_image_embeds: Optional[int] = None
@@ -1507,7 +1507,7 @@ def get_model_file(key: str):
     return {"key": key, "config": cfg, "source": source}
 
 
-# ── 水位 (二つ) の保存時検査 ────────────────────────────────────
+# ── 閾値 (二つ) の保存時検査 ────────────────────────────────────
 #
 # 保存の入口はモデル定義 (作成 / 更新 / 複製 / チャットから保存) と全体設定の
 # PUT。どの入口も下の一本 (`_watermark_constraints_error`) を通る — 二本に
@@ -1517,13 +1517,13 @@ def get_model_file(key: str):
 #   (1) 型: 数値でも null でもない値は入力の誤りとして弾く。
 #   (2) 順序: 残す量 ≤ 上限。
 #
-# 2026-09-09 に知覚の二水位を廃止した (docs/intent/
-# presented_context_reduction.md 設計 3) ので、二族をまたぐ余裕の検査
+# 2026-09-09 に知覚の二つの閾値を廃止した (docs/intent/
+# presented_context_reduction.md 設計 3) ので、二系統をまたぐ余裕の検査
 # (整理を始める量 − 残す量 > 知覚の上限 + 余裕) は機構ごと消えた — 「会話を
 # 圧縮しても減らせない大物」は Metabolism の瞬間の知覚データの短縮
 # (sai_memory/presented_reduction.py) が減らす側に回った。
 
-#: 画面に出す水位の呼び名 (エラー文用)。実装名は出さない。
+#: 画面に出す閾値の呼び名 (エラー文用)。実装名は出さない。
 _WATERMARK_LABELS: Dict[str, str] = {
     "metabolism_target_chars": "整理後に残す文字数",
     "metabolism_high_chars": "整理をはじめる文字数",
@@ -1546,15 +1546,15 @@ def _watermark_order_error(
 def _watermark_values_or_error(
     config: Dict[str, Any], fill_defaults: Dict[str, int],
 ) -> tuple[Optional[Dict[str, Optional[int]]], Optional[str]]:
-    """設定一つ + 埋め合わせの既定から、検査に掛ける**素の**二水位を組む。
+    """設定一つ + 埋め合わせの既定から、検査に掛ける**素の**二つの閾値を組む。
 
     ``config`` に無いキーは ``fill_defaults`` で埋めて (= 実行時の解決と同じ
-    実効値で) 比べる。明示 null / 0 以下は「その水位を持たない」(実行時の解釈と
-    同じ)。数値でも null でもない型は入力の誤りとしてここで弾く (実行時は既定へ
-    黙って落ちるが、保存の入口では教える)。廃止済みのキー
+    実効値で) 比べる。明示 null / 0 以下は「その閾値を持たない」(実行時の解釈と
+    同じ)。数値でも null でもない型は入力の誤りとしてここで弾く (実行時はエラーを
+    出さずに既定へフォールバックするが、保存の入口では教える)。廃止済みのキー
     (``metabolism_low_chars`` / ``perception_target_chars`` /
-    ``perception_high_chars``) は検証しない = 残っていても黙って通す (実行時に
-    読まれないものを保存の入口で咎めない)。
+    ``perception_high_chars``) は検証しない = 残っていてもエラーを出さずに通す
+    (実行時に読まれないものを保存の入口で咎めない)。
     """
     from saiverse.model_configs import METABOLISM_WATERMARK_KEYS
 
@@ -1577,7 +1577,7 @@ def _watermark_values_or_error(
 def _watermark_constraints_error(
     config: Dict[str, Any], fill_defaults: Dict[str, int], *, blank_note: str,
 ) -> Optional[str]:
-    """水位の保存時検査ぜんぶ (純粋関数、壊れていれば最初の理由を返す)。
+    """閾値の保存時検査ぜんぶ (純粋関数、壊れていれば最初の理由を返す)。
 
     ``blank_note`` は「空欄を何で数えたか」をエラー文に添える文言。
     """
@@ -1600,7 +1600,7 @@ def _check_watermarks(
 
 
 def _validate_watermarks(config: Dict[str, Any]) -> None:
-    """水位の保存時検査をモデル保存の入口で行う。
+    """閾値の保存時検査をモデル保存の入口で行う。
 
     キー無しは実行時に既定へ解決される (saiverse/model_configs.py の
     `compose_watermark`) ため、**実効値**で検証しないと「high=3万だけ指定 →
@@ -1616,24 +1616,24 @@ def _validate_watermarks(config: Dict[str, Any]) -> None:
     )
 
 
-# ── 水位の全体既定 (user_settings) ──────────────────────────────
+# ── 閾値の全体既定 (user_settings) ──────────────────────────────
 #
 # 三層 (組み込み既定 < 全体設定 < モデル定義) の真ん中。真実は
 # user_settings.METABOLISM_*_CHARS (NULL = 未設定) で、保存成功のたびに
 # saiverse.model_configs.set_global_watermark_defaults へ写すので再起動は要らない
 # (起動時の読み込みは saiverse_manager)。docs/concepts/metabolism.md。
 #
-# 2026-09-05 にここへ同居させた知覚の二水位は 2026-09-09 に廃止した
+# 2026-09-05 にここへ同居させた知覚の二つの閾値は 2026-09-09 に廃止した
 # (docs/intent/presented_context_reduction.md 設計 3)。しきい値は「残す量 /
 # 上限」の一系統だけになり、旧クライアントが送ってくる perception の欄は
-# pydantic が黙って落とす。
+# pydantic がエラーを出さずに無視する。
 
 class MetabolismDefaultsRequest(BaseModel):
-    """水位二つの全体既定。省略 = 触らない / null = 既定に戻す / 正の整数 = その値。
+    """二つの閾値の全体既定。省略 = 触らない / null = 既定に戻す / 正の整数 = その値。
 
     廃止済みの欄 (``metabolism_low_chars`` / ``perception_target_chars`` /
     ``perception_high_chars``) は受け取らない — 旧クライアントが送ってきても
-    pydantic が黙って無視する。
+    pydantic がエラーを出さずに無視する。
     """
     metabolism_target_chars: Optional[int] = None
     metabolism_high_chars: Optional[int] = None
@@ -1654,9 +1654,9 @@ _WATERMARK_CONFLICT_NAMES_MAX = 5
 
 
 def _models_conflicting_with_defaults(proposed_global: Dict[str, Optional[int]]) -> List[str]:
-    """全体既定を ``proposed_global`` にしたとき、水位の検査に落ちるモデルのキー。
+    """全体既定を ``proposed_global`` にしたとき、閾値の検査に落ちるモデルのキー。
 
-    モデル定義が一部の水位だけ数値で書いている場合 (例: target=15万 だけ)、残りは
+    モデル定義が一部の閾値だけ数値で書いている場合 (例: target=15万 だけ)、残りは
     全体既定で埋まる。全体の high を 20万 → 未設定 (組み込み 12万) に戻すと、
     そのモデルは target 15万 > high 12万 になる — 全体の組だけ検証しても
     見えない。組み方は実行時と同じ関数 (`compose_watermark_map`) で行う。
@@ -1719,7 +1719,7 @@ def _watermark_defaults_payload() -> Dict[str, Any]:
 
 @router.get("/metabolism-defaults")
 def get_metabolism_defaults():
-    """記憶の整理の水位の全体既定 — 設定値 (null = 未設定) / 実効値 / 組み込み既定 + プリセット。"""
+    """記憶の整理の閾値の全体既定 — 設定値 (null = 未設定) / 実効値 / 組み込み既定 + プリセット。"""
     return _watermark_defaults_payload()
 
 
@@ -1932,7 +1932,7 @@ def clone_model_file(key: str, req: ModelFileCloneRequest):
     if req.display_name:
         cloned["display_name"] = req.display_name
 
-    # 複製も保存の入口なので、create/update/save-from-chat と同じ水位検査を通す。
+    # 複製も保存の入口なので、create/update/save-from-chat と同じ閾値検査を通す。
     # 元モデルに壊れた組 (残す量 > 上限、知覚の居場所が無い) が残っていても、
     # 実行時のクランプは安全側の縮退であって、入口で教える責務の代わりではない
     # — ここで 400 にする。
@@ -2006,7 +2006,7 @@ def save_model_from_chat(req: SaveModelFromChatRequest):
             cache_cfg["default_ttl"] = req.cache_ttl
         new_config["cache"] = cache_cfg
 
-    # Metabolism 水位 / image embed settings as top-level fields
+    # Metabolism 閾値 / image embed settings as top-level fields
     if req.metabolism_target_chars is not None:
         new_config["metabolism_target_chars"] = req.metabolism_target_chars
     if req.metabolism_high_chars is not None:

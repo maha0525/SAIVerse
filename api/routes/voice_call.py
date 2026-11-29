@@ -8,7 +8,7 @@
    "building_id":...,"voice":...,"model":...}`` を JSON テキストで送る
    (``building_id`` は互換のために受けるが**使わない** — 通話の舞台は
    サーバー側が持つペルソナの現在地で決める。``voice`` / ``model`` は省略可)
-2. サーバーは文脈の積み込みと Gemini Live への接続が済んだら ``{"type":"ready"}``
+2. サーバーはコンテキストの読み込みと Gemini Live への接続が済んだら ``{"type":"ready"}``
 3. 以後クライアントは 16kHz PCM16 LE mono のバイナリフレームを流し、サーバーは
    24kHz PCM16 LE mono のバイナリと ``input_transcript`` / ``output_transcript``
    / ``interrupted`` / ``turn_complete`` の JSON を返す
@@ -107,8 +107,8 @@ async def _refuse(websocket: WebSocket, code: str, message: str) -> None:
 async def voice_call(websocket: WebSocket) -> None:
     """ペルソナとの音声通話 (Gemini Live API への双方向中継)。実験的機能。"""
     # 認証と Origin は accept の前に判定する。拒否は accept 後に code つきの
-    # error フレームで返す — 握手ごと落とすとブラウザには「繋がらなかった」と
-    # しか見えず、鍵の問題なのか通話の問題なのかが画面から分からない。
+    # error フレームで返す — ハンドシェイクごと切断するとブラウザには「繋がらなかった」と
+    # しか見えず、認証キーの問題なのか通話の問題なのかが画面から分からない。
     refusal = authorize_connection(websocket)
     await websocket.accept()
     if refusal is not None:
@@ -123,7 +123,7 @@ async def voice_call(websocket: WebSocket) -> None:
         return
 
     # -- start ハンドシェイク ------------------------------------------------
-    # 最初のフレームはテキストの JSON。バイナリで始まる客も黙って落とさず、
+    # 最初のフレームはテキストの JSON。バイナリで始まるクライアントもサイレントに切断せず、
     # 同じ error フレームで返す (receive_text は bytes フレームで KeyError)。
     try:
         event = await websocket.receive()

@@ -16,7 +16,7 @@ concept_consolidation.md「開閉制御 — 机の物理」の実装。Memory At
 
 保存先は memory.db を共用 (Memopedia / Chronicle / クリップと同じ conn)。
 ``ref`` は Memory Atlas の参照書式 (``m:N`` / ``ch:N`` 等) をそのまま主キーに
-使う。時刻は必ず ``saiverse.clock.now()`` 経由で刻む (仮想クロック尊重、
+使う。時刻は必ず ``saiverse.clock.now()`` 経由で取得する (仮想クロック尊重、
 autonomous_behavior_v2.md §12)。
 """
 from __future__ import annotations

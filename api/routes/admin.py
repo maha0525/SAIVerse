@@ -216,11 +216,11 @@ def write_env_updates(updates: Dict[str, str]) -> EnvWriteResult:
             os.environ[key] = val
 
         # 期限切れウィンドウの定期監視ワーカー (cold_sweep) は「前回と同じ状態なら
-        # 結果も同じ」で素通しする。環境変数で失敗していたペルソナは行も水位も動かないので、
-        # 設定を直しても記録が残っている限り二度と試されない。鍵かどうかで絞らず、
-        # 更新が成った全ての変数で記録を捨てる — 失効は「全員をもう一回だけ再検査させる」
+        # 結果も同じ」で素通しする。環境変数で失敗していたペルソナは行も閾値も変わらないので、
+        # 設定を直しても記録が残っている限り二度と試されない。API キーかどうかで絞らず、
+        # 更新された全ての変数で記録を捨てる — 失効は「全員をもう一回だけ再検査させる」
         # だけの安い操作で、絞る精度より漏れの無さが要る (例: 接続先の許可ホストの
-        # 変更は鍵ではないが LLM 接続の成否を変える)。
+        # 変更は API キーではないが LLM 接続の成否を変える)。
         from sea.session_lifecycle import invalidate_cold_sweep_fingerprints
 
         invalidate_cold_sweep_fingerprints()

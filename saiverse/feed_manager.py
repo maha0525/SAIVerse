@@ -1,17 +1,17 @@
-"""Feed Manager — RSS/Atom フィード購読の定期取得・保存・ペルソナ配送を管理する。
+"""Feed Manager — RSS/Atom フィード購読の定期取得・保存・ペルソナへの配信を管理する。
 
 docs/intent/rss_feed_intake.md の配置層 + 提示層。
 
 - 購読 (feed_subscription) は Building 内の Fixture (TYPE="feed_stand") が持つ
 - 定期取得は EventScheduler 経由 (起動時にまず 1 回 → 以後 FETCH_TICK_SEC の
-  固定の刻み)。刻みごとに、所属スタンドの取得間隔が LAST_ATTEMPT_AT から
-  経過した購読だけを取得する。取得間隔・1 回の配送件数・記事 1 件の要約と
+  固定間隔)。各ティックで、所属スタンドの取得間隔が LAST_ATTEMPT_AT から
+  経過した購読だけを取得する。取得間隔・1 回の配信件数・記事 1 件の要約と
   見出しの上限はスタンドごとに設定できる (feed_fixture_config — 解決順は
   スタンドの設定値 > env > 組み込み既定、resolve_stand_settings)。
   取得本体は worker スレッドに逃がし、dispatch スレッドを HTTP で塞がない
 - 記事 (feed_item) は転載のみ保存。取得失敗は CONSECUTIVE_FAILURES / LAST_ERROR
   に正直に記録する (取得できなかったものを取得できたことにしない — 不変条件 2)
-- 配送は「その Building に現在いるペルソナ」の知覚バッファへ、ペルソナごとの
+- 配信は「その Building に現在いるペルソナ」の知覚バッファへ、ペルソナごとの
   既読カーソル (feed_read_cursor) より新しいものを最大 N 件 (不変条件 3)
 - Fixture.STATE_JSON にはペルソナに見せてよい表示情報 (タイトル類) だけを書く。
   購読 URL / ETag / カーソル等の内部の管理記録は載せない — STATE_JSON は
@@ -66,7 +66,7 @@ DEFAULT_FETCH_INTERVAL_SEC = 10800
 FETCH_TICK_SEC = 600
 FETCH_INTERVAL_MIN_SEC = FETCH_TICK_SEC
 FETCH_INTERVAL_MAX_SEC = 604800  # 7 日
-# 配送する記事 1 件の要約・見出しの既定の上限 (字)。2026-09-29 に要約
+# 配信する記事 1 件の要約・見出しの既定の上限 (字)。2026-09-29 に要約
 # 300 → 100、見出しは上限を新設 (120)。記事 1 件 ≈900 字 → ≈230 字。
 # env は持たない (スタンドの設定値 > これ)。保存時の上限
 # (feed_fetch の _TITLE_MAX_CHARS / _SUMMARY_MAX_CHARS) とは別物で、
@@ -75,7 +75,7 @@ DEFAULT_SUMMARY_MAX_CHARS = 100
 DEFAULT_TITLE_MAX_CHARS = 120
 # スタンドの設定値として受け付ける範囲 (API 層の検証と update_stand_config
 # の検証が共有する)。要約 0 は「要約を載せない」、件数 0 は「このスタンド
-# からは配送しない」の明示指定。
+# からは配信しない」の明示指定。
 STAND_CONFIG_RANGES: Dict[str, Tuple[int, int]] = {
     "fetch_interval_sec": (FETCH_INTERVAL_MIN_SEC, FETCH_INTERVAL_MAX_SEC),
     "summary_max_chars": (0, 1000),
@@ -89,9 +89,9 @@ _STAND_CONFIG_COLUMNS: Dict[str, str] = {
     "title_max_chars": "TITLE_MAX_CHARS",
     "max_items_per_push": "MAX_ITEMS_PER_PUSH",
 }
-# 取得サイクル全体 (全購読の逐次取得) の壁時計予算 (秒)。応答の遅い購読が
+# 取得サイクル全体 (全購読の逐次取得) の実時間 (wall-clock) の予算 (秒)。応答の遅い購読が
 # 並ぶとサイクルが取得間隔を跨いで伸び続けるため、超過したら残りの購読の
-# 取得を打ち切る (取得済みぶんの表示更新・配送・剪定は行う)。0 以下は
+# 取得を打ち切る (取得済みぶんの表示更新・配信・剪定は行う)。0 以下は
 # 「打ち切らない」の明示指定。
 DEFAULT_FEED_CYCLE_BUDGET_SEC = 300
 DEFAULT_MAX_ITEMS_PER_PUSH = 3
@@ -102,7 +102,7 @@ DEFAULT_MAX_PENDING_FEED = 10
 # 剪定する — 記事は再取得で再生する消耗データで、無制限に積むと DB が
 # 際限なく育つ。
 DEFAULT_FEED_ITEM_KEEP = 200
-# 1 施設 (Fixture) あたりの購読数上限の既定。購読は取得・配送・表示の
+# 1 施設 (Fixture) あたりの購読数上限の既定。購読は取得・配信・表示の
 # すべてを線形に重くするため、入口 (購読の新規作成) で止める。
 DEFAULT_MAX_SUBSCRIPTIONS_PER_FIXTURE = 10
 
@@ -112,7 +112,7 @@ FEED_FIXTURE_TYPE = "feed_stand"
 # EventScheduler に登録する key (グローバルに 1 個)
 _SCHEDULER_KEY = "feeds:fetch"
 
-# 知覚バッファ metadata に刻む冪等キー名。値は "feed_item:{subscription_id}:{guid}"
+# 知覚バッファの metadata に記録する重複防止 (冪等) キー名。値は "feed_item:{subscription_id}:{guid}"
 FEED_DEDUPE_META_KEY = "feed_dedupe_key"
 
 # 購読タイトル (FeedSubscription.TITLE) の入口上限。フィード宣言タイトルも
@@ -162,7 +162,7 @@ def city_feed_fixture_ids(db: Session, city_id: int):
 
     multi-city (inter-city travel) は凍結中 (2026-07-16) だが、過去データで
     複数 City を持つ DB は実在しうる。この述語なしだと、City A のプロセスが
-    City B の購読を列挙・取得・配送・表示更新できてしまう — 別プロセスが
+    City B の購読を列挙・取得・配信・表示更新できてしまう — 別プロセスが
     所有するペルソナ向けデータをこちらが動かす境界破りになる (十二巡目 Q2)。
     API 層 (api/routes/feeds.py) と FeedManager の全読み書き経路が、この
     述語で自 City の施設に閉じる。使い方は
@@ -210,7 +210,7 @@ def _clip_text(text: str, limit: int) -> str:
 
 
 class FeedManager:
-    """フィード購読のライフサイクルと定期取得・配送を管理する。"""
+    """フィード購読のライフサイクルと定期取得・配信を管理する。"""
 
     def __init__(self, manager: "SAIVerseManager") -> None:
         # ⚠️ 構築のみ。背景処理 (EventScheduler 登録・スレッド起動) は start() で行う
@@ -240,10 +240,10 @@ class FeedManager:
         # 永続化に値する状態ではない)。書き込みは取得サイクル worker のみ
         # (同時 1 本 — _start_worker が保証) なので lock 不要。
         self._cycle_first_sub_id: Optional[str] = None
-        # 配送の排他制御（直列実行）ポイント (ペルソナ単位)。配送の書き手は定期サイクル worker
-        # だけではなくなった — 入室配送 (deliver_unread_on_entry) が移動した
+        # 配信の排他制御（直列実行）ポイント (ペルソナ単位)。配信の実行元は定期サイクル worker
+        # だけではなくなった — 入室時配信 (deliver_unread_on_entry) が移動した
         # スレッドから同じペルソナへ走る。既読カーソルの「読み → commit →
-        # 知覚投入」は原子ではないので、並走すると両者が同じカーソル値を
+        # 知覚投入」はアトミックではないので、並走すると両者が同じカーソル値を
         # 読んで同じ記事を二度届けうる (Codex レビュー #3-(ii), 2026-08-08)。
         # 粒度をペルソナにするのは、pending 予算 (max_pending) もペルソナ単位
         # の共有資源で、購読単位のロックでは守れないため。
@@ -255,9 +255,9 @@ class FeedManager:
     def _read_interval_env() -> int:
         """スタンドの既定の取得間隔 (秒)。スタンドに設定値が無いときに使う。
 
-        取得ワーカーの刻み (FETCH_TICK_SEC) より短い値は意味を持たない
-        (刻みで丸められる) ので、刻みの値へ引き上げて WARNING を出す
-        (黙って丸めない)。上限は API の受付範囲と同じ 7 日。
+        取得ワーカーの実行間隔 (FETCH_TICK_SEC) より短い値は意味を持たない
+        (実行間隔で丸められる) ので、FETCH_TICK_SEC の値へ引き上げて WARNING を出す
+        (サイレントに丸めない)。上限は API の受付範囲と同じ 7 日。
         """
         env_val = os.environ.get("SAIVERSE_FEED_FETCH_INTERVAL_SEC")
         if env_val:
@@ -282,7 +282,7 @@ class FeedManager:
     @staticmethod
     def _read_cycle_budget_env() -> int:
         """取得サイクル全体の壁時計予算 (秒)。0 以下は「打ち切らない」の
-        明示指定 (黙って既定へ繰り上げない)。"""
+        明示指定 (サイレントに既定値へフォールバックしない)。"""
         env_val = os.environ.get("SAIVERSE_FEED_CYCLE_BUDGET_SEC")
         if env_val:
             try:
@@ -296,12 +296,12 @@ class FeedManager:
 
     @staticmethod
     def _read_max_items_env() -> int:
-        """1 購読 × 1 ペルソナあたりの配送上限 N の env 層 (スタンドの設定値が
+        """1 購読 × 1 ペルソナあたりの配信上限 N の env 層 (スタンドの設定値が
         無いときに使う — resolve_stand_settings)。
 
-        0 以下は「配送無効」— そのスタンドの購読は知覚投入もカーソル前進も
+        0 以下は「配信無効」— そのスタンドの購読は知覚投入もカーソル前進も
         一切しない (取得・保存・STATE_JSON 更新は従来どおり動く)。
-        黙って 1 に繰り上げない: 0 は「配送を止めたい」という明示的な指定。
+        サイレントに 1 へ引き上げない: 0 は「配信を止めたい」という明示的な指定。
         """
         env_val = os.environ.get("SAIVERSE_FEED_MAX_ITEMS_PER_PUSH")
         if env_val:
@@ -525,9 +525,9 @@ class FeedManager:
     def start(self) -> None:
         """定期取得を EventScheduler に登録する。
 
-        登録するのは固定の刻み (FETCH_TICK_SEC) で、刻みごとに「所属
+        登録するのは固定間隔 (FETCH_TICK_SEC) で、各実行タイミングごとに「所属
         スタンドの取得間隔が経過した購読」だけを取得する (_fetch_all の
-        ゲート)。first_fire_immediate=True で起動直後にまず 1 回刻む —
+        ゲート)。first_fire_immediate=True で起動直後にまず 1 回実行する —
         サーバーを常時起動しないユーザーでは、前回の取得から間隔が経って
         いる購読 (まだ一度も試していない購読を含む) が起動時にまず取得される
         (intent §10-6)。
@@ -568,7 +568,7 @@ class FeedManager:
 
         中断要求 (_stop_event) を立てた後は、_safe_tick / fetch_now /
         _start_worker のいずれも新しい worker を起動しない (入口で確認)。
-        実行中の worker は購読ごとの境界と配送前の停止確認で中断する。
+        実行中の worker は購読ごとの境界と配信前の停止確認で中断する。
         join は全 worker 合計でタイムアウト付き (10 秒) — daemon スレッド
         なので残ってもプロセス終了は妨げないが、残留は WARNING で表明する。
         タイムアウト + WARNING 続行は意図的な設計: 完全なバリア (無期限 join)
@@ -655,19 +655,19 @@ class FeedManager:
             return worker
 
     def _fetch_cycle_worker(self, force: bool = False) -> None:
-        """worker スレッド本体: 取得 (間隔ゲート付き) → 表示更新 → 配送 → 剪定。
+        """worker スレッド本体: 取得 (間隔ゲート付き) → 表示更新 → 配信 → 剪定。
 
-        表示更新・配送・剪定は取得した購読が 0 本の刻みでも走る — 既読
-        カーソルと重複抑止があるので、新着が無ければ配送は何も起こさない。
+        表示更新・配信・剪定は取得した購読が 0 本の回でも走る — 既読
+        カーソルと重複抑止があるので、新着が無ければ配信は何も起こさない。
         """
         if not self._fetch_lock.acquire(blocking=False):
             LOGGER.debug("[feed] previous fetch cycle still running; skipping")
             return
         try:
             self._fetch_all(force=force)
-            # 取得と表示更新・配送の間の停止確認: stop() 後に DB (STATE_JSON /
+            # 取得と表示更新・配信の間の停止確認: stop() 後に DB (STATE_JSON /
             # カーソル) や知覚バッファへ書き込まない。取得済み記事は保存済み
-            # なので、次回サイクルで表示・配送される (欠落しない)。
+            # なので、次回サイクルで表示・配信される (欠落しない)。
             if self._stop_event.is_set():
                 LOGGER.info(
                     "[feed] fetch cycle interrupted by stop(); "
@@ -708,12 +708,12 @@ class FeedManager:
         が LAST_ATTEMPT_AT から経過していれば取得する。LAST_ATTEMPT_AT が
         NULL (一度も試していない) なら取得する。LAST_ATTEMPT_AT は成功・失敗
         どちらでも進む (_fetch_one / _record_fetch_failure) — 失敗した購読も
-        刻みごと (10 分) には叩き直さず、間隔に従う。force=True (手動取得)
+        実行間隔ごと (10 分) には叩き直さず、間隔に従う。force=True (手動取得)
         はゲートを無視する。予算打ち切りで取得されなかった購読は
-        LAST_ATTEMPT_AT が進まないので、次の刻みでまた対象になる。
+        LAST_ATTEMPT_AT が進まないので、次の実行タイミングでまた対象になる。
 
         列挙は現 City のフィード施設 (city_feed_fixture_ids — City 境界 +
-        TYPE="feed_stand") に属する購読に限る — 配送クエリ
+        TYPE="feed_stand") に属する購読に限る — 配信クエリ
         (deliver_new_items) と同じ形。Fixture の TYPE が後から書き換わって
         孤児化した購読や別 City の購読は列挙から外れ、取得もネットワークも
         走らない (不活性で無害)。孤児購読のデータ (行・記事・カーソル) は
@@ -723,7 +723,7 @@ class FeedManager:
         かかる (二十三巡目 AA3) — 購読ごとのタイムアウトはあっても本数分は
         積み上がるため、遅い購読が並ぶとサイクルが取得間隔を跨いで伸びる。
         超過したら残りの購読の取得を打ち切る (WARNING で残数表明)。打ち切りは
-        取得だけで、取得済みぶんの表示更新・配送・剪定は呼び出し元
+        取得だけで、取得済みぶんの表示更新・配信・剪定は呼び出し元
         (_fetch_cycle_worker) が続けて実行する。打ち切りで削られるのが常に
         列挙順の後方に偏らないよう、処理開始位置はサイクルごとに回転する
         (_rotate_subscription_order)。
@@ -772,7 +772,7 @@ class FeedManager:
                 LOGGER.info("[feed] fetch cycle interrupted by stop()")
                 break
             if budget > 0 and time.monotonic() - cycle_started >= budget:
-                # 黙って止めない: 何本を取得せず残したか表明する
+                # サイレントに止めない: 何本を取得せず残したかログで表明する
                 LOGGER.warning(
                     "[feed] fetch cycle budget exceeded (%ds); "
                     "%d of %d subscriptions left unfetched this cycle",
@@ -1001,24 +1001,24 @@ class FeedManager:
 
     def _prune_old_items(self) -> int:
         """購読ごとに保持上限 (SAIVERSE_FEED_ITEM_KEEP 件) を超えた古い記事を
-        削除する。取得サイクルの最後 (配送後) に呼ばれる。
+        削除する。取得サイクルの最後 (配信後) に呼ばれる。
 
-        「新しい」の定義は**配送の選択順位と同一** (PUBLISHED_AT desc [NULL は
+        「新しい」の定義は**配信の選択順位と同一** (PUBLISHED_AT desc [NULL は
         末尾], id desc)。id 降順で残すと、newest-first フィードの初回取り込み
-        (若い id ほど新しい記事) で「配送がこれから選ぶ最新記事」を剪定が
-        削る順位ズレが起きる (十九巡目で検出 — F1 のカーソル順位ズレと同族)。
+        (若い id ほど新しい記事) で「配信処理がこれから選ぶ最新記事」を剪定が
+        削る順位ズレが起きる (十九巡目で検出 — F1 のカーソル順位ズレと同系統)。
         既読カーソル (feed_read_cursor) は id を数値として参照するだけなので、
-        行の剪定でカーソルの意味は変わらない (配送済み判定が巻き戻ることは
+        行の剪定でカーソルの意味は変わらない (配信済み判定が巻き戻ることは
         ない)。UI の記事一覧 API は保存されている範囲を返すだけで、剪定に
         伴う変更は不要。
 
-        「剪定が未配送記事を不可逆に消すのでは」という懸念は設計意味論で
-        却下済み (十一巡目 P2): 配送は常に「カーソルより新しい候補のうち
+        「剪定が未配信記事を不可逆に消すのでは」という懸念は設計意味論で
+        却下済み (十一巡目 P2): 配信は常に「カーソルより新しい候補のうち
         最新 N 件 (SAIVERSE_FEED_MAX_ITEMS_PER_PUSH) を届け、カーソルは候補
-        全体の末尾へ飛ぶ」(タイムライン意味論、intent §13)。つまり次に配送
+        全体の末尾へ飛ぶ」(タイムライン意味論、intent §13)。つまり次に配信
         されうるのは各購読の最新 N 件だけで、KEEP >= N である限りその N 件は
-        剪定を必ず生き残る。剪定で消える古い記事は、剪定が無くても配送されず
-        スキップされる運命の行 — 消しても配送結果は変わらない。
+        剪定を必ず生き残る。剪定で消える古い記事は、剪定が無くても配信されず
+        スキップされる運命の行 — 消しても配信結果は変わらない。
 
         Returns: 削除した記事数。上限が 0 以下 (剪定無効) なら 0。
         """
@@ -1046,15 +1046,15 @@ class FeedManager:
             settings = self._load_stand_settings(db, (r[1] for r in sub_rows))
             deleted_total = 0
             for sub_id, fixture_id in sub_rows:
-                # 上の却下理由が成立するのは KEEP >= 配送 N 件のときだけ。
-                # KEEP < N の端な設定では「配送されるはずの最新 N 件」の一部が
+                # 上の却下理由が成立するのは KEEP >= 配信 N 件のときだけ。
+                # KEEP < N の端な設定では「配信されるはずの最新 N 件」の一部が
                 # 剪定されうるため、実効 keep を N まで引き上げて意味論を守る。
                 # N はスタンドごとの設定値で決まる (resolve_stand_settings —
                 # スタンドの設定値 > env > 既定) ので、購読ごとに所属
-                # スタンドの N で引き上げる (N <= 0 = 配送無効時は max() が
+                # スタンドの N で引き上げる (N <= 0 = 配信無効時は max() が
                 # KEEP をそのまま返す)。
                 keep = max(base_keep, settings[fixture_id].max_items_per_push)
-                # 配送と同一順位で「残す集合」を選ぶ (配送がこれから選び
+                # 配信と同一順位で「残す集合」を選ぶ (配信がこれから選び
                 # うる行は必ず生き残る)。published 順は id 順と一致しない
                 # (newest-first 初回取り込み) ため、境界 id 方式は使えない
                 rows = (
@@ -1114,18 +1114,18 @@ class FeedManager:
             db.close()
 
     # ------------------------------------------------------------------
-    # 配送 (知覚バッファへの投入)
+    # 配信 (知覚バッファへの投入)
     # ------------------------------------------------------------------
 
     def deliver_new_items(self) -> int:
-        """フィード施設のある Building に現在いるペルソナへ未読記事を配送する。
+        """フィード施設のある Building に現在いるペルソナへ未読記事を配信する。
 
         ペルソナごとの既読カーソルより新しい記事のうち**最も新しい N 件**を
         知覚バッファ (kind="feed") に積み、カーソルは候補全体の末尾へ前進させる
         (古い候補は正直にスキップ — タイムラインは流れるもの、intent §13)。
         N と記事 1 件の要約・見出しの上限は購読の所属スタンドの実効設定
         (resolve_stand_settings) で決まる。N=0 (以下) のスタンドの購読は
-        配送対象から外れる (知覚投入もカーソル前進も一切しない — 取得・保存・
+        配信対象から外れる (知覚投入もカーソル前進も一切しない — 取得・保存・
         STATE_JSON 更新は取得サイクルが従来どおり行う)。
 
         Returns: 投入した知覚の総数。
@@ -1184,10 +1184,10 @@ class FeedManager:
     def _delivery_entry(
         sub: FeedSubscription, settings: FeedStandSettings,
     ) -> Optional[Dict[str, Any]]:
-        """配送本体へ渡す購読 1 本ぶんの素の値 (session を閉じた後も使える)。
+        """配信本体へ渡す購読 1 本ぶんの素の値 (session を閉じた後も使える)。
 
-        所属スタンドの配送件数が 0 以下 (このスタンドからは配送しない) なら
-        None — 配送対象から外す (カーソルも動かさない)。
+        所属スタンドの配信件数が 0 以下 (このスタンドからは配信しない) なら
+        None — 配信対象から外す (カーソルも動かさない)。
         """
         if settings.max_items_per_push <= 0:
             return None
@@ -1200,7 +1200,7 @@ class FeedManager:
         }
 
     def _delivery_lock_for(self, persona_id: str) -> threading.Lock:
-        """このペルソナへの配送を排他制御（直列実行）するロック (無ければ作る)。"""
+        """このペルソナへの配信を排他制御（直列実行）するロック (無ければ作る)。"""
         with self._delivery_locks_guard:
             lock = self._delivery_locks.get(persona_id)
             if lock is None:
@@ -1217,17 +1217,17 @@ class FeedManager:
         subs: List[Dict[str, Any]],
         max_pending: int,
     ) -> int:
-        """1 ペルソナへの購読リスト配送 (ガード + 予算 + 購読ループ)。
+        """1 ペルソナへの購読リスト配信 (ガード + 予算 + 購読ループ)。
 
         subs の各要素は _delivery_entry が作る辞書 (購読 ID・タイトルと、
         所属スタンドの実効設定から来る 1 回の件数 N・要約/見出しの上限)。
 
-        定期サイクル (deliver_new_items) と入室配送 (deliver_unread_on_entry) が
-        共有する配送本体。既読カーソルが唯一の DB 記録なので、両者が重なっても
+        定期サイクル (deliver_new_items) と入室時配信 (deliver_unread_on_entry) が
+        共有する配信本体。既読カーソルが唯一の DB 記録なので、両者が重なっても
         同じ記事は一度しか届かない — ただし**両者が同時に走らないこと**が
-        その前提。カーソルの「読み → commit → 知覚投入」は原子ではないため、
-        ペルソナ単位のロックで配送を排他制御（直列実行）する (__init__ の _delivery_locks)。
-        待たされるのは同じペルソナへの配送だけで、他のペルソナへの配送は
+        その前提。カーソルの「読み → commit → 知覚投入」はアトミックではないため、
+        ペルソナ単位のロックで配信を排他制御（直列実行）する (__init__ の _delivery_locks)。
+        待たされるのは同じペルソナへの配信だけで、他のペルソナへの配信は
         並走したまま。ロック内で外部 I/O (記事取得) はしない — DB と知覚
         バッファの書き込みだけなので、保持時間は有界。
         """
@@ -1249,12 +1249,12 @@ class FeedManager:
         subs: List[Dict[str, Any]],
         max_pending: int,
     ) -> int:
-        """_deliver_subs_to_persona の本体 (配送ロック保持中に呼ばれる)。"""
-        # 退室者への誤配送の再確認は購読ごと・カーソル commit 直前に
+        """_deliver_subs_to_persona の本体 (配信ロック保持中に呼ばれる)。"""
+        # 退室者への誤配信の再確認は購読ごと・カーソル commit 直前に
         # 行う (_deliver_subscription_to_persona 内)。
         adapter = getattr(persona, "sai_memory", None)
         if adapter is None or not adapter.is_ready():
-            # 黙って欠落させない: 投入もカーソル前進もしないことを明示する
+            # サイレントに欠落させない: 投入もカーソル前進もしないことを明示する
             LOGGER.warning(
                 "[feed] SAIMemory adapter not ready for %s; "
                 "delivery skipped (cursor not advanced)", persona_id,
@@ -1271,7 +1271,7 @@ class FeedManager:
             )
             return 0
         # 残り枠はペルソナ単位の共有予算: 未消費 (pending) + この
-        # 配送での投入合計が max_pending を超えないよう、購読を
+        # 配信での投入合計が max_pending を超えないよう、購読を
         # またいで共有する (購読ごとに pending を読み直す方式だと
         # 購読数 × N で上限を突き抜ける)。
         remaining = max_pending - pending
@@ -1305,10 +1305,10 @@ class FeedManager:
                 )
             except Exception:
                 # 購読単位の失敗隔離 (_fetch_all の N2 と同じ形):
-                # スナップショット競合等の DB 例外 1 件で配送全体
-                # (他の購読・他のペルソナへの配送) を殺さない。例外が
+                # スナップショット競合等の DB 例外 1 件で配信全体
+                # (他の購読・他のペルソナへの配信) を止めない。例外が
                 # 逃げられるのはカーソル commit までの DB 区間だけ
-                # (知覚投入は commit 後で、記事単位に握られている) —
+                # (知覚投入は commit 後で、記事単位に捕捉されている) —
                 # つまりこの購読は書き込み全スキップで、カーソルも
                 # 動いていない。次の機会に新しいものから届く。
                 LOGGER.warning(
@@ -1322,12 +1322,12 @@ class FeedManager:
         return delivered
 
     def deliver_unread_on_entry(self, persona: Any, building_id: str) -> int:
-        """入室した本人へ、その Building の購読の未読を配送する (入室配送)。
+        """入室した本人へ、その Building の購読の未読を配信する (入室時配信)。
 
         on_building_entered (saiverse/dynamic_state.py) の「移動先の様子」push に
         便乗して同時実行する呼び出し口 ([issue feed_arrival_pulse_cannot_see_articles] —
         出かけるコマ・スペル移動の到着直後、次の Beat 頭の知覚消費で読まれる)。
-        定期サイクル (deliver_new_items) と同じ配送本体・同じ既読カーソルを使う
+        定期サイクル (deliver_new_items) と同じ配信本体・同じ既読カーソルを使う
         ため、両者が重なっても同じ記事は一度しか届かない。失敗は WARN + 0
         (入室処理を止めない)。
         """
@@ -1396,14 +1396,14 @@ class FeedManager:
         summary_max_chars: int = DEFAULT_SUMMARY_MAX_CHARS,
         title_max_chars: int = DEFAULT_TITLE_MAX_CHARS,
     ) -> int:
-        """購読 1 本 × ペルソナ 1 人の配送。投入した知覚の数を返す。
+        """購読 1 本 × ペルソナ 1 人の配信。投入した知覚の数を返す。
 
         summary_max_chars / title_max_chars は所属スタンドの実効設定
         (_format_item_content が記事 1 件の本文を組むときの上限)。
 
-        退室者への誤配送の緩和: 現在地 (current_building_id) の再確認は
+        退室者への誤配信の緩和: 現在地 (current_building_id) の再確認は
         カーソル commit の直前で行い、不一致なら commit も知覚投入もせず
-        skip する (occupants 取得時点の確認だけでは、そこから配送までの間の
+        skip する (occupants 取得時点の確認だけでは、そこから配信までの間の
         移動を取りこぼす)。残余: この確認から commit までの間の移動は
         なお取りこぼしうる — 完全な同期 (位置の世代管理) までは求めない
         (F10 設計決定の延長, 2026-08-02)。
@@ -1413,7 +1413,7 @@ class FeedManager:
         0 を返す
         (連動削除済みカーソルの復活 INSERT や、削除済み購読名義の知覚
         投入を防ぐ)。残余: この確認から commit・知覚投入までの間に削除が
-        入る窓は受容する — 削除 API と配送 worker のロック結合は過剰と設計決定
+        入る窓は受容する — 削除 API と配信 worker のロック結合は過剰と設計決定
         (2026-08-03)。
 
         選択: 候補 = カーソルより新しい**全件**のうち、最も新しい N 件
@@ -1422,11 +1422,11 @@ class FeedManager:
         提示はその N 件を「日付あり昇順 → 日付なしは末尾」で投入する
         (いつのものか不明な記事を時系列の中に混ぜず、最後に置く)。
 
-        カーソルは**候補全体**の max(id) へ前進する — 配送しなかった古い候補は
+        カーソルは**候補全体**の max(id) へ前進する — 配信しなかった古い候補は
         正直にスキップ (タイムラインは流れるもの、intent §13)。
 
         順序: カーソル前進 (main DB commit) を先に耐久化してから知覚を投入する。
-        投入失敗・クラッシュ時は当該 N 件が欠落する — 重複より欠落に倒す
+        投入失敗・クラッシュ時は当該 N 件が欠落する — 重複より欠落側に寄せる
         (intent §13 整合)。
         """
         db: Session = self.manager.SessionLocal()
@@ -1492,11 +1492,11 @@ class FeedManager:
                 )
                 return 0
 
-            # 購読の生存再確認 (カーソル commit 直前)。配送と削除 API は並走
+            # 購読の生存再確認 (カーソル commit 直前)。配信と削除 API は並走
             # しうる — 消えて/無効化されていれば commit も知覚投入もしない
             # (docstring「購読削除との並走」参照)。所有権 (現 City のフィード
             # 施設に属すること) も同じ再確認に含める — 候補列挙後に施設が
-            # 別 City の Building へ付け替わった購読へは配送しない (書き込み
+            # 別 City の Building へ付け替わった購読へは配信しない (書き込み
             # 直前の条件だけが越境に耐える — city_feed_fixture_ids 参照)。
             live = (
                 db.query(FeedSubscription.SUBSCRIPTION_ID)
@@ -1517,10 +1517,10 @@ class FeedManager:
                 )
                 return 0
 
-            # カーソル前進を先に耐久化 (クラッシュ時は重複より欠落に倒す)。
-            # push 失敗分は知覚への自動配送の機会だけを失う。記事データは
+            # カーソル前進を先に耐久化 (クラッシュ時は重複より欠落側に寄せる)。
+            # push 失敗分は知覚への自動配信の機会だけを失う。記事データは
             # feed_item に残り、UI と施設の見出しからは引き続き到達可能
-            # (outbox を建てない理由。タイムライン意味論 = intent §13)。
+            # (outbox を設けない理由。タイムライン意味論 = intent §13)。
             if cursor is None:
                 db.add(
                     FeedReadCursor(
@@ -1538,7 +1538,7 @@ class FeedManager:
         # --- 知覚投入 (main DB session は閉じた後) ---
         pushed = 0
         for item in items:
-            # 冪等 marker: sha256(subscription_id + ":" + guid) の hex。
+            # 重複防止 (冪等) マーカー: sha256(subscription_id + ":" + guid) の hex。
             # 生 GUID を使うと JSON エスケープ (ダブルクォート/バックスラッシュ)
             # で LIKE 照合をすり抜けるため、hex に固定して構造的に排除する。
             dedupe_value = hashlib.sha256(
@@ -1599,7 +1599,7 @@ class FeedManager:
         summary_max_chars: int = DEFAULT_SUMMARY_MAX_CHARS,
         title_max_chars: int = DEFAULT_TITLE_MAX_CHARS,
     ) -> str:
-        """配送する知覚の本文。実在記事の転載のみで、生成・言い換えはしない
+        """配信する知覚の本文。実在記事の転載のみで、生成・言い換えはしない
         (intent 不変条件 1)。冒頭の一行で「外部サイトの転載」であることを
         枠づけする (内容の出所をペルソナに明示する — 生成はしない)。
 
@@ -1683,7 +1683,7 @@ class FeedManager:
                     .all()
                 )
                 # ペルソナのプロンプトに載る表示: 件数 5 件・各 100 文字まで。
-                # 並びは配送の選択・items API と同一 (published desc [SQLite は
+                # 並びは配信対象の選択・items API と同一 (published desc [SQLite は
                 # desc で NULL が末尾], id desc = 最新が先頭)。id desc 選択だと
                 # newest-first フィードの初回取り込み (若い id ほど新しい) で
                 # 実際の最新記事が 5 件から漏れる (二十巡目 V2)

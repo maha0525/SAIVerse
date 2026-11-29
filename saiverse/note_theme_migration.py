@@ -3,7 +3,7 @@
 concept_consolidation.md「P3c①② 設計 v0.1」①の main DB 側オーケストレーション。
 旧 Note (person/project/vocation の3種。desire は P3c-0 で既に削除済み) を、
 ペルソナの memory.db 側 memopedia ページ (trunk ``root_theme``、実体は
-``sai_memory/theme_pages.py``) へ一回きり冪等に移す。
+``sai_memory/theme_pages.py``) へ一度だけ、再実行しても安全 (冪等) に移す。
 
 呼び出し元: ``SAIVerseManager._on_persona_registered``
 (起動時ロード・動的作成・Blueprint spawn の全経路で通る統一フック)。
@@ -45,7 +45,7 @@ def _note_table_exists(db) -> bool:
 
 
 def migrate_persona_notes_to_theme_pages(manager: Any, persona_id: str) -> int:
-    """persona_id の Note 行をテーマノードページへ移行する (冪等)。
+    """persona_id の Note 行をテーマノードページへ移行する (再実行しても安全な冪等処理)。
 
     移行に使う memory.db 接続は ``manager.personas[persona_id].sai_memory``
     (既に登録済みのペルソナが持つ SAIMemoryAdapter)。アダプタが無い/未準備
@@ -67,7 +67,7 @@ def migrate_persona_notes_to_theme_pages(manager: Any, persona_id: str) -> int:
         # desire ノートは P3c-0 (backfill_desire_stage_normalization、起動時に
         # 本モジュールより先に走る) が削除する。ここで明示除外するのは起動順序
         # への暗黙依存を防ぐ防御 — 万一残っていてもテーマページ化はしない
-        # (中身の候補 Task は P3c-0 が正規化済みで、器に移す価値が無い)。
+        # (中身の候補 Task は P3c-0 が正規化済みで、新しい保存先に移す価値が無い)。
         rows = db.execute(
             text(
                 "SELECT note_id, title, note_type, description, is_active, "

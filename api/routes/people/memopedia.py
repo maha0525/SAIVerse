@@ -27,7 +27,7 @@ router = APIRouter()
 LOGGER = logging.getLogger(__name__)
 
 #: ログからの再構築を打ち切る連続失敗数。たまたま落ちた 1 バッチでは止めず、
-#: DB が壊れている等で全部落ちる状態では partial の顔で終わらせない。
+#: DB が壊れている等で全部落ちる状態では partial 扱いで終わらせない。
 _MAX_CONSECUTIVE_BATCH_FAILURES = 3
 
 # In-memory job store for Memopedia generation
@@ -954,8 +954,8 @@ def _run_build_memopedia_from_logs(
                     source_time=int(end_time),
                 ) if entities else []
             except Exception:
-                # 一つのバッチの失敗で再構築全体を止めない。ただし黙って飛ばさず
-                # 数えて、完了メッセージに出す (失敗を成功の顔で終わらせない)。
+                # 一つのバッチの失敗で再構築全体を止めない。ただしサイレントにスキップせず
+                # 数えて、完了メッセージに出す (失敗を成功扱いで終わらせない)。
                 # 再開位置 (checkpoint_ts) はここで止める —— 先へ進めると、
                 # 次回この範囲が取得されず、失敗した範囲は二度と拾えない。
                 failed_batches += 1
@@ -967,7 +967,7 @@ def _run_build_memopedia_from_logs(
                 )
                 if consecutive_failures >= _MAX_CONSECUTIVE_BATCH_FAILURES:
                     # たまたま落ちた 1 バッチと、DB が壊れている状態は別物。
-                    # 続けて落ちるなら後者なので、partial の顔で終わらせずに
+                    # 続けて落ちるなら後者なので、partial 扱いで終わらせずに
                     # 止める (Codex 七巡 #3)
                     raise RuntimeError(
                         f"{consecutive_failures} バッチ続けて失敗したため中断しました"
@@ -995,7 +995,7 @@ def _run_build_memopedia_from_logs(
             total_new_pages += sum(1 for r in results if r.is_new_page)
             total_updated_pages += sum(1 for r in results if not r.is_new_page)
             # 「既にある」で作らなかった分。数として見せないと、重複検査が
-            # 黙って落としているように見える
+            # サイレントに除外しているように見える
             total_deduped += sum(r.notes_deduped for r in results)
 
         conn.close()

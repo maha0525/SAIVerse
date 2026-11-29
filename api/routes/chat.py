@@ -1092,7 +1092,7 @@ def _client_metadata(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     できる)。``tags`` (``event_message`` などの機構の印) と ``with`` (スケジュール
     入力の ``["system"]`` など) も機構の識別に読まれるので、送り手には書かせない
     (docs/intent/system_notice_delivery.md 不変条件 4)。``__`` で始まるキーは機構が
-    内部で使う印 (例: 文脈を組むときに控える ``__said_content__``、システム通知の
+    内部で使う印 (例: コンテキストを組むときに控える ``__said_content__``、システム通知の
     識別 ``__system_notice__``) で、送り手が書くと自動想起などが偽の本文を読む。
     """
     if not isinstance(raw, dict):
@@ -1448,8 +1448,8 @@ class MessageOutcomeResponse(BaseModel):
     """``client_message_id`` で引いた、発言の保存結果。
 
     三値 — ``found`` (残っている) / ``not_found`` (残っていない) /
-    ``unknown`` (照会失敗 = 分からない)。**「分からない」を潰さない** —
-    潰すと、出口 7 の正直な案内が嘘をつく側へ戻る。
+    ``unknown`` (照会失敗 = 分からない)。**「分からない」を他と同一視しない** —
+    同一視すると、出口 7 の正直な案内が嘘をつく側へ戻る。
     """
     status: str
     # 残っている場合のサーバー側 message_id。「再送」の口はこの id で呼ぶ。

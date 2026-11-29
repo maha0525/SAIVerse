@@ -8,7 +8,7 @@ docs/intent/stop_button.md の「LLM サーバーからの応答待ち・リト�
   ``HTTPS_PROXY`` / ``ALL_PROXY`` / ``NO_PROXY``) や SSL 設定から構築した
   ``_transport`` と ``_mounts`` (プロキシ用 ``HTTPProxy`` / ``SOCKSProxy`` を
   含む) をそのまま活かしつつ、すべてのネットワーク層をキャンセル対応化する。
-- ``_CancellableSyncStream``: 現在の文脈に紐づく ``CancellationToken`` に
+- ``_CancellableSyncStream``: 現在の実行コンテキストに紐づく ``CancellationToken`` に
   ``user_stop`` / ``server_shutdown`` が届いた瞬間に、そのリクエストのソケット
   だけを ``shutdown(SHUT_RDWR)`` + ``close()`` してブロック中の ``recv`` /
   ``send`` / TLS ハンドシェイク (``do_handshake``) を即座に解除する。

@@ -4,9 +4,9 @@
 として、ペルソナの一日 (時間割の予定と実績・セッションの成果物・欲求の動き・
 予算・就寝のふりかえり) を一枚の markdown で眺めて楽しめる「一日新聞」。
 
-情報源はすべて実在の記録 (接地原則):
+情報源はすべて実在の記録 (実データに基づく原則):
 
-- 時間割と実績: ``persona_day_plan.slots_json`` (status は発火機構が刻む)
+- 時間割と実績: ``persona_day_plan.slots_json`` (status は発火機構が記録する)
 - 予算: ``persona_day_plan.meta_json`` の日次予算記録 (実測消費)
 - セッションの成果: SAIMemory の committed ダイジェスト
   (``sea.work_session.DIGEST_TAG``) と、その metadata の成果物 ref。
@@ -173,10 +173,10 @@ def _latest_day_close_monologue(manager: Any, persona_id: str) -> str:
     記録の content は「独白 + 適用エコー行 (（今日のふりかえりを記録した）等、
     judgment_finalize が連結)」の全文で、エコー行の中身は新聞自身が plan meta
     から再掲するため二重になる。metadata.judgment.monologue (finalize が独白を
-    分離して持たせる読み口) を優先し、それが無い旧記録のみ content 全文へ
+    分離して格納するフィールド) を優先し、それが無い旧記録のみ content 全文へ
     フォールバックする (旧データはクラッシュせず従来表示)。
 
-    NOTE: 判断記録のタイムスタンプは adapter 互換のため実時刻 (UTC) で刻まれる
+    NOTE: 判断記録のタイムスタンプは adapter 互換のため実時刻 (UTC) で記録される
     ことがあり、シム中は仮想日と一致しない。就寝判断は一日 1 回なので
     「最新 1 件」で当日分と見なす。
     """

@@ -451,14 +451,14 @@ class RuntimeEngine:
                     outputs.append(error_msg)
                 return state
 
-            # 書き込み時の機械刻印: この後 state["last"] に入るのは子の本文 (親の
-            # SPEAK / MEMORIZE が刻むと、他人のコールの数字・子の
-            # `_presented_message_ids` が載る)。しかも子は親の state を受け取って
-            # 走るので、親の材料は子の `_presented_message_ids` で上書き済み —
-            # 残すと親の次の返事の前駆が、親の見ていない子の行を指しうる。
-            # compile_playbook がこのノードの後で (エラー文で早期 return した回も)
-            # 材料を消す (sea/message_stamp.drop_stamp_material)。親が次に自前の
-            # LLM ノードで送るときに、送る `messages` から作り直される
+            # 書き込み時の自動スタンプ付与: この後 state["last"] に入るのは子の本文 (親の
+            # SPEAK / MEMORIZE がスタンプを付与すると、別コールの値や子の
+            # `_presented_message_ids` が混入する)。しかも子は親の state を受け取って
+            # 走るため、親の材料は子の `_presented_message_ids` で上書き済み —
+            # 残すと親の次の返事の参照先 (前駆) が、親の見ていない子の行を指しうる。
+            # compile_playbook がこのノードの後で (エラー文で早期 return した場合も)
+            # 材料を削除する (sea/message_stamp.drop_stamp_material)。親が次に自前の
+            # LLM ノードで送信するときに、送信する `messages` から再構築される
             # (sea/message_stamp.sync_presented_message_ids_with_sent)。
 
             # End subagent thread on success
@@ -577,13 +577,13 @@ class RuntimeEngine:
                 # 2026-05-20: thought_signature 永続化 (MEMORIZE node 経由 / assistant 役のみ意味あり)。
                 # role != "assistant" の場合は state 値に関わらず無害 (signature 解釈は Gemini text Part のみ)。
                 thought_signature=state.get("_last_thought_signature") if role == "assistant" else None,
-                # 書き込み時の機械刻印 (v3 §7.1)。role='assistant' のときだけ効く
-                # (判定は _store_memory 側)。刻むのは action が `{last}` だけのとき
-                # に限る — state の刻印の材料は直近の LLM ノードのもので、本文が
-                # state["last"] (= その生成の出力。間で書き換えたノードの後は
-                # compile_playbook が材料を消している) のときだけ帰属が成り立つ。
-                # `{other}` などから作った本文は、前の生成や子の出力かもしれず、
-                # どの生成のものか確かめられないので刻印なしに倒す (Codex 五巡目)。
+                # 書き込み時の自動スタンプ付与 (v3 §7.1)。role='assistant' のときだけ有効
+                # (判定は _store_memory 側)。スタンプを付与するのは action が `{last}`
+                # のみのときに限る — state のスタンプ材料は直近の LLM ノードのものであり、
+                # 本文が state["last"] (= その生成の出力。途中で書き換えたノードの後は
+                # compile_playbook が材料を削除している) のときだけ対応関係が成立する。
+                # `{other}` などから作った本文は、過去の生成や子の出力である可能性があり、
+                # どの生成に属するか確認できないためスタンプなしとして扱う (Codex 五巡目)。
                 beat_state=state if action_template == "{last}" else None,
                 return_message_id=stores_last_as_is,
             )

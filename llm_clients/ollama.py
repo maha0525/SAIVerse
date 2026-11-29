@@ -188,7 +188,7 @@ class OllamaClient(LLMClient):
         """送る直前の messages 列: システム通知の変換をして、API の欄だけに組み直す。
 
         会話の途中のシステム通知は合言葉付きタグの user にする — Ollama はチャット
-        テンプレート次第で途中の system が落ちうるので、タグで囲む側に倒す
+        テンプレート次第で途中の system が落ちうるので、タグで囲む方式に寄せる
         (llm_clients/system_notice.py の判定)。head の印が無い列は、添付文書の本文を
         発言の後ろへ足す (llm_clients/attached_documents.py) 以外は変換で変わらない。
 
@@ -1037,7 +1037,7 @@ class OllamaClient(LLMClient):
         generate / generate_stream は ``self._request_kwargs`` の ``num_predict``
         (モデル設定の ``request_kwargs``、configure_parameters が ``max_tokens``
         から読み替えた値) を options に載せ、per-call の ``max_output_tokens`` は
-        受け取らない (``**_`` が落とす)。-1 (無制限) などの 0 以下は上限を
+        受け取らない (``**_`` で無視する)。-1 (無制限) などの 0 以下は上限を
         決めないので None。
         """
         return positive_token_count(self._request_kwargs.get("num_predict"))

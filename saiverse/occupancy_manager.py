@@ -343,15 +343,15 @@ class OccupancyManager:
         1. 事前チェック — False を返してよいのはここまで (まだ何も起きていない)。
         2. **単一 tx**: 位置遷移 (occupancy log / User.CURRENT_BUILDINGID) +
            leave/enter の building イベント + execution_ledger への applied 記録 + 後処理 outbox を
-           1 commit で確定。tx が転べば全て巻き戻り、False を正直に返せる。
+           1 commit で確定。tx が失敗すれば全て巻き戻り、False を正直に返せる。
         3. commit 後: in-memory occupants を確定遷移から更新し、後処理
-           (dynamic state / addon hooks / game lifecycle) を outbox 配送で実行。
+           (dynamic state / addon hooks / game lifecycle) を outbox 配信で実行。
            **commit 後は False を返さない** — 後処理の失敗は pending/dead に
-           残る再配送状態であり、移動の失敗ではない。
+           残る再配信待ち状態であり、移動の失敗ではない。
 
         W7/柱5 (分離監査 P1-1 残片 + P1-2) で以下を集約:
 
-        - **属性更新の service 集約**: commit + 配送後に本メソッドが
+        - **属性更新の service 集約**: commit + outbox 配信後に本メソッドが
           `persona.current_building_id` / `_mark_entry` / `_save_session_metadata`
           (AI) と `manager.state.user_current_building_id` (user) を一元更新する。
           呼び出し側は位置属性を書き換えてはならない。
@@ -360,7 +360,7 @@ class OccupancyManager:
           する。active 行の一意性は部分一意 index `uq_occupancy_active_ai`
           (database/occupancy_repair.py) が DB 側でも強制する。
 
-        旧 ``db_session`` パラメータは廃止 (実利用者ゼロの死んだ口。tx の所有は
+        旧 ``db_session`` パラメータは廃止 (実利用者ゼロの未使用引数。tx の所有は
         本メソッドに一本化)。
         """
         entity_id = str(entity_id)
@@ -624,13 +624,13 @@ class OccupancyManager:
         logging.info(f"Moved {entity_type} '{entity_id}' from {from_id} to {to_id}.")
 
         # W7/柱5: persona 属性 / user state の canonical 更新は移動 service の
-        # 責務 (呼び出し側の重複更新は撤去済み)。確定位置の公開は**配送より前**
-        # — 配送が pending や遅いハンドラで止まる間も、並行スレッド (chat 境界
+        # 責務 (呼び出し側の重複更新は撤去済み)。確定位置の公開は**outbox 配信より前**
+        # — 配信が pending や遅いハンドラで止まる間も、並行スレッド (chat 境界
         # 照合・スケジューラ) が新所在地を見られるように (2026-07-21 Codex 第二巡
-        # P1)。配送ハンドラは payload の to_id で動くため公開順に依存しない。
+        # P1)。配信ハンドラは payload の to_id で動くため公開順に依存しない。
         self._sync_canonical_location(entity_id, entity_type, to_id)
 
-        # 後処理 (dynamic state / addon hooks / game lifecycle) の即時配送試行。
+        # 後処理 (dynamic state / addon hooks / game lifecycle) の即時配信の試行。
         # 失敗しても pending に残り、Beat チェックポイント / 回復 tick が引き継ぐ。
         try:
             ledger.flush_pending_for_persona(persona_queue_id)
@@ -761,8 +761,8 @@ class OccupancyManager:
         """移動後処理の outbox item 列 (dynamic state / addon hooks / game lifecycle)。
 
         payload は移動時点の事実を凍結する (例外は部屋 ID の付け替え —
-        saiverse/building_id_repair.py が、未配達の payload の中の同じ部屋を指す
-        識別子だけを新しい ID に置き換える。表す事実は変わらない)。配送順は persona キュー内 FIFO
+        saiverse/building_id_repair.py が、未配信の payload の中の同じ部屋を指す
+        識別子だけを新しい ID に置き換える。表す事実は変わらない)。配信順は persona キュー内 FIFO
         (OUTBOX_ID 昇順) で従来の呼び出し順 (dynamic state → hooks → lifecycle)
         を保つ。ハンドラは execution_ledger_wiring 側。
         """
@@ -878,7 +878,7 @@ class OccupancyManager:
             ),
             {
                 "city": self.city_id, "ai": entity_id, "bid": to_id,
-                # SQLAlchemy DateTime (SQLite) と同じ表現で刻む
+                # SQLAlchemy DateTime (SQLite) と同じ形式で記録する
                 "ts": now.isoformat(sep=" "),
             },
         )

@@ -444,7 +444,7 @@ def iter_image_media(metadata: Any) -> List[Dict[str, Any]]:
     if not isinstance(metadata, dict):
         return results
 
-    # (項目, "media" から来たか)。"media" は種類で絞り、"images" は全部画像とみなす
+    # (項目, "media" から来たか)。"media" は種類でフィルタし、"images" は全部画像とみなす
     candidates: List[Tuple[Any, bool]] = []
     media = metadata.get("media")
     if isinstance(media, list):
@@ -964,7 +964,7 @@ def describe_wordless_utterance(metadata: Any) -> str:
     return f"(文章は無く、{attachments}を送ってきました)"
 
 
-#: 文脈を組むとき (sea/runtime.py の _enrich_history_with_attachments) は、発言の
+#: コンテキストを組むとき (sea/runtime.py の _enrich_history_with_attachments) は、発言の
 #: 末尾に「添付アイテム作成: 画像「名前」」の機構の文を足し、足す前の本文を
 #: metadata のこのキーに控える。足した文はユーザーが言った言葉ではないので、
 #: 発言の言葉を読む側 (自動想起など) は said_content でこちらを読む。

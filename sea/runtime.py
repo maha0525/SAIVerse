@@ -245,14 +245,14 @@ class SEARuntime:
         from sea.pulse_context import aspect_from_pulse_type
         _root_aspect = aspect_from_pulse_type(pulse_type)
 
-        # --- 応答前の窓の手当て (履歴の復元 (window_refill) → 最終防衛ライン) ---
+        # --- 応答前の履歴ウィンドウ調整 (履歴の復元 (window_refill) → 最終防衛ライン) ---
         # **いかなる永続化よりも前**に置く (Codex 三巡目 #1): この後の MCP
         # 取得・知覚の検知/消費・建物発言の取り込み・schedule プロンプトの
         # 記録より先に走らせる。最終防衛ラインでスキップされた (WindowFloorUnmetError)
         # Pulse は再試行されるので、その前に schedule プロンプトを書いたり知覚を
         # 消費したりすると、再試行のたびに同じプロンプトが積まれ・知覚が Playbook
-        # 未実行のまま燃える。この二段階では DB 記録 (session_anchor 行) しか書かず、その
-        # 書き込みは冪等 (次の Pulse が同じ計画を立て直す) なので、ここで走って
+        # 未実行のまま失われる。この二段階では DB 記録 (session_anchor 行) しか書かず、その
+        # 書き込みは再実行しても安全 (冪等: 次の Pulse が同じ計画を立て直す) なので、ここで走って
         # よい。返答前の緊急圧縮 (§14-3) はここではなく知覚の消費の**後**・LLM 呼び出しの
         # 前 (下) — 上限との比較は「この Pulse で実際に送る合計」で行うため、
         # この Pulse で差し込まれる知覚を含めて測る (Codex 四巡目 #4)。
@@ -313,11 +313,11 @@ class SEARuntime:
             )
         except Exception:
             LOGGER.exception("[metabolism] window refill failed")
-        # 最終防衛ライン (docs/issues/window_floor_and_refill_redesign.md): 窓の
-        # 会話の行が残す量を下回ったまま発話させない。履歴の復元 (window_refill) が何かの理由で
+        # 最終防衛ライン (docs/issues/window_floor_and_refill_redesign.md): ウィンドウ内の
+        # 会話行が残す量を下回ったまま発話させない。履歴の復元 (window_refill) が何かの理由で
         # 埋め切れなくても、起点より古い会話があるかぎり生のまま読み足す。
-        # 自律の発話も発話なので全 pulse_type に置く (軽量 model の窓は、その
-        # model に水位が無ければ従来どおり skip)。
+        # 自律の発話も発話なので全 pulse_type に置く (軽量 model のウィンドウは、その
+        # model に閾値 (watermarks) が無ければ従来どおり skip)。
         # 不変条件は発話より優先 (Codex 一巡目 #1): 最低限残す会話量 (window_floor) を用意できなかった
         # ("unmet" / 例外) 回は Playbook を走らせない。ユーザー Pulse には
         # error イベントで**一度だけ**知らせ、自律 Pulse はログだけ。そのうえで
@@ -336,13 +336,13 @@ class SEARuntime:
             _refuse_pulse("floor could not be established")
 
 
-        # --- per_persona MCP ツール一覧の取得 (Pulse 頭) ---
-        # ツール一覧の真実はサーバー側にしか無く、証言できるのは本人の鍵で
-        # 張った生きた接続だけ (docs/intent/mcp_addon_integration.md §I)。
-        # ここで本人の接続を張って一覧を取得してから、下の検知が走る順序が肝 —
+        # --- per_persona MCP ツール一覧の取得 (Pulse 冒頭) ---
+        # ツール一覧の正本はサーバー側にしか無く、確認できるのは本人の認証キーで
+        # 確立したアクティブな接続だけ (docs/intent/mcp_addon_integration.md §I)。
+        # ここで本人の接続を確立して一覧を取得してから、下の検知が走る順序が重要 —
         # 逆だと一覧の変動が知覚バッファに積まれず、次の Pulse まで届かない。
         # notify=False: 直後の検知フェーズが無条件で全 Section を見るので、
-        # ここで検知器を呼ぶと同じ差分を二度検知することになる。
+        # ここで通知検知を呼ぶと同じ差分を二度検知することになる。
         # per_persona サーバーが無い環境では has_per_persona_servers の
         # 事前判定だけで即戻る。
         refresh_mcp_tools_at_head(
@@ -380,11 +380,11 @@ class SEARuntime:
         # 取り込みの**後**・消費の**前**に置く。想起の事前チェック
         # (HistoryManager.should_recall_persona) は「直近の履歴に相手の痕跡が
         # あるか」で判定するので、直前にその相手が喋った回は、その発言が上の
-        # 取り込みで履歴に入ってからこのチェックを通さないと「久しぶりの相手」に化けて、
+        # 取り込みで履歴に入ってからこのチェックを通さないと「久しぶりの相手」と誤判定されて、
         # 会話中の相手にまで過去会話 6 件が積まれる (2026-09-07、
         # docs/issues/perception_state_pushed_at_event_time.md)。消費より前なのは
         # 検知フェーズと同じ理由 — 同じ Pulse で積んで同じ Pulse で読む。
-        # 他の段とは独立の best-effort (落ちても Pulse は止めない)。
+        # 他の段とは独立の best-effort (失敗しても Pulse は止めない)。
         # もう一つの Pulse root (sea/work_session.py) には置かない: 作業セッション
         # は建物発言の取り込みも世界状態の検知も持たない「指示書に向かうコマ」で、
         # 判定に渡す会話の文脈がそもそも組まれていない。同席の相手の想起は本人が
@@ -402,8 +402,8 @@ class SEARuntime:
         # 通る (pulse_controller.py) ため、この 1 箇所でそれらの消費が成立する。
         # ⚠️ 「全ての Pulse がここを通る」ではない — 作業セッション
         # (sea/work_session.py) は自分の PulseContext を作る別の Pulse root で、
-        # 頭の処理 (知覚消費・MCP ツール取得) を自前で持っている。頭に一手
-        # 増やすときは両方に入れる (片方だけ直して素通しを作った実績あり)。
+        # 冒頭の処理 (知覚消費・MCP ツール取得) を自前で持っている。冒頭に処理を
+        # 追加するときは両方に入れる (片方だけ直して素通しを作った実績あり)。
         # 検知 (上) → 消費 (ここ) の順序が重要 (同 Pulse 内で検知分も消費するため)。
         try:
             sai_mem = getattr(persona, "sai_memory", None)
@@ -472,12 +472,12 @@ class SEARuntime:
                 return [f"指定されたプレイブック '{meta_playbook}' が見つかりません。プレイブックIDを確認してください。"]
         else:
             if pulse_type != "user":
-                # 席違いフォールバックの機械検査 (autonomous_pulse_vehicle.md §D)。
+                # 経路違いフォールバックの機械検査 (autonomous_pulse_vehicle.md §D)。
                 # 「auto 系 Pulse は必ず meta_playbook 指定」という不変条件は従来
-                # docstring の散文にしか無く、破られても無音で会話の器に落ちて
-                # いた (2026-08-08 のコマ開始 Pulse がこれで発話化した)。禁止は
-                # しない — リマインド等、会話の器を意図して使う schedule があり
-                # 得るため、まず観測可能にする。
+                # docstring の散文にしか無く、破られてもログ無しで会話用の処理に
+                # フォールバックしていた (2026-08-08 のコマ開始 Pulse がこれで発話化した)。
+                # 禁止はしない — リマインド等、会話用の処理を意図して使う schedule が
+                # あり得るため、まず観測可能にする。
                 LOGGER.warning(
                     "[sea] non-user pulse fell back to the default conversation "
                     "playbook (type=%s persona=%s, meta_playbook unspecified) — "
@@ -489,14 +489,14 @@ class SEARuntime:
         effective_args = dict(args or {})
         if user_input and "input" not in effective_args:
             effective_args["input"] = user_input
-        # 返答前の緊急圧縮 (arasuji_levels.md §14-3): 話しかけた時点で提示ウィンドウが
-        # 高水位を既に超過しているイレギュラー (休眠 model の復帰等) は、応答
-        # より先に圧縮して呼び出し失敗の連鎖を断つ。通常は "skip" で通過。
+        # 返答前の緊急圧縮 (arasuji_levels.md §14-3): 話しかけた時点でウィンドウが
+        # 上限閾値 (high watermark) を既に超過しているイレギュラー (休眠 model の復帰等) は、
+        # 応答より先に圧縮して呼び出し失敗の連鎖を断つ。通常は "skip" で通過。
         # 位置は知覚の消費の**後**・LLM 呼び出しの前 — 判定は「この Pulse で
         # 実際に送る合計」(この Pulse で差し込まれる知覚を含む) で行う
         # (Codex 四巡目 #4)。履歴の復元 (window_refill)・最低限残す会話量 (window_floor、上) で
-        # 確保された会話の行は、古い会話の圧縮 (eviction) 計画の保護範囲 (残す量、
-        # 行だけで数える) の内側なので圧縮されない。
+        # 確保された会話行は、古い会話の圧縮 (eviction) 計画の保護範囲 (残す量、
+        # 行数だけで数える) の内側なので圧縮されない。
         try:
             self.session_lifecycle.maybe_run_emergency_precompaction(
                 persona, building_id, event_callback, model_key=_pre_model_key,
@@ -517,7 +517,7 @@ class SEARuntime:
                 # auto_mode = 「応答ループにユーザーが居ない Pulse か」。run_meta_user は
                 # user / schedule / auto の共通入口なので pulse_type から導出する。
                 # None は PulseController を経ない直接呼び出し (レガシー) のみで、
-                # 確認ダイアログを黙って自動承認しない側 (=user 扱い) に倒す。
+                # 確認ダイアログをサイレントに自動承認しない側 (=user 扱い) として扱う。
                 auto_mode=(pulse_type not in (None, "user")),
                 record_history=True, event_callback=event_callback,
                 cancellation_token=cancellation_token, pulse_type=pulse_type,
@@ -582,10 +582,10 @@ class SEARuntime:
         return result
 
     # NOTE: 旧 ``_resolve_pulse_root_line`` (running Track から
-    # (entry_line_role, track_id) を引いて Pulse-root ラインに刻む解決器) は
+    # (entry_line_role, track_id) を引いて Pulse-root ラインに記録する関数) は
     # 2026-08-21 に撤去した。line_role / scope / model tier の供給源は
     # ``Aspect`` に一本化済みで (pulse_context.aspect_from_pulse_type)、
-    # ``origin_track_id`` の刻印は Track 撤廃で書き手ごと退役した
+    # ``origin_track_id`` の書き込みは Track 撤廃に伴い生成元ごと廃止した
     # (docs/intent/track_retirement.md §2 住人 3)。
 
     # ---------------- core runner -----------------
@@ -1191,9 +1191,9 @@ class SEARuntime:
         auto_mode: bool,
         event_callback: Optional[Callable[[Dict[str, Any]], None]],
     ) -> Tuple[bool, Optional[str]]:
-        """City スコープの Playbook 許可を判定する、ただ一つの場所。
+        """City スコープの Playbook 許可を判定する唯一の関数。
 
-        Playbook を起こす口は 2 つある — Playbook の EXEC ノード
+        Playbook の起動経路は 2 つある — Playbook の EXEC ノード
         (``sea/runtime_engine.py``) と ``/run_playbook`` スペル
         (``builtin_data/tools/run_playbook.py``)。同じ規則を二度書いた結果、
         片方だけに事前承認の考慮があり、スケジュール UI が実際に使うスペル側
@@ -1211,18 +1211,18 @@ class SEARuntime:
            ペルソナであってユーザー本人ではない (まはーの設計決定 2026-08-17)。
            **承認されているのは「その起動」であって Pulse ではない** — 同じ
            Pulse の中でペルソナが別の Playbook を思いついて唱えた場合は、
-           下の通常の道を通る (Pulse 種別で許すと、設定画面で選んだ覚えのない
+           下の通常判定を通る (Pulse 種別で許すと、設定画面で選んだ覚えのない
            Playbook まで無確認で走る)
         3. **``user_only`` はペルソナ起動なら拒否**
         4. **``ask_every_time`` 以外 (= ``auto_allow``) は許可**
         5. **応答ループにユーザーが居ない (auto) なら拒否** — 誰も見ていない
            UI へ確認を出してブロックしない
-        6. **確認の宛先が無ければ拒否** — チャネル無しで黙って許可しない
+        6. **確認の宛先が無ければ拒否** — チャネル無しで無確認のまま許可しない
         7. それ以外は確認ダイアログ (``always_allow`` / ``never_use`` は
            恒久設定として書き込む)
 
         Args:
-            city_id: 判定対象の City。``None`` なら判定せず許可 (City 文脈の
+            city_id: 判定対象の City。``None`` なら判定せず許可 (City コンテキストの
                 無い CLI / テスト経路)。
             user_configured: この起動をユーザー自身が指定したか。ペルソナの
                 認知が選んだ起動では必ず False。
@@ -2050,7 +2050,7 @@ class SEARuntime:
         # 保存する本文と結合が一致するときだけ残す (送り返す側の
         # llm_clients.openai_codex._build_input が同じ一致を条件にする)。
         # 層1マーカーを剥がした回は、各メッセージの本文から同じく剥がして
-        # 合わせ直す。合わなければ落とす — 付いていないのと同じ扱いになる。
+        # 合わせ直す。一致しなければ破棄する — 付いていないのと同じ扱いになる。
         if OUTPUT_PHASES_METADATA_KEY in msg_metadata:
             _phases: Any = None
             if (role or "assistant") == "assistant":
@@ -2067,9 +2067,9 @@ class SEARuntime:
             else:
                 msg_metadata[OUTPUT_PHASES_METADATA_KEY] = _phases
 
-        # -- 書き込み時の機械刻印 (v3 §7.1): 前駆刻印 + トークン三つ組 --
-        # 生成 (= LLM が書いたペルソナ本人の言葉) にだけ刻む。材料が無ければ
-        # 何も足さない — 提示ゼロの生成に前駆は無く、使用量を返さないコールに
+        # -- 書き込み時のメタデータ自動記録 (v3 §7.1): 前駆情報 + トークン三つ組 --
+        # 生成 (= LLM が書いたペルソナ本人の言葉) にだけ記録する。材料が無ければ
+        # 何も足さない — 提示ゼロの生成に前駆情報は無く、使用量を返さないコールに
         # 三つ組は無い (欠落を 0 と偽らない)。
         if (role or "assistant") == "assistant" and beat_state is not None:
             for _stamp_key, _stamp_value in build_generation_stamp(beat_state).items():
@@ -2097,8 +2097,8 @@ class SEARuntime:
 
         # -- 層0タグ (origin_episode) は束 6c (2026-08-22) で退役した --
         # エピソードという専用の記録行を持たなくなったので (v3 §7)、新しい
-        # メッセージへ出来事参照を刻む手も消える。既存メッセージに付いた
-        # origin_episode は残置 (読み手が無視する — v3 §9-8 の設計決定「書き換えない」)。
+        # メッセージへ出来事参照を記録する処理も不要になる。既存メッセージに付いた
+        # origin_episode はそのまま残す (読み手が無視する — v3 §9-8 の設計決定「書き換えない」)。
 
         if msg_metadata:
             message["metadata"] = msg_metadata
@@ -2109,15 +2109,15 @@ class SEARuntime:
             inserted_id = adapter.append_persona_message(message, thread_suffix=thread_suffix)
             # 層1マーカー由来の観測点を点クリップとして保存 (アンカー = 挿入されたメッセージ)。
             # hasattr ガードはテストのスタブ adapter (add_clips 未実装) 対策。
-            # 注意: このガードは綴りが違えば黙って no-op になる — メソッド名を変える
+            # 注意: このガードは綴りが違えばエラーを出さずに no-op になる — メソッド名を変える
             # ときは必ず両方を揃えること (2026-07-15 の写真→クリップ改名で、ここが
             # add_photos のまま残りクリップが 1 枚も保存されなくなった)。
             if mark_spans and inserted_id and hasattr(adapter, "add_clips"):
-                # クリップ保存だけを別 try で包む — 本文の行はもうコミット済み
+                # クリップ保存だけを別の try で囲む — 本文の行はもうコミット済み
                 # なので、ここで失敗しても「message lost」ではない。外側の
-                # except に落とすと呼び出し元へ「保存失敗」が返り、印
-                # (`_beat_memorized`) が立たず、Beat の出口の補填が同じ本文を
-                # 二重に書ける (2026-08-27 Codex 指摘)。
+                # except へ伝播させると呼び出し元へ「保存失敗」が返り、フラグ
+                # (`_beat_memorized`) が立たず、Beat の出口の補填処理が同じ本文を
+                # 二重に書けてしまう (2026-08-27 Codex 指摘)。
                 try:
                     adapter.add_clips(inserted_id, mark_spans)
                 except Exception:
@@ -2243,12 +2243,12 @@ class SEARuntime:
         - **記憶に残らない**: SAIMemory へは一切書かない (discardable ですらない)
         - **Beat ロック対象外**: 生成はするが記憶に書かない軽量 Beat のため、
           beat_gate.hold は取らない (排他制御 (直列実行) の目的 = 記憶の一直線性に関与しない。
-          beat_execution_context.md §2.2 の工事で意図的に対象外とした)
+          beat_execution_context.md §2.2 の変更で意図的に対象外とした)
         - **キャッシュ経済**: 共有 prefix が cache read でヒットし、プロバイダ側の
           TTL ウィンドウが更新される。成功時は ``SessionLifecycle.touch_anchor_after_llm_call``
           が anchor を touch → 次回 keep-alive が再予約される (従来と同じ連鎖)
         - **自然停止**: 失効済み (有効期限を延長しても意味がない) / 自律 OFF /
-          呼び出し失敗のときは touch しない → 連鎖は止まり、次の本物の呼び出し
+          呼び出し失敗のときは touch しない → 連鎖は止まり、次の通常の呼び出し
           まで keep-alive は走らない
 
         Returns:
@@ -2259,17 +2259,17 @@ class SEARuntime:
         if persona is None:
             LOGGER.debug("[keepalive] persona not found: %s", persona_id)
             return False
-        # 自律行動が OFF のペルソナはキャッシュの有効期限を延長しない — keep-alive 連鎖は
-        # ここで自然に止まり、次の本物の呼び出しまで走らない。
+        # 自律行動が OFF のペルソナはキャッシュの有効期限を延長しない — keep-alive の連鎖は
+        # ここで自然に止まり、次の通常の呼び出しまで走らない。
         if not bool(getattr(persona, "autonomy_enabled", False)):
             LOGGER.debug(
                 "[keepalive] skipped (persona=%s autonomy disabled)", persona_id,
             )
             return False
 
-        # life.md §5.2: keep-alive 連鎖はライフに従属する。その日 lives が宣言
+        # life.md §5.2: keep-alive の連鎖はライフ設定に従属する。その日 lives が宣言
         # されている場合、現在時刻がいずれかのライフ区間内でなければ (= 谷)
-        # touch せず連鎖を自然停止する — ここで return するため、この後の
+        # touch せず連鎖を自然に停止する — ここで return するため、この後の
         # schedule_cache_ttl_pulse への再予約にも到達しない (二重管理を避ける
         # 単一の集約点)。lives 未宣言の日 / ペルソナは常に許可 (完全後方互換)。
         # 判定失敗時は許可側にフォールバックする (安全側は「有効期限の延長を続ける」—
@@ -2295,10 +2295,10 @@ class SEARuntime:
         model_key = str(model_key)
 
         # 非 explicit キャッシュ (gemini_explicit / implicit 等): keep-alive LLM は
-        # 呼ばない。予約は explicit のときだけ立つ
+        # 呼ばない。予約は explicit のときだけ登録される
         # (:meth:`SessionLifecycle.schedule_cache_ttl_pulse`) が、予約後に model の
         # キャッシュ設定が非 explicit へ変わっていた場合はここへ来る — 何もせず
-        # 落とす (再予約もしない。次の本物の呼び出しが改めて予約する)。
+        # 終了する (再予約もしない。次の通常の呼び出しが改めて予約する)。
         try:
             from saiverse.model_configs import get_cache_config
             cache_type = (get_cache_config(model_key) or {}).get("type", "implicit")
@@ -2370,9 +2370,9 @@ class SEARuntime:
             )
             composed_anchor = _ka_meta.get("prefix_anchor_id")
             if composed_anchor != entry.get("anchor_id"):
-                # 生存確認から組成までの間に anchor が動いた (TTL 境界を跨いだ /
-                # 並走 Beat が前進した)。この prefix はもうキャッシュと一致しない
-                # ので有効期限を延長しても無駄 — LLM を呼ばず連鎖を自然停止する。
+                # 生存確認からコンテキスト構築までの間に anchor が更新された (TTL 境界を跨いだ /
+                # 並行する Beat が進行した)。この prefix はもうキャッシュと一致しない
+                # ので有効期限を延長しても無駄 — LLM を呼ばず連鎖を自然に停止する。
                 LOGGER.info(
                     "[keepalive] prefix anchor diverged during composition "
                     "(persona=%s model=%s row=%s composed=%s); skipping warm",
@@ -2421,7 +2421,7 @@ class SEARuntime:
                 **self._get_cache_kwargs(persona_id),
             )
         except Exception:
-            # 失敗時は touch しない → 予約も更新されず連鎖は自然停止する。
+            # 失敗時は touch しない → 予約も更新されず連鎖は自然に停止する。
             LOGGER.warning(
                 "[keepalive] keep-alive LLM call failed (persona=%s model=%s)",
                 persona_id, model_key, exc_info=True,
@@ -2491,12 +2491,12 @@ class SEARuntime:
             db.close()
 
     def _is_auto_recall_enhanced_for_persona(self, persona) -> bool:
-        """Check per-persona「自動想起を強化する」トグルを DB から確認する。
+        """ペルソナごとの「自動想起を強化する」トグルを DB から確認する。
 
-        True の場合、sea/auto_recall.py は候補の拾い上げを広げ、採否を反射判断
-        (docs/intent/reflex_judgment.md) に問う。ON でも、モデルの役割「反射判断」に
+        True の場合、sea/auto_recall.py は候補の抽出範囲を広げ、採否を反射判断
+        (docs/intent/reflex_judgment.md) で判定する。ON でも、モデルの役割「反射判断」に
         モデルが割り当てられていなければ従来どおりの埋め込みしきい値判定のまま
-        (黙って費用が発生する経路を作らない)。デフォルト False。
+        (意図せず費用が発生する経路を作らない)。デフォルト False。
         """
         persona_id = getattr(persona, "persona_id", None)
         if not persona_id or not self.manager:
@@ -2512,12 +2512,12 @@ class SEARuntime:
     def _get_reflex_model_for_persona(self, persona) -> Optional[str]:
         """ペルソナ個別の反射判断モデル (AI.REFLEX_JUDGMENT_MODEL) を DB から読む。
 
-        反射判断 (docs/intent/reflex_judgment.md §1) に答えるモデルは、通常はモデルの
-        役割 reflex_judgment_model の世界の既定が決める。この列に名前が入っている
+        反射判断 (docs/intent/reflex_judgment.md §1) に使うモデルは、通常はモデルの
+        役割 reflex_judgment_model の世界の既定値で決まる。この列に名前が入っている
         ペルソナだけ、その名前で上書きする (「この子だけ Jev」の使い分け)。
 
-        空・未設定・読めなかったときは None を返す = 世界の既定へ倒す。読めなかった
-        回に警告を出すのは、上書きを設定したつもりの人が黙って既定で動いている状態に
+        空・未設定・読めなかったときは None を返す = 世界の既定値にフォールバックする。読めなかった
+        回に警告を出すのは、上書きを設定したつもりの人がサイレントに既定値で動いている状態に
         気づけるようにするため。
         """
         persona_id = getattr(persona, "persona_id", None)
@@ -2554,7 +2554,7 @@ class SEARuntime:
             db.close()
 
     # 列既定 (database/models.py の AI.REALTIME_*_ENABLED) と同じ値。DB に
-    # 届かないときも、新規ペルソナと同じ見え方に倒す。
+    # 届かないときも、新規ペルソナと同じ見え方にフォールバックする。
     _REALTIME_FLAGS_FALLBACK = (True, False)
 
     def _realtime_info_flags_for_persona(self, persona) -> Tuple[bool, bool]:
@@ -2635,7 +2635,7 @@ class SEARuntime:
         注記は発言の本文へ連結せず、発言の直後に独立した role=system の
         システム通知 (``SYSTEM_NOTICE_KEY`` = ``"attachment_note"``) として置く
         (docs/intent/system_notice_delivery.md)。発言の本文はユーザーが言った
-        言葉そのままに残る。注記は記録には無く、文脈を組むたびに発言の metadata
+        言葉そのままに残る。注記は記録には無く、コンテキストを組み立てるたびに発言の metadata
         から同じ文面で組み直される。
         """
         from sai_memory.memory.storage import system_notice_message

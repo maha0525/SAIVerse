@@ -17,7 +17,7 @@
 判断点は 4 種 (judgment_points.md §2 の一覧):
 
 - ``day_open``   — 起床判断: 時間割の編成 + 予算配分
-- ``post_session`` — セッション終了判断: タスクの完了判定 (接地検証つき) + 次への接続
+- ``post_session`` — セッション終了判断: タスクの完了判定 (実データに基づく検証つき) + 次への接続
 - ``on_event``   — イベント到着判断: 反応の選択 (engage_now / insert_slot /
   note_only / ignore。alert は engage_now のみに縮退)
 - ``day_close``  — 就寝判断: 予定 vs 実績のふりかえり + 明日の自分へのメモ +
@@ -299,7 +299,7 @@ def _build_slot_schema(ref_enum: List[str], facility_enum: List[str]) -> Dict[st
 def _episode_purposes_field(purpose_refs: List[str]) -> Dict[str, Any]:
     """層2 棚入れの共通フィールド (§9.1: 既存の判断コールに enum 1 フィールド追加)。
 
-    対象の出来事は判断点の文脈から一意 (post_session=セッション) なので
+    対象の出来事は判断点のコンテキストから一意 (post_session=セッション) なので
     フィールドは purpose 参照の複数選択のみ。
     """
     return {
@@ -347,7 +347,7 @@ def build_post_session_schema(
     (出来事が特定できない・目的が無い) ならフィールド自体を出さない
     (空 enum 事故防止)。
 
-    **接地の要**: done 分岐の artifact_ref enum は「このセッションが実際に作った
+    **実データに基づく検証の要**: done 分岐の artifact_ref enum は「このセッションが実際に作った
     成果物」のみ。成果物ゼロのセッションでは done 分岐 (anyOf の第 1 分岐) を
     スキーマから除去する — やったフリはスキーマのレベルで構造的に不可能になる。
 
@@ -785,7 +785,7 @@ def _ws_get(session_result: Any, key: str, default: Any = None) -> Any:
 
 
 def _resolve_session_episode_ref(context: Dict[str, Any]) -> Optional[str]:
-    """post_session 文脈からセッションの episode_ref を読む (context 明示が優先)。"""
+    """post_session のコンテキストからセッションの episode_ref を読む (context 明示が優先)。"""
     episode_ref = context.get("episode_ref")
     if not episode_ref:
         episode_ref = _ws_get(context.get("session_result"), "episode_ref", None)
@@ -800,7 +800,7 @@ def _render_session_transcript(
     発話者・時刻・内容 (スペル行と結果を含む) を素直な形式で並べる。
     **文字数上限は設けない** (まはーの設計決定 2026-07-18: セッションが走れた時点で
     サイズは実証済み — 原本 = セッションのモデルが実際にコンテキストに載せた
-    内容)。adapter が読み口を持たない環境 (テストスタブ等) や原本 0 件は
+    内容)。adapter が取得 API を持たない環境 (テストスタブ等) や原本 0 件は
     None を返し、呼び出し側が「取得できませんでした」を明示する。
     """
     if not episode_ref:
@@ -868,9 +868,9 @@ def build_post_session_situation_text(
     digest 統合 (§6 改定 2026-07-18 / W1 Chunk C D9): 旧「ダイジェスト:」欄は
     **セッションの記録 (原本)** に置き換わった。``embed_transcript=True``
     (LLM に渡る situation_text) では原本全文を埋め込み、``False`` (保存用の
-    paired_situation_text — adapter の paired_action 展開で以後の Pulse 文脈に
+    paired_situation_text — adapter の paired_action 展開で以後の Pulse コンテキストに
     載り続けるため原本を含めない**コールローカル注入**) では episode 参照 +
-    読み口 (/spell episode_read) の一行に留める。
+    読み取り手段 (/spell episode_read) の一行に留める。
     """
     now = clock.now()
     today = now.date().isoformat()
@@ -973,11 +973,11 @@ def build_on_event_situation_text(
     # 判定は day_plan.is_in_user_conversation に一本化する — 二つ目の実装を作らない。
     #
     # 会話以外の活動は、束 6c (2026-08-22) で供給源ごと消えた —— 出来事の書き手が
-    # 全滅したので (v3 §7)、「いま何に取り組んでいるか」を答えられる器が v0.3 には
+    # 全滅したので (v3 §7)、「いま何に取り組んでいるか」を答えられるデータ構造が v0.3 には
     # 無い。判定 (仲裁) と提示 (ここ) は同じ集合から引くという不変条件はそのまま
     # で、集合が空になった: 仲裁側の
     # ``user_conversation._get_open_non_conversation_episode`` も常に None を返す。
-    # 器の作り直しは v0.4 のティック設計 (v3 §9-3)。
+    # このデータ構造の作り直しは v0.4 のティック設計 (v3 §9-3)。
     activity = "手すきです。"
     if is_in_user_conversation(manager, persona_id):
         activity = "ユーザーと会話中です。"
@@ -1064,14 +1064,14 @@ def build_day_results_text(manager: Any, persona_id: str, plan_date: str) -> str
     """今日の予定 vs 実績の対照テキスト (judgment_points.md §8「見るもの」)。
 
     slots_json の status / note と予算 (計画値)、取得できれば work_session
-    ダイジェスト群を含む。就寝判断の状況テキストが使う — 決定論構築なので
-    接地が保たれる。(旧 ``day_digest`` = 翌朝への保存コピーは 2026-07-29 撤去。
+    ダイジェスト群を含む。就寝判断の状況テキストが使う — 決定論的に構築するため
+    実データとの整合が保たれる。(旧 ``day_digest`` = 翌朝への保存コピーは 2026-07-29 撤去。
     朝は就寝判断の成果物だけを受け取る。)
 
     実績ラベルは :func:`saiverse.day_plan.slot_result_label` — skipped は
     システム都合 (実行手段未実装 / 予算切れ / 会話優先) を明示し、本人の
     「スキップ」判断として提示しない (してもいない判断の理由をペルソナに
-    捏造させないため。接地原則 v2 §3-1)。同様に、詳細な実行記録の無い done
+    捏造させないため。実データに基づく原則 v2 §3-1)。同様に、詳細な実行記録の無い done
     (presence スタブ、record_level='presence_only') は「実行済み」でなく
     「時間を過ごした（詳細な記録なし）」— していない活動の内容をふりかえりで
     捏造させない (soft-confabulation 防止、2026-07-05)。
@@ -1301,7 +1301,7 @@ def build_judgment_args(
         artifacts = [str(a) for a in (_ws_get(sr, "artifacts", None) or [])]
         task_ref = context.get("task_ref") or _ws_get(sr, "task_ref", None)
         track_id = context.get("track_id") or _ws_get(sr, "track_id", None)
-        # 層2 棚入れ (§9.1) と digest 配送 (D9-5) の対象 = このセッションの出来事。
+        # 層2 棚入れ (§9.1) と digest 配信 (D9-5) の対象 = このセッションの出来事。
         # WorkSessionResult.episode_ref が主経路 (呼び出し側 context の明示指定が優先)。
         # コマ締め (slot_close) で帰属が確定済みのセッションでは棚入れ欄を
         # 出さない — 同一セッションの二重帰属宣言は「再訪」ではないのに
@@ -1315,8 +1315,8 @@ def build_judgment_args(
             and not context.get("episode_attribution_done")
         )
         # コールローカル注入 (D9-3): LLM に渡る situation_text だけが原本を含む。
-        # 保存用 (paired_situation_text) は episode 参照 + 読み口の一行に留める
-        # (adapter の paired_action 展開で以後の Pulse 文脈に載り続けるため)。
+        # 保存用 (paired_situation_text) は episode 参照 + 読み取り手段の一行に留める
+        # (adapter の paired_action 展開で以後の Pulse コンテキストに載り続けるため)。
         situation_text = build_post_session_situation_text(
             manager, persona_id, context, shelving=shelving,
         )
@@ -1357,7 +1357,7 @@ def build_judgment_args(
         # episode_ref は shelving に関係なく載せる (RESULT_JSON が読む)。
         # purpose_refs は shelving 時のみ。
         # ⚠ 束 6c (2026-08-22) で作業セッションが出来事を開かなくなったので
-        # (v3 §7)、episode_ref は実質いつも None。digest 配送の set_digest_ref も
+        # (v3 §7)、episode_ref は実質いつも None。digest 配信の set_digest_ref も
         # 同便で退役した。旧データを持つ環境からの値だけがここを通る。
         if episode_ref:
             judgment_context["episode_ref"] = str(episode_ref)
@@ -1467,16 +1467,16 @@ def build_judgment_args(
 
 #: 判断が結末に至らなかったときの結末 (``submitted=False`` の結果 dict の
 #: ``outcome``)。呼び出し側が答えたい問いは 1 つ — **判断の代わりに自分で応対
-#: してよいか**。それは「判断が世界へ作用しえた地点まで進んだか」と「席が
+#: してよいか**。それは「判断が世界へ作用しえた地点まで進んだか」と「実行スロットが
 #: 残っていて後からもう一度走りうるか」で決まる。
 #:
-#: - ``aborted``: LLM へ渡る前に止まり、席は残っていない (そもそも取っていない /
+#: - ``aborted``: LLM へ渡る前に止まり、実行スロットは残っていない (そもそも確保していない /
 #:   放棄済み)。→ 代替経路 **OK**
 #: - ``no_effect``: メタレーンへ渡ったが、副作用ゼロが確定した失敗 (Beat チェックポイントの
 #:   閉鎖 / LLM エラー) で戻り、execution_ledger (DB 記録) は failed 終端。→ 代替経路 **OK**
-#: - ``ran``: メタレーンが走った後、成功の証跡なしに戻った。finalize が判断を
+#: - ``ran``: メタレーンが走った後、成功の記録なしに戻った。finalize が判断を
 #:   適用済みかもしれない。→ 代替経路 **NG** (判断の決定を上書きしてしまう)
-#: - ``indeterminate``: 席が残っている / 別の claimant が走らせている / execution_ledger が
+#: - ``indeterminate``: 実行スロットが残っている / 別の claimant が走らせている / execution_ledger が
 #:   読めない。回復 tick に再発火されうる。→ 代替経路 **NG** (二重処理になる)
 OUTCOME_ABORTED = "aborted"
 OUTCOME_NO_EFFECT = "no_effect"
@@ -1496,7 +1496,7 @@ def direct_fallback_allowed(result: Dict[str, Any]) -> bool:
     重ねてしまう —— 判断の決定を機構が上書きする形になる。
 
     結末を書き忘れた経路は WARNING で表に出す。既定が拒否なので、書き忘れは
-    「ユーザーの呼びかけへの沈黙」として現れる —— 黙って通すより、ログに残して
+    「ユーザーの呼びかけへの沈黙」として現れる —— エラーを出さずに通すより、ログに残して
     気づける形にしておく。
     """
     outcome = result.get("outcome")
@@ -1511,7 +1511,7 @@ def direct_fallback_allowed(result: Dict[str, Any]) -> bool:
 
 
 def _abandon_seat(ledger: Any, execution_id: Optional[str], reason: str) -> bool:
-    """LLM 開始前の離脱で、claim 済みの席を放棄する (prepared 限定 CAS)。
+    """LLM 開始前の離脱で、claim 済みの実行スロットを放棄する (prepared 限定 CAS)。
 
     ``mark_failed`` は running からの遷移も許すため、同じ execution_id を共有
     した別の claimant が既に走らせている execution_ledger まで failed に壊しうる。放棄には
@@ -1519,7 +1519,7 @@ def _abandon_seat(ledger: Any, execution_id: Optional[str], reason: str) -> bool
     を使う — これがこの用途のために用意されている条件付き遷移。
 
     Returns:
-        True = 席は残っていない (放棄した / そもそも席が無い)。
+        True = 実行スロットは残っていない (放棄した / そもそも実行スロットが無い)。
         False = 放棄できなかった (他の claimant の所有、または execution_ledger が応答しない)。
     """
     if ledger is None or execution_id is None:
@@ -1541,7 +1541,7 @@ def _abandon_seat(ledger: Any, execution_id: Optional[str], reason: str) -> bool
 
 
 def _try_mark_running(ledger: Any, execution_id: str) -> bool:
-    """prepared → running の席取り (早い者勝ち CAS)。
+    """prepared → running の実行スロット確保 (早い者勝ち CAS)。
 
     claim_execution は既存 prepared 行を再利用するため、ほぼ同時の二重 claim は
     同じ execution_id を両方へ runnable として返しうる — 実行を一人に絞るのは
@@ -1577,7 +1577,7 @@ def run_judgment_point(
     CAS。二重 claim の敗者は execution_ledger に書かず indeterminate で離脱)、例外は
     BeatGateClosedError / LLMError → failed (適用前・副作用ゼロ)、
     Cancelled / その他 → unknown (LLM が動いたか不明) に分類し、正常 return
-    後は execution_ledger の status の証跡で成功を判定する。どちらかが無ければ従来挙動に
+    後は execution_ledger の status の記録で成功を判定する。どちらかが無ければ従来挙動に
     degrade する (WARN は発火側 ``autonomy_wiring.fire_judgment_point`` が出す)。
 
     Args:
@@ -1614,9 +1614,9 @@ def run_judgment_point(
     tracked = ledger is not None and execution_id is not None
 
     def _abort(reason: str) -> Dict[str, Any]:
-        """LLM 開始前の離脱: 席を放棄してから「起動できなかった」を返す。
+        """LLM 開始前の離脱: 実行スロットを放棄してから「起動できなかった」を返す。
 
-        席を放棄しないまま submitted=False を返すと、呼び出し側の代替経路
+        実行スロットを放棄しないまま submitted=False を返すと、呼び出し側の代替経路
         (on_event の direct dispatch) と、回復 tick による prepared の再発火が
         **両方**走る。放棄できなかった場合は結末を indeterminate にして、
         呼び出し側に代替経路を走らせない (二重処理の方が害が大きい)。
@@ -1698,7 +1698,7 @@ def run_judgment_point(
                 "(persona=%s execution=%s)", kind, persona_id, execution_id,
                 exc_info=True,
             )
-            # ここも LLM 開始前。席が残ったままなら結末は indeterminate になり、
+            # ここも LLM 開始前。実行スロットが残ったままなら結末は indeterminate になり、
             # 呼び出し側の代替経路は走らない (別の claimant が走らせている、
             # あるいは execution_ledger が応答しない状態なので)。
             aborted = _abort("ledger transition failed")
@@ -1706,7 +1706,7 @@ def run_judgment_point(
                             "applied_events": applied_events})
             return aborted
         if not seat_won:
-            # 敗者: 同じ execution_id の席を別の claimant が先に running へ
+            # 敗者: 同じ execution_id の実行スロットを別の claimant が先に running へ
             # 進めた。判断は勝者側で走る (あるいはもう終端している) ので、
             # execution_ledger には一切書かずに離脱する — mark_failed 等を呼ぶと勝者の
             # 走行中 execution_ledger レコードを壊す (try_mark_running の契約)。呼び出し側は代替
@@ -1736,7 +1736,7 @@ def run_judgment_point(
             "[judgment] %s Playbook raised: persona=%s error=%r",
             kind, persona_id, exc,
         )
-        # 結末は「execution_ledger へ何を書けたか」から導く (書けなかった = 席の状態が不明)。
+        # 結末は「execution_ledger へ何を書けたか」から導く (書けなかった = 実行スロットの状態が不明)。
         # execution_ledger の無い manager (旧テストスタブ) では例外の性質だけで決める。
         if tracked:
             terminal = _classify_runtime_failure(ledger, execution_id, exc)
@@ -1766,16 +1766,16 @@ def run_judgment_point(
     #: execution_ledger の status を読めなかったときの結末 (読めた場合は None のまま)。
     unread_outcome: Optional[str] = None
     if tracked:
-        # A7: 成功 = finalize 完了の永続証跡 (execution_ledger status) から導出する。
+        # A7: 成功 = finalize 完了の永続記録 (execution_ledger status) から導出する。
         status: Optional[str] = None
         try:
             status = ledger.get_execution(execution_id)["status"]
         except Exception:
-            # execution_ledger が読めない = 証跡が確認できない。**成功へ倒さない**
+            # execution_ledger が読めない = 記録が確認できない。**成功として扱わない**
             # (2026-08-14 Codex 指摘: 旧実装は初期値 submitted=True のまま通し、
             # 結末も付かないので代替経路の可否すら判定できなかった)。
             # ただし callback が finalize の judgment_applied を捕まえていれば、
-            # それは execution_ledger とは独立した一次証跡なので成功として扱ってよい —
+            # それは execution_ledger とは独立した一次記録なので成功として扱ってよい —
             # execution_ledger の読み取り失敗だけを理由に、実際に下された判断を捨てない。
             # ただし**イベントの中身を確かめる**: 同じ判断点 (kind) のもので、
             # かつ applied が真のものだけ (finalize は適用できなかった場合も
@@ -1815,8 +1815,8 @@ def run_judgment_point(
         if status in (STATUS_APPLIED, STATUS_COMPLETED):
             submitted = True
         elif status == STATUS_RUNNING:
-            # finalize が mark_applied を呼ばずにメタレーンが戻った = 証跡なし。
-            # 「成功 = finalize 完了の永続証跡」(A7 修正方針) に従い unknown 化
+            # finalize が mark_applied を呼ばずにメタレーンが戻った = 記録なし。
+            # 「成功 = finalize 完了の永続記録」(A7 修正方針) に従い unknown 化
             # (自動再実行はされず、照合対象として観測面に残る)。
             submitted = False
             LOGGER.warning(
@@ -1842,7 +1842,7 @@ def run_judgment_point(
         elif status == STATUS_FAILED:
             submitted = False
         elif status is not None:
-            # unknown 等 (回復 tick との競合)。finalize 証跡なし = 成功と言えない。
+            # unknown 等 (回復 tick との競合)。finalize の記録なし = 成功と言えない。
             submitted = False
             errors.append({
                 "type": "error",
@@ -1853,7 +1853,7 @@ def run_judgment_point(
               "submitted": submitted, "errors": errors,
               "applied_events": applied_events, "execution_id": execution_id}
     if not submitted:
-        # メタレーンは例外なく戻ったが成功の証跡が無い (finalize 証跡なし /
+        # メタレーンは例外なく戻ったが成功の記録が無い (finalize の記録なし /
         # failed / unknown)。LLM も finalize も走った後かもしれないので、
         # 呼び出し側の代替経路は許さない。execution_ledger 自体が読めなかった場合は
         # 「走ったかどうかも分からない」= indeterminate。
@@ -1909,7 +1909,7 @@ def _classify_runtime_failure(
 
     Returns:
         execution_ledger へ実際に書いた終端 (``"failed"`` / ``"unknown"``)。遷移が失敗して
-        **何も書けなかった場合は None** — 呼び出し側はそれを「席の状態が不明」
+        **何も書けなかった場合は None** — 呼び出し側はそれを「スロットの状態が不明」
         として扱う (書けなかったことを成功と読まない)。
     """
     from llm_clients.exceptions import LLMError
@@ -1950,8 +1950,8 @@ def sanitize_timetable(
 ) -> Tuple[List[Dict[str, Any]], List[str]]:
     """LLM が返した timetable を検証し、save_day_plan 形式へ正規化する。
 
-    不正な項目は **該当コマだけ棄却** して警告に積む (判断全体を落とさない。
-    握り潰さない — 呼び出し側が WARN ログに流す):
+    不正な項目は **該当コマだけ棄却** して警告に積む (判断全体は失敗にしない。
+    警告も無視せず、呼び出し側が WARN ログに出す):
 
     - dict でない / start が HH:MM でない / kind が未知 (封印済みの旧 kind を
       含む) → コマ棄却
@@ -1964,7 +1964,7 @@ def sanitize_timetable(
         plan_date: 並び順の基準にするライフを引くための日付。省略すると暦の
             時刻順に退化する (ライフ未宣言の日と同じ後方互換の挙動)。深夜跨ぎ
             のライフがある日は **必ず渡すこと** — 渡さないと就寝コマが先頭に
-            並び、保存時の丸めが一日を潰す (:func:`day_order_minutes`)。
+            並び、保存時の丸め処理で一日のスケジュールが崩れる (:func:`day_order_minutes`)。
 
     Returns:
         (正規化済みコマ配列 [一日の流れ順], 警告メッセージのリスト)
@@ -2053,7 +2053,7 @@ def sanitize_timetable(
     # 「一日の流れ」順に整列し、重複時刻は後のコマを棄却する
     # (save_day_plan の厳密昇順要件)。深夜跨ぎのライフ (例: 07:00〜01:00) では
     # 暦の時刻順が一日の前後関係と一致しない — 就寝 "00:30" を暦順で先頭に
-    # 置くと、以降の丸めが後続コマを 1 分刻みに潰す (day_order_minutes 参照)。
+    # 置くと、以降の丸め処理で後続コマが 1 分刻みに圧縮されてしまう (day_order_minutes 参照)。
     lives = get_lives(manager, persona_id, plan_date) if plan_date is not None else []
     cleaned.sort(key=lambda s: day_order_minutes(lives, s["start"]))
     deduped: List[Dict[str, Any]] = []

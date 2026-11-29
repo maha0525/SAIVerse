@@ -118,13 +118,13 @@ class Memopedia:
 
         Args:
             conn: SQLite connection (should be the same as SAIMemory's connection)
-            db_lock: 錠前。**省いてよい** —— 省くと接続が指している DB ファイルの
-                錠前を配り所 (:func:`sai_memory.db_locks.lock_for`) から取る。
-                同じ DB を開いた書き手は、渡されなくても同じ錠前を持つ。
+            db_lock: 排他ロック。**省いてよい** —— 省くと接続が指している DB ファイル用の
+                ロックを :func:`sai_memory.db_locks.lock_for` から取得する。
+                同じ DB を開いた書き込み側は、渡されなくても同じロックを共有する。
 
-                以前はここで新しい ``RLock`` を作っていた。渡し忘れると「守って
-                いるつもりで排他が成立しない」状態になり、記憶の追記が黙って
-                落ちた (docs/issues/memopedia_writers_bypass_adapter_lock.md、
+                以前はここで新しい ``RLock`` を作っていた。渡し忘れると「保護して
+                いるつもりで排他制御が成立しない」状態になり、記憶の追記がエラーを
+                出さずに失敗した (docs/issues/memopedia_writers_bypass_adapter_lock.md、
                 まはーの設計決定 2026-08-06)。
         """
         from sai_memory.db_locks import lock_for
@@ -948,7 +948,7 @@ class Memopedia:
             # Chronicle エントリは export しない — level / source_ids / short_id
             # が metadata JSON にあり、この形式では運ばれない (import しても
             # 壊れた entry しか復元できない)。Chronicle の持ち出しは Chronicle 生成系の
-            # 専用経路の領分 (2026-08-19 Codex 第五巡 #1)。
+            # 専用経路の責務 (2026-08-19 Codex 第五巡 #1)。
             if page.category == "chronicle":
                 continue
             pages_data.append({
@@ -1282,12 +1282,12 @@ class Memopedia:
           新しい UUID でもう一度挿す（重複）
 
         同じ ``chronicle_entry_id`` から同じ文の Fragment が既にあれば作らない
-        ——再試行の二度目を冪等にする最後の歯止め。
+        ——2回目以降の再試行でも重複しない（冪等にする）ための最後の歯止め。
 
         Args:
             items: 適用するエンティティ（``notes`` も ``summary`` も無い項目は飛ばす）。
             chronicle_entry_id: この抽出を生んだ Chronicle エントリ id。
-            source_date: Fragment に刻む日付（``YYYY-MM-DD``）。
+            source_date: Fragment に記録する日付（``YYYY-MM-DD``）。
             precondition: 書き込みロックを取った**後、何かを書く前**に呼ばれる検査。
                 「いま書いてよい状態か」を呼び出し側が確かめる場所で、例外を投げれば
                 何も書かれずに戻る。Memopedia は中身を知らない。
@@ -1380,13 +1380,13 @@ class Memopedia:
         二枚できる。
 
         Args:
-            title: ページタイトル（探す鍵）。
+            title: ページタイトル（検索キー）。
             parent_id: 新規作成時の置き場所。
             summary: 与えると要約を差し替える。
             append_content: 既存ページの本文の末尾に足す文章（新規なら本文そのもの）。
             keywords: 新規作成時のキーワード。
             category: タイトル検索をこのカテゴリに絞る（既定は全カテゴリ）。
-            edit_source: 編集履歴に記録する入り口の名前。
+            edit_source: 編集履歴に記録する入力経路の名前。
 
         Returns:
             ``(page, is_new)``。

@@ -51,7 +51,7 @@ def repair_duplicate_active_occupancy(
     """AIID ごとの active 行を高々 1 行へ修復する。
 
     canonical = ENTRY_TIMESTAMP 最新 (同時刻は ID 最大)。それ以外の active 行に
-    修復時刻の EXIT_TIMESTAMP を刻んで close する。
+    修復時刻の EXIT_TIMESTAMP を記録して close する。
 
     executor は SQLAlchemy Connection / Session (``execute(text(...))`` が使える
     もの)。commit / rollback は呼び出し側の責務 (明示 tx の内側で呼ぶこと)。
@@ -113,7 +113,7 @@ def repair_duplicate_active_occupancy(
 
 
 def ensure_active_occupancy_unique_index(executor: Any) -> None:
-    """部分一意 index を冪等に作成する (重複修復の後に呼ぶこと)。"""
+    """部分一意 index を再実行しても安全に (冪等に) 作成する (重複修復の後に呼ぶこと)。"""
     executor.execute(text(
         f"CREATE UNIQUE INDEX IF NOT EXISTS {ACTIVE_OCCUPANCY_UNIQUE_INDEX} "
         "ON building_occupancy_log (AIID) WHERE EXIT_TIMESTAMP IS NULL"

@@ -6,10 +6,10 @@ pulse_dispatch.md §7 で定義した統一ディスパッチャ層。各起点�
 (旧 SubLineScheduler 経路 2a は自律行動 v2 で廃止 — intent §9.3。)
 
 責務:
-- イベント受け口 (各起点が呼ぶ統一インターフェース)
+- イベント受付 (各起点が呼ぶ統一インターフェース)
 - 経路選択 — 経路マッピングはイベント種別ごとに固定ハードコード
 - 実行先の振り分け (会話経路 / PulseController.submit_xxx / 判断点)
-- 共通処理を仕込む受け皿 (メトリクス / pre-spell 注入 / 経路別ログ等の余地)
+- 共通処理の担当箇所 (メトリクス / pre-spell 注入 / 経路別ログ等の余地)
 
 責務外:
 - 会話の状態判定 (``saiverse.user_conversation`` に残す)
@@ -50,31 +50,31 @@ class PulseDispatcher:
         """ユーザー発話イベントを会話経路 (``saiverse.user_conversation``) へ渡す。
 
         経路判定 (会話継続 → 直接応答 / 会話が閉じていて別の活動中 → on_event
-        判断点での仲裁) は受け口側が行う。本メソッドは委譲 + 共通処理 + 例外時の
+        判断点での仲裁) は委譲先が行う。本メソッドは委譲 + 共通処理 + 例外時の
         フォールバックを担う。
 
         **フォールバックは「まだ何もしていない失敗」に限る** (2026-08-21 Codex
-        指摘 4)。旧実装は受け口の任意の例外で ``invoke_main_line()`` を呼び直して
+        指摘 4)。旧実装は委譲先の任意の例外で ``invoke_main_line()`` を呼び直して
         いたが、新規会話では会話状態と main_line 起動の**後**に沈黙タイマーの
-        装填が走るため、装填だけ転んだ並びで同じ発話がもう一度処理され二重応答に
-        なった。受け口は :class:`~saiverse.user_conversation.UserUtteranceError`
+        セットが走るため、タイマーのセットだけ失敗したケースで同じ発話がもう一度処理され二重応答に
+        なった。委譲先は :class:`~saiverse.user_conversation.UserUtteranceError`
         に「どこまで実行したか」を載せて送出するので、その状態報告で分岐する:
 
-        - ``fallback_safe=True``: 副作用の手前で転んだ → 直接応答で肩代わりする
+        - ``fallback_safe=True``: 副作用の前に失敗した → 直接応答で肩代わりする
           (旧フォールバックと同じ救済)。
         - ``side_effects_done=True``: 応答・DB 記録・判断点のどれかが既に動いた →
-          **呼び直さず**、元の例外をそのまま上へ通す。握り潰さないのは、
+          **呼び直さず**、元の例外をそのまま上へ通す。例外を無視しないのは、
           ``handle_user_input_stream`` の backend_worker が LLMError を専用の
-          エラーイベントへ変換しており、ここで飲むとユーザーの画面に何も出ない
-          まま応答が消えるため (旧実装は 2 回目の呼び出しでこの例外を再生産して
+          エラーイベントへ変換しており、ここで例外を無視するとユーザーの画面に何も出ない
+          まま応答が消えるため (旧実装は 2 回目の呼び出しでこの例外を再び発生させて
           いた — 失敗の見え方は保ち、二重実行だけをやめる)。
-        - どちらでもない: 送出する (黙って返すより見えて失敗する方が正しい)。
+        - どちらでもない: 送出する (エラーを出さずに返すより、失敗を表面化させる方が正しい)。
 
         ⚠ 束 6c (2026-08-22) で「会話の出来事を開けなかった」分類は対象消滅した
         (autonomous_behavior_v3.md §7)。「いま会話中か」の正 (基準状態) はメモリ内状態だけが
         持ち、会話の始まり / 終わりはどこにも記録しない (2026-08-23 設計決定) ので、
-        会話開設に DB 書き込みは絡まない。三つ目の分岐は残す — 受け口が将来また
-        「応答してはいけない失敗」を持ったときの席として。
+        会話開設に DB 書き込みは絡まない。三つ目の分岐は残す — 委譲先が将来また
+        「応答してはいけない失敗」を追加したときの対応箇所 (スロット) として。
 
         Args:
             pulse_options: 会話開始経路で main_line Pulse へ転送する起動オプション
@@ -152,7 +152,7 @@ class PulseDispatcher:
         スケジュール ↔ Track 紐付けは別 Intent doc 範疇 (pulse_dispatch.md §11)。
         現状はスケジュール定義通りの Pulse 種別で起動する。
 
-        W3 Chunk A (schedule 記録テーブル化 D4): 旧「例外握り潰し・None 戻し」をやめ、
+        W3 Chunk A (schedule 記録テーブル化 D4): 旧仕様の「例外を無視して None を返す」挙動をやめ、
         型付き outcome を返す。ExecutionRequest を自前で組んで submit し、
         PulseController が request に記入する観測フィールド
         (dispatch_action / runtime_outcome) から顛末を読む。例外は再送出しない
@@ -265,9 +265,9 @@ class PulseDispatcher:
         # 実行を始められなかった (Beat チェックポイント閉鎖 / 最終防衛ライン未達) 回。
         # この直接経路には自動のやり直しが無いので、PulseController (実行の種類は
         # スケジュールと同じで、ここから来たかを見分けられない) の代わりにここで部屋の
-        # 記録へ一行置く (docs/intent/no_utterance_error_notice.md 問い 1 — やり直しの
-        # 無い経路はその場で置く)。回収経路の応対は別の口を通り、やり直しが尽きたときに
-        # 置く。
+        # 記録へ一行追加する (docs/intent/no_utterance_error_notice.md 問い 1 — やり直しの
+        # 無い経路はその場で記録する)。回収経路の応対は別の経路を通り、やり直しが尽きたときに
+        # 記録する。
         if result.get("runtime_outcome") in ("gate_closed", "floor_unmet"):
             self._record_unstarted_event_response(
                 persona_id, building_id, result.get("runtime_outcome"), result.get("error"),

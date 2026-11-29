@@ -20,7 +20,7 @@ for name, obj in py_inspect.getmembers(models):
     if py_inspect.isclass(obj) and hasattr(obj, "__tablename__"):
         TABLE_MAP[obj.__tablename__] = obj
 
-# 1 リクエストで返せる行数の上限。これを超える値はエラーにする (黙って
+# 1 リクエストで返せる行数の上限。これを超える値はエラーにする (エラーを出さずに
 # 切り詰めると、呼び出し側は「全部取れた」と信じたまま欠けた一覧を表示する
 # ことになる)。全件が要る呼び出し側は offset をずらして読み進める。
 MAX_TABLE_ROWS_PER_REQUEST = 1000

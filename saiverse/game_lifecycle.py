@@ -263,7 +263,7 @@ class GameLifecycleService:
         移動本体を巻き込まないため、例外はここで捕捉してログする。
 
         Returns:
-            成功したか (2026-07-21 Codex レビュー P2)。outbox 配送経路
+            成功したか (2026-07-21 Codex レビュー P2)。outbox 配信経路
             (move.post_game_lifecycle ハンドラ) がこの戻り値を見て失敗を
             再試行対象にする。直接呼び出し元 (縮退経路・既存テスト) は
             戻り値を無視してよい。

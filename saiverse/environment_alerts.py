@@ -9,7 +9,7 @@
   書く。次に入れ直しが成功すると同じスクリプトが消す)
 - setup (またはアドオン管理での導入・更新) が途中で止まったまま残った、やりかけの記録
   (``scripts/setup_in_progress.py``)。本体の ``.venv`` とアドオンの専用の環境のもの。
-  窓を閉じるなどで止まると、上の失敗の記録は書かれずに、これだけが残る
+  ウィンドウを閉じるなどで止まると、上の失敗の記録は書かれずに、これだけが残る
 - SearXNG の導入 (``scripts/searxng_install.py setup``) の失敗と、途中で止まったまま
   残ったやりかけの記録。setup.bat / setup.sh と、SearXNG を起動するスクリプトと、
   更新の入れ直しが動かす。SAIVerse のフォルダの ``SEARXNG_SETUP_FAILURE_RECORD`` と
@@ -20,7 +20,7 @@
 - SAIVerse を動かしている Python (``.venv`` の Python) が、動作を確認している系列
   (``RECOMMENDED_PYTHON_SERIES``) でないこと。``.venv`` は作ったときの Python の系列の
   まま動き続け、Update ボタンの更新では作り直されない。作り直すのは setup だけなので、
-  setup を打たない人はここでしか気づけない
+  setup を実行しない人はここでしか気づけない
 
 どれも起動を止めないため、例外は出さない。
 """

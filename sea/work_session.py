@@ -1,4 +1,4 @@
-"""予算付き作業セッションランナー (自律行動 v2 §4.3 の心臓部)。
+"""予算付き作業セッションランナー (自律行動 v2 §4.3 の中核)。
 
 ペルソナが「実在の対象に働きかけ、世界の返事を見て次を決める」ための
 act→observe ループを、ラウンド予算付きで運転する。実体は既存の
@@ -18,17 +18,17 @@ act→observe ループを、ラウンド予算付きで運転する。実体は
   - ダイジェストは本モジュールでは**生成しない** (W1 Chunk C / D9,
     judgment_points.md §6 改定 2026-07-18)。セッション終了判断 (post_session)
     が原本 (origin_episode で引ける生ログ) を見て digest 欄に書き、
-    judgment_finalize → execution_ledger の配送 handler (``saimemory.append_digest``)
+    judgment_finalize → execution_ledger の反映 handler (``saimemory.append_digest``)
     が committed (main_line, :data:`DIGEST_TAG`) で SAIMemory に届ける。
-    出来事 (Episode) は ``digest_ref=None`` で閉じ、配送成功時に handler が
-    ``episodes.set_digest_ref`` で再訪の鍵を後段確定する。
+    出来事 (Episode) は ``digest_ref=None`` で閉じ、反映成功時に handler が
+    ``episodes.set_digest_ref`` で再参照用のキーを後段確定する。
   - セッションの生ログ (各ラウンドのやり取り) は WORKER アスペクト
     由来の scope='volatile' で保存され、メインライン context には乗らない
     (sea/runtime_context.py: required_scopes=['committed'])。
   - 作業メモ (desk_memo — Track への状態メモ) は呼び出し側 (セッション終了判断,
     judgment_points.md §6) の責務であり本モジュールでは扱わない。
 
-記憶の接地原則 (autonomous_behavior_v2.md §3-1, §8-5):
+記憶の実データに基づく原則 (autonomous_behavior_v2.md §3-1, §8-5):
 committed される要約は post_session 判断が書く digest 1 件のみで、その
 状況テキストは「セッションの記録に基づき、実際に起きたことだけを書く」
 ことを明示する (旧 digest 専用コールの規律を判断点へ移植)。
@@ -62,7 +62,7 @@ WORK_SESSION_PLAYBOOK_NAME = "work_session"
 RAW_LOG_TAG = "work_session"
 
 #: committed されるダイジェスト 1 件の意味分類タグ。生成は post_session 判断
-#: (builtin_data/tools/judgment_finalize.py)、配送は execution_ledger handler
+#: (builtin_data/tools/judgment_finalize.py)、反映は execution_ledger handler
 #: (saiverse/execution_ledger_wiring.py の ``saimemory.append_digest``)。
 #: 読み手 (day_close の収集 / 一日新聞) はこのタグ定数を参照し続ける。
 DIGEST_TAG = "session_digest"
@@ -117,12 +117,12 @@ class WorkSessionResult:
 
 @dataclass
 class SessionCloseContext:
-    """締めフック (``close_hook``) に渡す、セッション終了直後の実行文脈。
+    """締めフック (``close_hook``) に渡す、セッション終了直後の実行コンテキスト。
 
     コマ締めの一手 (帰属判定 + 経験値ノート、timetable_redesign.md §5.4 /
     experience_ledger.md §4) が「セッションと同じ model・同じ messages
-    (直前コールで prefix cache が熱い)」のまま構造化出力を 1 発追加するための
-    受け渡し。``messages`` はセッションの生文脈そのもの (head + 履歴 + 指示書 +
+    (直前コールで prefix cache が有効)」のまま構造化出力を 1 発追加するための
+    受け渡し。``messages`` はセッションの生のコンテキストそのもの (head + 履歴 + 指示書 +
     各ラウンド) — 最終応答 (``final_continuation``) はループが append しない
     ため別フィールドで渡す (使う側が assistant として積んでから続ける)。
     """
@@ -189,13 +189,13 @@ def run_work_session(
             フックの失敗はセッションの結果を壊さない (WARNING + スキップ)。
         profile: ``"work"`` (既定) / ``"life"``。運転機構は同一で、暮らし
             プロファイル (autonomous_pulse_vehicle.md) は次の 2 点だけ変わる:
-            指示書の包みが許可形 (作業ルール・成果義務を課さない) になり、
+            指示書のラップが許可形式 (作業ルール・成果義務を課さない) になり、
             kind='work_session' の出来事を開かない (コマ発火が開いた
             kind='presence' が実行区間の記録を既に持つため)。予算・締めの
             有無は既存パラメータ (budget_rounds / close_hook) で表現する。
 
     Returns:
-        WorkSessionResult。例外は握り潰さず LOGGER に記録した上で
+        WorkSessionResult。例外は無視せず LOGGER に記録した上で
         ``ended_reason='error'`` の結果として返す (呼び出し側の判断点が
         セッション失敗も含めて判定できるようにするため raise しない)。
     """
@@ -216,7 +216,7 @@ def run_work_session(
     frame_pushed = False
     items_before: Optional[Set[str]] = None
     episode_ref: Optional[str] = None  # 開いた出来事の参照 (close 用)
-    binding_token: Optional[Any] = None  # 返事のモデルを文脈変数に載せた札 (finally で外す)
+    binding_token: Optional[Any] = None  # 応答モデルを contextvar に設定したトークン (finally で解除する)
 
     try:
         # ---- setup: manager / persona / runtime ----
@@ -320,13 +320,13 @@ def run_work_session(
             # 会話かどうかで可否を変えない)。作業セッションは run_meta_user を
             # 通らず自分で _prepare_context を組む Pulse root なので、ここに
             # 配線しないと走らない。2026-07-23 以降セッションはメインの会話
-            # 履歴を文脈に含む (下の persona_voiced=True) ため、ウィンドウの会話文が
+            # 履歴をコンテキストに含む (下の persona_voiced=True) ため、ウィンドウの会話文が
             # 残す量を下回ったまま走ると薄い記憶のまま作業することになる。
             # 位置も run_meta_user と同じ「いかなる永続化よりも前」= MCP
             # 取得・知覚の消費・head 組成より先。model は上で解決済みの実行
             # model — WORKER は軽量 tier なので、復元対象のウィンドウと実際に喋るウィンドウを
             # 同じ model に揃える。書くのは DB 記録 (session_anchor 行) だけで
-            # 冪等なので、失敗は記録して続行する。最終防衛ライン
+            # 再実行しても安全 (冪等) なので、失敗は記録して続行する。最終防衛ライン
             # (ensure_window_floor = 最低限残す会話量 (window_floor) 未達の Pulse をスキップするガード処理) はここには
             # 配線しない — 発話しない作業セッションに発話スキップの経路は
             # 作らない (未達時の扱いは別途まはーの設計決定待ち)。
@@ -342,7 +342,7 @@ def run_work_session(
 
             # ---- Pulse 頭の per_persona MCP ツール取得 (mcp_addon_integration.md §I) ----
             # 作業セッションは自分の PulseContext を作る Pulse root なので、
-            # 会話 Pulse (run_meta_user) と同じく「本人の鍵で接続を張って一覧を
+            # 会話 Pulse (run_meta_user) と同じく「本人の認証キーで接続して一覧を
             # 取得する」のはここ。スペルを 1 度も呼ばないセッションだと
             # _run_spell_loop の Beat 境界にも到達しないため、ここが唯一の
             # 取得点になる (Codex レビュー 2026-08-10 で素通しが判明)。
@@ -384,7 +384,7 @@ def run_work_session(
                     "continuing", persona_id, exc_info=True,
                 )
 
-            # ---- context: 通常のペルソナ文脈 (head + 会話履歴) + 指示書 ----
+            # ---- context: 通常のペルソナコンテキスト (head + 会話履歴) + 指示書 ----
             # 作業セッションの出力はペルソナ本人の発話・思考として記録される
             # (assistant role + session_digest / post_session 判断の材料) ため、
             # 会話履歴を外して走らせてはいけない = persona_voiced=True。
@@ -526,7 +526,7 @@ def run_work_session(
             rounds_used = _spell_result.loop_count
             # 続きの生成 (LLM 呼び出し) が失敗して止まった回。周ごとの記録は
             # ループが済ませているので、ここで投げてエラー終了として閉じる
-            # (初回の生成が失敗した回と同じ終わり方。黙って「完了」にすると、
+            # (初回の生成が失敗した回と同じ終わり方。エラーを出さずに「完了」にすると、
             # 止まった理由がどこにも残らない)。
             if _spell_result.stop_error is not None:
                 raise _spell_result.stop_error
@@ -562,7 +562,7 @@ def run_work_session(
                         _spell_result.closing_reasoning_details
                     )
                 # 締めの本文のメッセージごとの分け方 (本文と結合が一致しなければ
-                # _store_memory が落とす)。
+                # _store_memory が拒否してエラーにする)。
                 if _spell_result.closing_output_phases is not None:
                     _closing_metadata[OUTPUT_PHASES_METADATA_KEY] = (
                         _spell_result.closing_output_phases
@@ -633,7 +633,7 @@ def run_work_session(
 
         # ---- 出来事を閉じる (meta 書式契約: title / artifacts) ----
         # digest は本モジュールでは生成しない (D9)。digest_ref=None で閉じ、
-        # post_session 判断→配送 handler が set_digest_ref で後段確定する。
+        # post_session 判断→反映 handler が set_digest_ref で後段確定する。
         _close_ws_episode(
             manager, persona_id, episode_ref,
             title=title, artifacts=artifacts,
@@ -819,7 +819,7 @@ def _record_llm_usage(
 
     sea/runtime_llm.py の spell-retry usage 計上と同じ形。usage が無い
     (mock クライアント等) 場合は no-op。tell スペルの 1 Beat
-    (builtin_data/tools/tell.py) も同じ器で計上する — playbook_name だけ変わる。
+    (builtin_data/tools/tell.py) も同じ集計先へ計上する — playbook_name だけ変わる。
     """
     usage = llm_client.consume_usage() if hasattr(llm_client, "consume_usage") else None
     # トークン三つ組の刻印材料 (sea/message_stamp.py)。usage が取れなかった
@@ -896,7 +896,7 @@ def _collect_new_item_ids(
     """セッション開始時のスナップショットとの差分 (新規 Item ID) を作成順で返す。
 
     ``before`` が None (開始時スナップショット失敗) のときは、差分が定義
-    できないため空リストを返す (誤って既存物を成果と主張しない側に倒す)。
+    できないため空リストを返す (誤って既存物を成果と見なさない安全側に寄せる)。
     """
     if before is None:
         return []
@@ -925,7 +925,7 @@ def _collect_new_item_ids(
 
 
 def _run_coro_sync(coro: Any) -> Any:
-    """async コルーチンを同期文脈から実行する (runtime_graph と同じパターン)。
+    """async コルーチンを同期処理から実行する (runtime_graph と同じパターン)。
 
     既にイベントループが走っているスレッドから呼ばれた場合は executor 上の
     別スレッドで ``asyncio.run`` する。

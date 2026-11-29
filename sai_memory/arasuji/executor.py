@@ -145,10 +145,10 @@ def collect_annex_items(
                 key=lambda b: (b.consumed_at, b.id),
             )
     except sqlite3.OperationalError as exc:
-        # 「記録テーブルなし」として材料ゼロに縮退してよいのは、表そのものが無い DB
+        # 「記録テーブルなし」として材料ゼロに縮退してよいのは、テーブルそのものが無い DB
         # (旧テスト等) だけ。列不足は取得処理 (list_unannexed_batches) が先に
         # 移行するので起きないはずで、それでも起きた場合 (やロック等) を
-        # 材料ゼロとして扱うと、その期間の知覚が黙ってあらすじから漏れる
+        # 材料ゼロとして扱うと、その期間の知覚がエラーを出さずにあらすじから漏れる
         # (persist_realtime_and_recall.md 経緯 — Codex 一巡目 #6)。
         from sai_memory.arasuji.storage import is_missing_table_error
         if not is_missing_table_error(exc):
@@ -181,10 +181,10 @@ class ExecutionResult:
     skipped_duplicates: int = 0
     cancelled: bool = False
     #: 抽出 (batch_callback) が失敗したチャンクの Chronicle entry id。
-    #: チャンク自体は確定済みで、再実行では source_ids の冪等スキップにより
+    #: チャンク自体は確定済みで、再実行では source_ids の重複スキップ (冪等) により
     #: batch_callback が再発火しない。失敗は再試行キュー (entity_extraction_backlog)
     #: にも記録され、次の Metabolism の頭で再試行される。このリストは
-    #: 呼び出し元への当回ぶんの報告用 (握り潰さない)
+    #: 呼び出し元への当回ぶんの報告用 (無視しない)
     #: (docs/issues/memopedia_writers_bypass_adapter_lock.md)。
     extraction_failures: List[str] = field(default_factory=list)
     #: そのうち**再試行キュー (backlog) にも記録できなかった**もの。これらは再試行の対象に
@@ -307,7 +307,7 @@ def _chunk_content(
             usage_node_type="chronicle_level1",
         )
     except LLMError as exc:
-        # 現行 generator と同じ契約: LLMError は文脈を付けて propagate
+        # 現行 generator と同じ契約: LLMError はコンテキスト情報を付けて propagate
         # (frontend がバッチナビゲーションに使う)。
         exc.user_message = (
             f"メッセージ {len(chunk.messages)} 件のチャンク処理中: "
@@ -364,7 +364,7 @@ def execute_plan(
 
     Raises:
         LLMError / ChunkExecutionError: チャンク失敗。確定済みチャンクは
-        残る (再試行は processed_ids 再計算と重複再検査で冪等)。
+        残る (processed_ids 再計算と重複再検査により、再試行しても安全 (冪等))。
     """
     result = ExecutionResult()
     total = plan.total_unprocessed
@@ -461,13 +461,13 @@ def execute_plan(
                 # では暗黙 BEGIN を張らないため、明示的にロックを取らないと
                 # 検査と INSERT の間に別コネクションが commit できてしまう。
                 # 既に tx 内 (呼び出し元が開いた tx) なら参加する。それ以外の
-                # 失敗 (database is locked = busy_timeout 超過) は握り潰さず
+                # 失敗 (database is locked = busy_timeout 超過) は無視せず
                 # raise — ロック無しで検査に進むと原子化が無効になる。
                 #
                 # BEGIN IMMEDIATE は **DB の**書き込みロック。同じ接続を共有
                 # する別スレッド (Pulse / API) の commit までは止められないので、
-                # 検査〜commit の区間は adapter の錠前 (db_lock) の内側で走らせる
-                # (Codex 七巡 #4)。LLM 呼び出し (_chunk_content) は錠の外のまま。
+                # 検査〜commit の区間は adapter のロック (db_lock) の内側で走らせる
+                # (Codex 七巡 #4)。LLM 呼び出し (_chunk_content) はロックの外のまま。
                 with (db_lock or nullcontext()):
                     if not conn.in_transaction:
                         conn.execute("BEGIN IMMEDIATE")
@@ -550,7 +550,7 @@ def execute_plan(
                 batch_callback(chunk.messages, entry.id)
             except Exception:
                 # Chronicle のチャンクは確定済みなので生成は続ける。ただし失敗を
-                # ここで消さない —— 確定済みチャンクは再実行で冪等スキップされる
+                # ここで消さない —— 確定済みチャンクは再実行時に重複スキップ (冪等) される
                 # ため、この抽出は放っておくと回収されない。結果に載せて呼び出し元へ
                 # 伝え、再試行キュー (backlog) に記録して次の Metabolism で再試行する
                 # (docs/issues/memopedia_writers_bypass_adapter_lock.md)。
@@ -561,9 +561,9 @@ def execute_plan(
                     )
                     record_extraction_failure(conn, entry.id, db_lock=db_lock)
                 except Exception:
-                    # 再試行キュー (backlog) に記録できなければ、この抽出には二度と番が回らない
-                    # (確定済みチャンクは再実行で冪等スキップされる)。
-                    # warning ログだけで済ませると「再試行する」という約束が黙って破れる
+                    # 再試行キュー (backlog) に記録できなければ、この抽出には二度と再試行の機会が回らない
+                    # (確定済みチャンクは再実行時に重複スキップ (冪等) される)。
+                    # warning ログだけで済ませると「再試行する」という保証がサイレントに破られる
                     result.extraction_failures_unrecorded.append(entry.id)
                     LOGGER.error(
                         "[executor] 抽出失敗の付箋を残せませんでした "

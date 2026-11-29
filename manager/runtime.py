@@ -41,7 +41,7 @@ except ImportError:
 #:
 #: 数えないのは進み具合の表示 (status / think / activity / auto_recall /
 #: streaming_thinking / streaming_discard / metabolism / user_message_id / ping)。
-#: 考えている様子だけ出して黙って終わるのは、ユーザーから見れば無言だから。
+#: 考えている様子だけを出して応答せずに終わるのは、ユーザーから見れば無言だから。
 #: 確認待ちのダイアログ (permission_request 等) は、ストリームが閉じても画面に
 #: 操作が残るので「届いた」に数える。
 #:
@@ -53,9 +53,9 @@ except ImportError:
 #: 本文が出た回は ``streaming_chunk`` が先に来ているので、取りこぼしはない。
 #: 設計: docs/issues/user_utterance_path_failure_inventory.md
 #:
-#: ⚠️ フロントの読み手が同じ集合の鏡を持つ (frontend/src/app/page.tsx の
+#: ⚠️ フロントエンドの読み手にも同じ集合のミラー定義がある (frontend/src/app/page.tsx の
 #: ``SERVER_OUTCOME_EVENT_TYPES`` — 「結果ゼロの正常終了」を切断と判定する
-#: ため)。この集合を変えるときは、鏡も同じコミットで揃えること。
+#: ため)。この集合を変えるときは、ミラー定義も同じコミットで揃えること。
 _OUTCOME_EVENT_TYPES = frozenset({
     "say",
     "streaming_chunk",
@@ -732,7 +732,7 @@ class RuntimeService(
             }, ensure_ascii=False) + "\n"
             return
         # 分離監査 P1-3 (W7 柱5) の多層防御: HTTP 層 (/chat/send) と同じ現在地
-        # 照合。HTTP を通らない呼び出し元が別 Building へ発言を配送する経路も塞ぐ。
+        # 照合。HTTP を通らない呼び出し元が別 Building へ発言を送信する経路も塞ぐ。
         if building_id != self.state.user_current_building_id:
             logging.warning(
                 "[runtime] refusing utterance to non-current building %s "
@@ -771,9 +771,9 @@ class RuntimeService(
         self.manager._active_stop_events[building_id] = stop_event
 
         # 「ユーザーに何かが届いたか」の記録。失敗の入口を一つずつ塞ぐのではなく、
-        # **結果を作る場所で一度だけ検査する** — 入口を数え切る守り方は必ず漏れる
-        # (応答者ゼロ・握り潰された例外・早期 return が、どれも同じ「無言」に
-        # 落ちていた)。設計: docs/issues/user_utterance_path_failure_inventory.md
+        # **結果を作る場所で一度だけ検査する** — 失敗箇所を個別に防ぐやり方は必ず漏れる
+        # (応答者ゼロ・無視された例外・早期 return が、どれも同じ「無応答」に
+        # なっていた)。設計: docs/issues/user_utterance_path_failure_inventory.md
         outcome_seen: Dict[str, Any] = {"value": False, "pending": {}}
 
         def _enrich_event(event):
@@ -950,9 +950,9 @@ class RuntimeService(
                     })
             finally:
                 # 出口 3: 発言は受け取ったのに、何ひとつ画面へ出ないまま終わる回を
-                # ここで捕まえる。上のどの経路を通っても (応答者ゼロ / 早期 return /
-                # 握り潰された失敗 / 例外) 最後は必ずここへ来るので、検査は一箇所で
-                # 足りる。理由が言えないときも「起きたこと」だけは必ず伝える。
+                # ここで捕捉する。上のどの経路を通っても (応答者ゼロ / 早期 return /
+                # 無視された失敗 / 例外) 最後は必ずここへ来るので、検査は一箇所で
+                # 足りる。原因を特定できないときも「起きたこと」だけは必ず伝える。
                 if not _outcome_reached(outcome_seen) and not stop_event.is_set():
                     logging.warning(
                         "[runtime] the utterance was accepted but nothing reached the "
@@ -1034,10 +1034,10 @@ class RuntimeService(
 
         戻り値は ``(件, 理由)`` で、理由は ``"found"`` / ``"not_found"`` /
         ``"unavailable"`` の三択。**「記録に無い」と「履歴を読めなかった」を
-        同じ値に潰さない** — 読めなかった回に「記録に残っていません。もう一度
+        同じ値として同一視しない** — 読めなかった回に「記録に残っていません。もう一度
         送ってください」と案内すると、ユーザーが送り直して同じ発言が二度載る。
-        それを防ぐのが「再送」の口の存在理由なので、潰すと裏口から破ることに
-        なる。兄弟の ``withdraw_building_message_in_db`` は最初からこの区別を
+        それを防ぐのが「再送」経路の存在理由なので、同一視すると設計意図を裏口から
+        破ることになる。対になる ``withdraw_building_message_in_db`` は最初からこの区別を
         持っており (``"unavailable"``)、こちらだけが持っていなかった。
         """
         try:
@@ -1059,24 +1059,24 @@ class RuntimeService(
         on_saved: Optional[Any] = None,
         pre_generation_check: Optional[Any] = None,
     ) -> Iterator[str]:
-        """1 体のペルソナの Pulse を起こし、その NDJSON イベントを流す。
+        """1 体のペルソナの Pulse を起動し、その NDJSON イベントを流す。
 
-        ``handle_user_input_stream`` と同じ器 (キュー + ワーカー + 出口 3 の検査)
+        ``handle_user_input_stream`` と同じ構成 (キュー + ワーカー + 出口 3 の検査)
         を使うが、**ユーザー発言の永続化は行わない** — 発言はもう履歴にあるので、
         ここでもう一度書くと同じ発言が二度載る。
 
         ``spoke`` を渡すと、**この呼び出しが起こした Pulse** の発言が世界に
         保存されたとき (保存完了イベントを見たとき) だけ ``spoke["value"]`` が
-        ``True`` になる。数えるのは Pulse へ直接渡した口に届いた信号だけ —
+        ``True`` になる。数えるのは Pulse へ直接渡したコールバック経路に届いたイベントだけ —
         同じ関数は ``_active_sse_callbacks`` にも登録され、そちらには**別の
         Pulse** (会話開始の main_line 等) のイベントも流れ込むので、そこで
         数えると別試行の保存で状態が進む。呼び出し元が「走らせた」と「発言が
-        保存された」を取り違えないための報告口で、``outcome_seen`` とは別物 —
-        あちらは画面の問いで、エラー通知も「出口が塞がっていない」として数える。
+        保存された」を取り違えないための通知フラグで、``outcome_seen`` とは別物 —
+        あちらは画面表示の判定用で、エラー通知も「何らかの出力があった」として数える。
 
-        ``on_saved`` を渡すと、Pulse が終わった時点で保存の信号を見ていた場合に
-        **ワーカースレッドで** 1 回呼ぶ。読み手 (この generator の消費者) が
-        切断していても呼ばれる — 「保存成功が確定した側」に権威を置くための口
+        ``on_saved`` を渡すと、Pulse が終わった時点で保存完了イベントを見ていた場合に
+        **ワーカースレッドで** 1 回呼ぶ。受信側 (この generator の消費者) が
+        切断していても呼ばれる — 「保存成功が確定した側」を正とするための呼び出し口
         (docs/issues/archive/stream_completion_is_not_proof_of_persistence.md)。
 
         ``pre_generation_check`` は生成の開始前に Beat ロックの内側で走る
@@ -1186,7 +1186,7 @@ class RuntimeService(
             # SAIVerse のペルソナはブラウザが開いているかどうかと無関係に生きて
             # いる — 自律行動もするし、時刻から発言も起こす。画面を閉じたことを
             # 理由に認知を打ち切ると、ユーザーの発言だけが残って返事が生まれない
-            # 状態を**こちらから作る**ことになる。この issue がずっと潰してきた
+            # 状態を**こちらから作る**ことになる。この issue がずっと解消してきた
             # 「無言で終わる」そのもの。
             #
             # さらに止める手段 (``cancel_active_generation``) は建物にいる全員の
@@ -1264,7 +1264,7 @@ class RuntimeService(
 
         spoke: Dict[str, bool] = {"value": False}
         # 入力は空で良い。会話用 Playbook の LLM ノードは user_input を読まず、
-        # 中断の文脈は建物ログの通告「(ここで発言が中断されました)」が担う
+        # 中断のコンテキストは建物ログの通告「(ここで発言が中断されました)」が担う
         # (docs/issues/archive/continue_instruction_is_dead_code.md)。
         yield from self._stream_persona_pulse(
             building_id, persona, "", spoke=spoke,
@@ -1306,7 +1306,7 @@ class RuntimeService(
             return
         if target is None or target.get("role") != "user":
             # 発言が残っていない = 出口 4。手元の文をそのまま送り直せばよいので、
-            # フロントは入力欄への差し戻しへ倒す。
+            # フロントは入力欄への差し戻しにフォールバックする。
             yield json.dumps({
                 "type": "error",
                 "error_code": "message_not_found",
@@ -1389,7 +1389,7 @@ class RuntimeService(
             session_factory, building_id, str(message_id),
         )
         if withdrawn:
-            # メモリ内の建物履歴からも落とす (DB だけ消すと、再読込まで画面に残る)。
+            # メモリ内の建物履歴からも削除する (DB だけ消すと、再読込まで画面に残る)。
             try:
                 history = self.building_histories.get(building_id)
                 if isinstance(history, list):

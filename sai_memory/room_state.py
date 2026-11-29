@@ -130,8 +130,8 @@ BUNDLE_CAPPED_KEYS = "capped_keys"
 #: 「埋もれた」と記録してよいキーの接頭辞。上限が絞るのは**建物に直接置かれた
 #: アイテム**だけなので、一覧に載りうるのは ``item:N`` の形のキーに限られる
 #: (docs/intent/room_item_display_cap.md 設計 1)。ペルソナや設置物のキーが
-#: 紛れた束を有効と数えると、差分の「消えたと言わない」照合がその族にも働き、
-#: 退室したペルソナの消失報告まで黙って落ちる。
+#: 紛れた束を有効と数えると、差分の「消えたと言わない」照合がその種別にも働き、
+#: 退室したペルソナの消失報告まで通知されずに除外される。
 BUNDLE_CAPPED_KEY_PREFIX = "item:"
 
 #: 埋もれた物の存在を知らせる機構名義の一行 (intent 設計 2 の出力例の写し)。
@@ -198,7 +198,7 @@ def bundle_is_valid(bundle: Any) -> bool:
     key (空でない文字列・**束の中で一意**) / family / label (文字列) /
     lines (文字列の list) / media (dict の list — path は非空文字列、
     mime_type は存在するなら文字列) / state (open / closed / None)。読まれ
-    ないフィールドの有無では落とさない (過剰に厳格にしない)。
+    ないフィールドの有無ではエラーにしない (過剰に厳格にしない)。
 
     キーの一意性も読み手の前提: 差分の組成 (:func:`render_room_diff`) は
     パッケージをキーで辞書化するので、重複キーの束を有効と数えると片方が
@@ -220,7 +220,7 @@ def bundle_is_valid(bundle: Any) -> bool:
 
     外した物の一覧は**重なりも許さない**: 一覧の中の重複と、packages のキーとの
     重なり (同じ物が「表で見えている」と「埋もれている」の両方に立つ) のどちらも
-    組成の欠陥の印で、通すと差分の gone 抑止が実際の消滅まで黙らせる — その物は
+    組成の欠陥の印で、通すと差分の gone 抑止が実際の消滅まで抑止してしまう — その物は
     部屋から消えても、抑止の一覧に名前が載っているだけで「見当たらなくなった
     もの」から外れる。組成側 (_select_displayed_items) は載せた物と外した物を
     排他に作っているので、重なりのある束は記録の破損 (2026-09-11 修正 1)。
@@ -229,7 +229,7 @@ def bundle_is_valid(bundle: Any) -> bool:
     (:data:`BUNDLE_CAPPED_KEY_PREFIX`) — 上限が絞るのは建物直下のアイテムだけ
     なので、ペルソナや設置物のキーが一覧に載った束は組成の欠陥の印。通すと
     その種別にも gone 抑止が働き、退室したペルソナの「見当たらなくなったもの」
-    まで黙って落ちる (2026-09-11 修正 2)。
+    まで通知されずに除外される (2026-09-11 修正 2)。
     """
     if not isinstance(bundle, dict):
         return False
@@ -293,7 +293,7 @@ def bundle_is_valid(bundle: Any) -> bool:
     if capped_keys & seen_keys:
         # 表で見えている物が「埋もれている」一覧にも立っている = 記録破損。
         # このまま通すと、その物が本当に部屋から消えた回の差分でも gone 抑止が
-        # 働き、「見当たらなくなったもの」が黙って落ちる。
+        # 働き、「見当たらなくなったもの」が通知されずに除外される。
         return False
     return True
 
@@ -446,7 +446,7 @@ def render_room_full(bundle: Mapping[str, Any]) -> str:
             parts.extend(_package_lines(package))
             parts.append("")
 
-    # 未知の family (将来の族) は末尾にそのまま並べる — 黙って落とさない。
+    # 未知の family (将来追加される種別) は末尾にそのまま並べる — サイレントに除外しない。
     known = {"persona", "user", "interior", "prompt", "item", "fixture"}
     for family, packages in fam.items():
         if family in known:
@@ -656,7 +656,7 @@ def is_legacy_entry(entry: Mapping[str, Any]) -> bool:
 
     **提示の節約で短縮した部屋の記録も同じ扱いになる**
     (:func:`sai_memory.presented_reduction.mark_presentation_reductions` は
-    短縮時に束を落とす)。だから「離れている間に短縮した部屋へ戻ったら全文と
+    短縮時に束を削除する)。だから「離れている間に短縮した部屋へ戻ったら全文と
     画像を見せ直す」(まはーの設計決定 2026-09-09) は、差分チェーンの読み手を一切書き換え
     ずに成立する — 短縮した記録は差分の基準にならないので、戻った回の消費は基準なし =
     全文を積む。
@@ -667,7 +667,7 @@ def is_legacy_entry(entry: Mapping[str, Any]) -> bool:
 def _parse_label_meta(metadata: Optional[str]) -> Optional[Dict[str, Any]]:
     """知覚記録テーブル 1 行の ``metadata`` から型付きラベルの記録を取り出す。
 
-    :data:`LABEL_KIND_META_KEY` を持つ dict-JSON だけが型付き。記録テーブル配送の冪等
+    :data:`LABEL_KIND_META_KEY` を持つ dict-JSON だけが型付き。記録テーブルへの反映用の冪等
     キー (ledger_outbox_id 等) が同じ dict にマージされていても、そのまま読める。
     """
     if not metadata:
@@ -730,7 +730,7 @@ def reclaim_pending_perceptions(items: Sequence[Any]) -> List[Any]:
        描画 (差分か全文か + 文字列への変換) は後段の消費時描画
        (:func:`render_pending_room_states`) が「提示に見えている同部屋の末尾の
        束」を基準に行う — pending は基準にならないので、途中の pending を
-       捨てても差分チェーンは切れない (§11-2 規則 2)。入室配送の再試行による様子の
+       捨てても差分チェーンは切れない (§11-2 規則 2)。入室通知の反映再試行による様子の
        二重積みもこれが自己修復する。
     3. **旧データの破棄**: (a) kind='surroundings' で :func:`is_legacy_entry` (束と
        して読めない旧文字列形式) の行、(b) 型付きの役割・指示エントリ
@@ -863,8 +863,8 @@ def raw_room_entries(room_state_json: Optional[str]) -> Optional[List[Any]]:
     壊れている (JSON でない / list でない) なら None。
 
     :func:`batch_room_states` は読み取り側の便宜で「dict で ``key`` を持つ要素」だけに
-    絞るが、**記録への書き戻しにその結果を使うと、フィルタで落ちた未知の要素が黙って
-    消える**。記録を UPDATE する箇所 (:func:`restore_room_state_bases` /
+    絞るが、**記録への書き戻しにその結果を使うと、フィルタで除外された未知の要素が
+    サイレントに消える**。記録を UPDATE する箇所 (:func:`restore_room_state_bases` /
     :func:`sai_memory.presented_reduction.mark_presentation_reductions`) はこの生の
     並びを保ち、書き換える要素だけを差し替える (「記録は追加だけ」— ローカル
     レビュー指摘 2026-09-10)。
@@ -916,7 +916,7 @@ def first_room_bundle(
     並べ方は呼び出し側が揃える)。最初に ``key`` が一致した記録だけで判定を
     確定する: 束が有効ならそれを返し、旧形式 (文字列 snapshot)・不正な束なら
     **束なし** — さらに古い構造化束へは遡らない (2026-09-06 五巡目修正 1。
-    旧形式の受け皿は次の入室 push の全文と検知の自己回復 — intent §9)。
+    旧形式のフォールバック先は次の入室 push の全文と検知の自己回復 — intent §9)。
 
     再配置用のデータ探索 (:func:`_latest_room_bundle`)・そのコスト見積もり
     (sea/runtime_context._room_reseat_projection)・差分の基準データ探索
@@ -1125,7 +1125,7 @@ def render_pending_room_states(
     for index, state in room_positions:
         key = str(state["key"])
         if is_legacy_entry(state):
-            continue  # 旧形式は描けない (回収が落とす — 万一残っても触らない)
+            continue  # 旧形式は描けない (回収で除外される — 万一残っても触らない)
         snapshot = state["snapshot"]
         previous = tail_by_key.get(key)
         base: Optional[Dict[str, Any]] = None
@@ -1146,7 +1146,7 @@ def render_pending_room_states(
             content = diff["content"]
             media = diff["media"]
         tail_by_key[key] = composed  # 万一の複数枚は前の写しに連なる
-        # 記録テーブル配送の冪等キー等、room_state 以外の metadata はコピーでも保つ。
+        # 記録テーブル反映用の冪等 (重複防止) キー等、room_state 以外の metadata はコピーでも保つ。
         try:
             meta = json.loads(getattr(out[index], "metadata", None) or "{}")
         except (TypeError, ValueError):
@@ -1172,7 +1172,7 @@ def collect_batch_room_states(
     (= 実際に ``rendered_text`` に出た項目)。``block`` には確定文面の中の位置を
     後から特定できるよう、その項目の本文をそのまま持たせる — 回復の差し替えは
     この文字列の一致で行う。本文が確定文面に見つからない項目は記録しない
-    (差し替えられないものを記録すると、回復処理が対象なし (no-op) として黙ってスキップする)。
+    (差し替えられないものを記録すると、回復処理が対象なし (no-op) としてエラーを出さずにスキップする)。
     """
     entries: List[Dict[str, Any]] = []
     for item in items:
@@ -1348,8 +1348,8 @@ def restore_room_state_bases(conn: sqlite3.Connection) -> int:
     rollback して、付記も境界前進もスキップする (次の機会に全体をやり直す)。
 
     記録の書き戻しは**読んだ生の並びの上**で行う (:func:`raw_room_entries`) —
-    読み取り側のフィルタ (:func:`batch_room_states`) の結果を書き戻すと、フィルタが落とした未知の
-    要素が黙って消える。もう一つの書き戻し
+    読み取り側のフィルタ (:func:`batch_room_states`) の結果を書き戻すと、フィルタが除外した未知の
+    要素がサイレントに消える。もう一つの書き戻し
     (:func:`sai_memory.presented_reduction.mark_presentation_reductions`) と同じ
     規則 (ローカルレビュー指摘 2026-09-10)。
 
@@ -1469,7 +1469,7 @@ def _latest_room_bundle(
     全文を積み直す契約 (intent §9) なのに、ここが旧形式を飛ばして古い束を
     返すと、fresh_bundle の無い hook 経路 (付記・境界前進の再配置) がその
     古い部屋の様子を「今の部屋」として最古端に配置する。再配置が起きなくても、
-    旧形式の次の入室 push (全文) と検知の自己回復 (§6-2) が受け皿になる。
+    旧形式の次の入室 push (全文) と検知の自己回復 (§6-2) がフォールバック先になる。
     この終了判定は :func:`first_room_bundle` の共通関数 — 除外計画の見積もり
     (sea/runtime_context._room_reseat_projection) も同じ関数で判定する
     (2026-09-06 六巡目修正)。

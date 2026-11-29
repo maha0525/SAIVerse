@@ -317,7 +317,7 @@ def update_stand_config(
     fixture_id: str, body: StandConfigRequest, manager=Depends(get_manager),
 ):
     """スタンドの配信設定 (取得間隔 / 要約の長さ / 見出しの上限 / 1 回の
-    配送件数) を更新する。送った欄だけを書き換える (数値 = 上書き /
+    配信件数) を更新する。送った欄だけを書き換える (数値 = 上書き /
     null = 既定に戻す)。
 
     存在しない・フィード施設でない・別 City の Fixture は 404
@@ -505,7 +505,7 @@ def remove_subscription(subscription_id: str, manager=Depends(get_manager)):
 
     # 認可は削除 transaction 自身の City 条件が担う (feed_manager 側)。上の
     # 事前確認は 404 の応答と表示更新用 fixture_id の解決のためで、確認と
-    # 削除の間に購読が消えた / 所有が変わったときは False = 404 に倒す。
+    # 削除の間に購読が消えた / 所有が変わったときは False = 404 として扱う。
     if not feed_manager.remove_subscription(subscription_id):
         raise HTTPException(
             status_code=404, detail=f"購読が見つかりません: {subscription_id}"

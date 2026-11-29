@@ -162,7 +162,7 @@ def codex_logout():
     ロックの外で SIWC の refresh_token を OpenAI で失効させる (失敗しても警告を
     残すだけで、revoked=false で返す)。順序と理由は
     `logout_all_and_delete_store` の docstring にある。
-    鍵の更新 (refresh) がストアのロックを握ったまま 30 秒以上終わらないときは
+    認証トークンの更新 (refresh) がストアのロックを握ったまま 30 秒以上終わらないときは
     ロックを取れずに 503 を返す。このとき進行中の試行は既に無効になっているが、
     ストアは消えていないので、少し待ってもう一度ログアウトしてもらう。
     Codex CLI の ~/.codex/auth.json には決して触れない。自前ストアが無い

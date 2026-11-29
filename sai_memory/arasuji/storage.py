@@ -25,8 +25,8 @@ sea/head_pipeline/ など変更禁止領域)。物理格納を変えつつこれ
 生の UPDATE/INSERT/DELETE は memopedia_pages に対して行う。VIEW は SELECT 専用
 (SQLite はビューへの直接 UPDATE/DELETE を許さない) — 実際に確認済み。
 
-旧 ``arasuji_entries`` テーブルは ``init_arasuji_tables`` 内の一回きり冪等
-migration でページへ写し切ってから DROP する (``sai_memory/clips.py`` の
+旧 ``arasuji_entries`` テーブルは ``init_arasuji_tables`` 内の一回きりで再実行しても安全な
+(冪等) migration でページへ移し切ってから DROP する (``sai_memory/clips.py`` の
 marks→clips や ``sai_memory/core_memory.py`` の core_memories→pages と同じ流儀)。
 
 詳細設計: docs/intent/memory_architecture_v2.md / docs/intent/concept_consolidation.md
@@ -788,7 +788,7 @@ def delete_entry(conn: sqlite3.Connection, entry_id: str) -> bool:
     # 付記印の返却は削除と同一 tx (perception_buffer.unmark_batches_annexed)。
     from sai_memory.perception_buffer import unmark_batches_annexed
     unmark_batches_annexed(conn, [entry_id])
-    # 想起用タグの辺も同一 tx で落とす (recall_edges.delete_chunk_page_edges)。
+    # 想起用タグの辺も同一 tx で削除する (recall_edges.delete_chunk_page_edges)。
     from sai_memory.memory.recall_edges import delete_chunk_page_edges
     delete_chunk_page_edges(conn, [entry_id])
     # あらすじ埋め込みの連動削除 (2026-08-31 設計決定 — 孤児埋め込みが unified
@@ -809,7 +809,7 @@ def delete_entry(conn: sqlite3.Connection, entry_id: str) -> bool:
     # 再計算が失敗しても True を返す (Codex 六巡 J1 受容、まはーの設計決定):
     # 削除自体は確定済みなので True が正直。残る不整合は WARNING での可視化 +
     # 補修ジョブ冒頭の sweep (保険) + API 削除ルートの Beat ロックによる排他制御
-    # (直列実行、J2 — 並走上書きの族の根絶) の三枚で受ける。
+    # (直列実行、J2 — 並走上書き系の問題の根絶) の 3 つで対処する。
     if entry.parent_id:
         try:
             refresh_ancestor_bookkeeping(
@@ -828,8 +828,8 @@ def delete_entry(conn: sqlite3.Connection, entry_id: str) -> bool:
 def is_missing_table_error(exc: BaseException) -> bool:
     """OperationalError が「テーブル不在」か (旧 DB の縮退として許容できる唯一の形)。
 
-    DB ロック・スキーマ不整合など他の OperationalError を同じ except で握ると、
-    DB 記録の更新失敗が黙って成功扱いになる (Codex 二巡 R3)。この判定を
+    DB ロック・スキーマ不整合など他の OperationalError を同じ except で捕捉して無視すると、
+    DB 記録の更新失敗がエラーを出さずに成功扱いになる (Codex 二巡 R3)。この判定を
     通らない例外は呼び出し側で raise する。
     """
     return "no such table" in str(exc)
@@ -838,7 +838,7 @@ def is_missing_table_error(exc: BaseException) -> bool:
 def _delete_arasuji_embeddings(
     conn: sqlite3.Connection, entry_ids: Sequence[str],
 ) -> None:
-    """arasuji_embeddings の連動削除 (テーブルの無い旧 DB は黙って通す)。"""
+    """arasuji_embeddings の連動削除 (テーブルの無い旧 DB はエラーを出さずにスキップする)。"""
     ids = [str(e) for e in entry_ids if e]
     if not ids:
         return
@@ -895,7 +895,7 @@ def delete_entry_and_update_parent(
     # (perception_buffer.unmark_batches_annexed)。
     from sai_memory.perception_buffer import unmark_batches_annexed
     unmark_batches_annexed(conn, [entry_id])
-    # 想起用タグの辺も同一 tx で落とす。再生成 (regenerate_entry) はこの関数で
+    # 想起用タグの辺も同一 tx で削除する。再生成 (regenerate_entry) はこの関数で
     # 旧エントリを消して別 id の新エントリへ差し替えるので、ここを飛ばすと
     # 旧 id を指す辺が孤児として残る (recall_edges.delete_chunk_page_edges)。
     from sai_memory.memory.recall_edges import delete_chunk_page_edges
@@ -1098,13 +1098,13 @@ def list_dead_message_sources(
 def prune_dead_message_sources(
     conn: sqlite3.Connection,
 ) -> Dict[str, List[str]]:
-    """Lv1 の source_ids から死んだ message id を落とし、counts を引き直す。
+    """Lv1 の source_ids から死んだ message id を取り除き、counts を引き直す。
 
     UI のメッセージ削除 (個別 / 一括 / スレッド) は生ログを消すだけで、その
     メッセージを指す Lv1 あらすじの source_ids を直さない。残った孤児参照は
     要約済み範囲の計算には影響しないが、短チャンクの統合 (absorption) の再開検査
     (「missing source messages」) を失敗させ、隣接する要約漏れ断片を永久に
-    取り残す。その受け皿 — :func:`refresh_ancestor_bookkeeping` が
+    取り残す。それを補う修復処理 — :func:`refresh_ancestor_bookkeeping` が
     「上位 → 消えた下位あらすじ」に対してやっていることの、「Lv1 → 消えた
     メッセージ」版。
 
@@ -1116,7 +1116,7 @@ def prune_dead_message_sources(
     しまう。
 
     材料が全滅した Lv1 (生ログが丸ごと消えた) は**手を付けず WARNING だけ**
-    残す。source ゼロへ落とすとどの範囲も要約対象に持たない幽霊エントリになり、
+    残す。source ゼロへ減らすとどの範囲も要約対象に持たない幽霊エントリになり、
     本文を消せば持ち主の記憶を機構が捨てることになる。生ログが無い以上その
     エントリは元ログから再構成できないため、短チャンクの統合 (absorption) が
     再開を拒むのはむしろ正しい。
@@ -1247,7 +1247,7 @@ def dismantle_entry(
     # (perception_buffer.unmark_batches_annexed)。
     from sai_memory.perception_buffer import unmark_batches_annexed
     unmark_batches_annexed(conn, [entry_id])
-    # 想起用タグの辺も同一 tx で落とす (recall_edges.delete_chunk_page_edges)。
+    # 想起用タグの辺も同一 tx で削除する (recall_edges.delete_chunk_page_edges)。
     from sai_memory.memory.recall_edges import delete_chunk_page_edges
     delete_chunk_page_edges(conn, [entry_id])
     # あらすじ埋め込みの連動削除 (2026-08-31 設計決定)。
@@ -1304,7 +1304,7 @@ def clear_all_entries(conn: sqlite3.Connection) -> int:
         )
     except sqlite3.OperationalError:
         pass  # perception_batches の無い DB
-    # 消えるチャンクを先に数え上げ、想起用タグの辺を同一 tx で落とす
+    # 消えるチャンクを先に数え上げ、想起用タグの辺を同一 tx で削除する
     # (recall_edges.delete_chunk_page_edges)。
     from sai_memory.memory.recall_edges import delete_chunk_page_edges
     doomed_ids = [
@@ -1417,9 +1417,9 @@ def regenerate_entry(
         return None
 
     # 5. Swap (CAS): 旧行を再取得し、開始時のスナップショットと一致するときだけ
-    # 差し替える。LLM の間に並行操作が旧行を動かしていた場合に盲目で進むと、
+    # 差し替える。LLM の間に並行操作が旧行を動かしていた場合に確認せずに進むと、
     # 明示削除された範囲が別 id で復活する / ユーザーの本文編集を LLM 出力で
-    # 黙って潰す / 上位要約への統合 (consolidation) で変わった親関係に陳腐化した
+    # サイレントに上書きする / 上位要約への統合 (consolidation) で変わった親関係に陳腐化した
     # parent_id を復元する (Codex レビュー 2026-07-27)。競合時は新行を取り下げて
     # 「再生成失敗」として返す — 並行操作の結果 (削除・編集・上位要約への統合) の方を
     # 正とする。

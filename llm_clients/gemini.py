@@ -512,10 +512,10 @@ AUTO_CACHE_KEEP_SECONDS_MAX = 3600
 
 
 def clamp_auto_cache_keep_seconds(value: Any) -> int:
-    """自動キャッシュの保持秒数を実際に使える範囲へ丸める。
+    """自動キャッシュの保持秒数を実際に使える範囲内に収める。
 
     0 は「応答直後に手動で削除する」モードを意味する。負値や数値でない値は
-    0 として扱い、上限は ``AUTO_CACHE_KEEP_SECONDS_MAX`` で切る。
+    0 として扱い、上限は ``AUTO_CACHE_KEEP_SECONDS_MAX`` で制限する。
     """
     try:
         seconds = int(value)
@@ -537,7 +537,7 @@ CONTINUOUS_CACHE_TTL_MAX = 1200
 
 
 def clamp_continuous_cache_ttl_seconds(value: Any) -> int:
-    """継続キャッシュの TTL を 120〜1200 秒へ丸める。数値でなければ既定 300 秒。"""
+    """継続キャッシュの TTL を 120〜1200 秒の範囲内に収める。数値でなければ既定 300 秒。"""
     try:
         seconds = int(value)
     except (TypeError, ValueError):
@@ -903,7 +903,7 @@ class GeminiClient(LLMClient):
         キャッシュはまだ無ければ裏で作り始める (返事は待たせない)。一致が無い回だけ、
         今回の境目までを同期で作ってから送る。
 
-        使えない回は None (呼び出し元が自動キャッシュへ落とす)。
+        使えない回は None (呼び出し元が自動キャッシュへフォールバックする)。
         """
         if not self.continuous_cache_active():
             return None
@@ -1582,8 +1582,8 @@ class GeminiClient(LLMClient):
 
         境目は SEA が履歴の中の最後の AI の返事に付けた内部印
         (``metadata[CACHE_BOUNDARY_METADATA_KEY]``)。変換は system を抜き出し、
-        中身の無い tool_calls を落とすので、メッセージの番号と contents の番号は
-        一致しない — 印の付いたメッセージが**実際に落ちた contents の番号**を返す
+        中身の無い tool_calls を除外するので、メッセージの番号と contents の番号は
+        一致しない — 印の付いたメッセージが**実際に配置された contents の番号**を返す
         (印が無い・そのメッセージが contents を作らなかったなら None)。印そのものは
         metadata にあるだけで、Content には載らない。
 
@@ -1832,7 +1832,7 @@ class GeminiClient(LLMClient):
                         logging.warning(
                             "Failed to load image for Gemini payload: %s", attachment["uri"]
                         )
-                        # 読めなかった画像も黙って捨てず、説明の文で届ける
+                        # 読めなかった画像もサイレントに破棄せず、説明文として送る
                         # (Anthropic・OpenAI 互換・xAI と同じ扱い)
                         if is_notice:
                             note = system_notice_image_note(
@@ -2963,7 +2963,7 @@ class GeminiClient(LLMClient):
                 if finish_reason_time is not None:
                     post_finish_chunk_count += 1
                 # プロンプト段階のブロック (PROHIBITED_CONTENT 等)。この時 candidates は
-                # None なので、下の candidates 判定より先に見ないと黙って読み飛ばされ、
+                # None なので、下の candidates 判定より先に見ないとサイレントに読み飛ばされ、
                 # 空のストリームとして理由なく終わる (2026-09-24 修正)。
                 _pf = getattr(chunk, "prompt_feedback", None)
                 _br = getattr(_pf, "block_reason", None) if _pf else None

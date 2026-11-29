@@ -168,7 +168,7 @@ def _validate_fold_record(item: Dict[str, Any]) -> None:
 def prune_folds(
     folds: Sequence[FoldedRange], window_message_ids: Sequence[str],
 ) -> List[FoldedRange]:
-    """提示コンテキストから出た (anchor より古くなった) 範囲を落とす。
+    """提示コンテキストから外れた (anchor より古くなった) 範囲を削除する。
 
     anchor が前進すると、その範囲はもう提示されない = 圧縮区間として持ち続ける意味が
     無い。**一部でも提示コンテキストに残っている範囲は残す** — 途中まで提示に効いている圧縮区間を
@@ -214,7 +214,7 @@ def apply_folds(
         folds: 畳まれた範囲。
         resolve_digest: 範囲の digest 本文を引く関数。None を返したら
             **その範囲は生ログのまま残す** — 記憶の連続性が軽量化より上位なので、
-            あらすじが引けないときに黙って体験を消すことはしない (§2 不変条件)。
+            あらすじが取得できないときにサイレントに体験を消すことはしない (§2 不変条件)。
 
     Returns:
         置き換え後のメッセージ列 (時系列順)。
@@ -222,9 +222,9 @@ def apply_folds(
     if not folds:
         return list(messages)
 
-    # 置き換えを立てる位置は「その範囲のうち**提示コンテキストに残っている最初のメッセージ**」。
+    # 置き換えを挿入する位置は「その範囲のうち**提示コンテキストに残っている最初のメッセージ**」。
     # 範囲の先頭 (message_ids[0]) 固定にすると、anchor が範囲の途中まで前進した
-    # 圧縮区間で先頭が提示コンテキストの外に出て、置き換えも生ログも出ない = 体験が黙って消える。
+    # 圧縮区間で先頭が提示コンテキストの外に出て、置き換えも生ログも出ない = 体験がサイレントに消える。
     live_ids = {str(m.get("id")) for m in messages}
     head_of: Dict[str, FoldedRange] = {}
     member_of: Dict[str, FoldedRange] = {}
@@ -235,10 +235,10 @@ def apply_folds(
             # 「生で見せる」印 (§15 履歴の復元)。置き換え対象に載せない = 生のまま。
             # 記録は head の除外リスト・再圧縮の再利用のために残っているだけ。
             #
-            # 印を尊重するのは**範囲全体が提示に居るときだけ**。anchor 前進
-            # (§14-2 等) で一部が窓の外に出た印付き区間を生扱いすると、外に
-            # 出た分が digest にも生にも現れず体験が消える (head の除外リストは
-            # 効き続けるため)。部分生存になった区間は digest 提示に倒す —
+            # 印を尊重するのは**範囲全体が提示コンテキストに含まれているときだけ**。anchor 前進
+            # (§14-2 等) で一部が提示ウィンドウの外に出た印付き区間を生扱いすると、外に
+            # 出た分が digest にも生ログにも現れず体験が消える (head の除外リストは
+            # 効き続けるため)。一部だけ残った区間は digest 提示へフォールバックする —
             # 置き換えが範囲全体を要約するので、外に出た分も digest で残る
             # (Codex 指摘 2026-07-30)。
             continue
@@ -278,7 +278,7 @@ def apply_folds(
             continue
         if head_of.get(mid) is fold:
             out.append(_placeholder(fold, digest, msg))
-        # 先頭以外は落とす (= 畳まれた)
+        # 先頭以外は除外する (= 畳まれた範囲)
     return out
 
 

@@ -151,7 +151,7 @@ def create_schedule(
         session.close()
 
     # Phase 4-e: 作成直後に EventScheduler に push (有効なら)。
-    # W3 A12 (D7): 同期失敗は握り潰さず scheduler_synced=False で応答に明示する
+    # W3 A12 (D7): 同期失敗は無視せず scheduler_synced=False で応答に明示する
     # (HTTP は 200 のまま — DB が正で reconciliation が回復するため)。
     # register_schedule は tri-state: not_registrable (有効なのに設定不備等で
     # 予約を作れない = reconciliation でも回復不能) も False に含める。

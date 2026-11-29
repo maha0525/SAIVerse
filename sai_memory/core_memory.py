@@ -1,6 +1,6 @@
 """コア記憶 (記憶アーキv2 ゾーン A) のストレージ層。
 
-コア記憶＝ペルソナが**自分で選んで刻む恒常知識**。head (システムプロンプト部) に
+コア記憶＝ペルソナが**自分で選んで記録する恒常知識**。head (システムプロンプト部) に
 常駐し、Metabolism 時のみ更新が反映される。編集主体はペルソナ自身 (memory_write /
 memory_delete スペル。宛先 core / core:N でコア記憶を指す。旧専用スペル
 core_memory_add / core_memory_update / core_memory_remove は P2c-4a で撤去)。
@@ -14,13 +14,13 @@ core_memory_add / core_memory_update / core_memory_remove は P2c-4a で撤去)�
 trunk ``root_core`` (category ``core``・is_trunk・title「コア記憶」) 配下の
 子ページで、``c:N`` の N は metadata JSON の ``core_id`` (Memopedia の ``m:N``
 採番とは独立の連番、max+1)。soft-delete は memopedia の ``is_deleted`` と
-metadata の ``deleted_at`` を両方刻む (memopedia:N 経由で触られた場合の整合のため)。
+metadata の ``deleted_at`` を両方記録する (memopedia:N 経由で触られた場合の整合のため)。
 ページ作成・更新は memopedia storage の生成 diff / 編集来歴 (page_edit_history)
 を経由し、``edit_source="core_memory"`` で識別できるようにする。
 
-旧 ``core_memories`` テーブルは ``init_core_memory_table`` 内の一回きり冪等
-migration でページへ写し切ってから DROP する (``sai_memory/clips.py`` の
-marks→clips と同じ流儀。旧 path は残さない)。
+旧 ``core_memories`` テーブルは ``init_core_memory_table`` 内の一回きりで再実行しても安全な
+(冪等) migration でページへ写し切ってから DROP する (``sai_memory/clips.py`` の
+marks→clips や ``sai_memory/core_memory.py`` の core_memories→pages と同じ流儀)。
 
 テーブルはペルソナの memory.db に同居する (Memopedia / Chronicle と同じ conn)。
 ``init_core_memory_table`` は SAIMemoryAdapter の初期化時に冪等に呼ばれる。
@@ -49,9 +49,9 @@ SCENE_KIND = "scene"
 class SceneMemoryNotEditable(Exception):
     """場面の記憶 (実会話の写し) を書き換えようとした。
 
-    ペルソナ側の書き込み口 (Sluice (記憶抽出) / memory_write スペル) は、この例外に
+    ペルソナ側の書き込み経路 (Sluice (記憶抽出) / memory_write スペル) は、この例外に
     到達する前に自分で判定して本人向けの説明を返す。ここまで来るのは
-    「判定を忘れた新しい口」だけなので、黙って通さず落とす — 入口を数え切る
+    「判定を忘れた新しい呼び出し口」だけなので、エラーを出さずに通すのではなく例外で止める — 入口を数え切る
     設計は必ず漏れるので、結果を作る場所が最後の保証を持つ
     (docs/issues/archive/sluice_truncated_scene_update.md)。
     """
@@ -327,8 +327,8 @@ def add_core_memory(
 def is_scene_core_memory(conn: sqlite3.Connection, memory_id: int) -> bool:
     """その項目が場面の記憶 (実会話の写し) か。対象が無ければ False。
 
-    ペルソナ側の書き込み口が「書き換えの対象外です」と本人へ説明するために、
-    書き込みを試みる前に引く。判定の literal は :data:`SCENE_KIND` 一箇所。
+    ペルソナ側の書き込み経路が「書き換えの対象外です」と本人へ説明するために、
+    書き込みを試みる前に呼び出す。判定の literal は :data:`SCENE_KIND` 一箇所。
     """
     row = _fetch_core_row_by_core_id(conn, memory_id, include_deleted=True)
     if row is None:
@@ -396,7 +396,7 @@ def remove_core_memory(conn: sqlite3.Connection, memory_id: int) -> bool:
 
     物理削除しないのは、sluice の自動 remove やペルソナの誤削除を
     ユーザーが後から復元できるようにするため (restore_core_memory)。
-    memopedia の ``is_deleted`` と metadata の ``deleted_at`` を両方刻む
+    memopedia の ``is_deleted`` と metadata の ``deleted_at`` を両方記録する
     (memopedia:N 経由でこのページに触れた場合の整合を保つ)。
     """
     row = _fetch_core_row_by_core_id(conn, memory_id, include_deleted=False)
@@ -420,7 +420,7 @@ def get_core_memory(
     """id 指定で 1 件取得する。無ければ None。
 
     既定では生存中 (deleted_at IS NULL) のみ。``include_deleted=True`` でごみ箱も対象。
-    訂正導線の通知 (仮想センサー) が「何が変わったか」を得るための読み口。
+    訂正導線の通知 (仮想センサー) が「何が変わったか」を得るための読み取り関数。
     """
     row = _fetch_core_row_by_core_id(conn, memory_id, include_deleted=include_deleted)
     return _core_memory_from_row(row) if row else None
@@ -587,7 +587,7 @@ def create_scene_core_memory(
     rounds: int = DEFAULT_SCENE_ROUNDS,
     persona_name: str,
 ) -> Optional[SceneResult]:
-    """アンカー中心の会話窓を切り抜き、scene としてコア記憶に刻む (決定論・LLM 不使用)。
+    """アンカー中心の会話窓を切り抜き、scene としてコア記憶に記録する (決定論・LLM 不使用)。
 
     - ``conn``: 呼び出し側で db lock を取得済みの memory.db 接続。
     - ``anchor_id``: 生の message_id (URI 剥がしは呼び出し側の責務)。

@@ -21,7 +21,7 @@ DES ドライバ (``saiverse.day_simulator.DaySimulator``) の上に載り、シ
    状態」(v3 §7) の set / clear のみ、実 LLM モード
    (:class:`RealConversationUserEventDriver`) は building_messages への発話記録
    + main_line Pulse という実チャット経路を同期に通す。
-   leave では会話状態を落とすだけ (会話終了判断は 2026-08-16 に退役 —
+   leave では会話状態を解除するだけ (会話終了判断は 2026-08-16 に退役 —
    autonomous_behavior_v3.md §8/§13.3)
 4. events は **イベント到着判断** (on_event)
 5. sleep 時刻に **就寝判断** (day_close)
@@ -187,7 +187,7 @@ def parse_scenario(data: Dict[str, Any]) -> DayScenario:
         raise ValueError(f"scenario.seed must be a dict (got {type(seed).__name__})")
     if seed.get("desires"):
         # 欲求プールの退役 (autonomous_behavior_v3.md §8) で植える先が消えた。
-        # 黙って無視すると「植えたつもり」のシナリオが走るので断る。
+        # エラーを出さずに無視すると「植えたつもり」のシナリオが走るので拒否する。
         raise ValueError(
             "scenario.seed.desires は廃止されました "
             "(欲求プールは退役 — autonomous_behavior_v3.md §8)"
@@ -256,10 +256,10 @@ def load_scenario(path: Path | str) -> DayScenario:
 
 
 def _ensure_conversation_state(manager: Any, persona_id: str) -> None:
-    """会話状態を立てる (冪等)。
+    """会話状態をセットする (再実行しても安全 / 冪等)。
 
     シムは本番の入口 (:func:`saiverse.user_conversation.start_conversation`) を
-    通さず、**会話中フラグだけ**を再生する構成なので、状態を直接立てる。
+    通さず、**会話中フラグだけ**を再生する構成なので、状態を直接セットする。
     メモリ内状態だけを触る — 失敗してもシナリオ再生を止めない。
     """
     try:
@@ -285,7 +285,7 @@ def _ensure_conversation_state(manager: Any, persona_id: str) -> None:
 
 
 def _close_conversation_state(manager: Any, persona_id: str) -> None:
-    """開いている会話状態を落とす (無ければ no-op)。"""
+    """開いている会話状態を解除する (無ければ no-op)。"""
     try:
         from saiverse.autonomy_wiring import handle_conversation_end
 
@@ -317,8 +317,8 @@ class ConversationStateSimUserEventDriver(UserEventDriver):
     """会話中フラグだけを再生するシム内ドライバ。
 
     本番の「ユーザー会話中」判定 (``day_plan.is_in_user_conversation``) が見るのは
-    **メモリ内の会話状態** (v3 §7、束 6c) なので、message で状態を立て、leave で
-    落とす。会話本文の再生 (実 Pulse) はしない — 配線テストの対象は
+    **メモリ内の会話状態** (v3 §7、束 6c) なので、message で状態をセットし、leave で
+    解除する。会話本文の再生 (実 Pulse) はしない — 配線テストの対象は
     「会話中の繰り下げ」。
     """
 
@@ -346,7 +346,7 @@ class ConversationStateSimUserEventDriver(UserEventDriver):
                 "(persona=%s); ignoring", persona_id,
             )
             return False
-        # 会話状態を落とす (本番の沈黙タイマー経路に対応するシム側の閉じ点。
+        # 会話状態を解除する (本番の沈黙タイマー経路に対応するシム側の終了処理。
         # leave = 運用の線 §8)
         _close_conversation_state(manager, persona_id)
         LOGGER.info("[day_scenario] conversation ended: persona=%s", persona_id)
@@ -405,7 +405,7 @@ class RealConversationUserEventDriver(ConversationStateSimUserEventDriver):
                 "persona=%s text=%r", persona_id, text[:60],
             )
 
-        # (4) 応答の実在検査 (building_messages の追記で確認 — 接地)
+        # (4) 応答の実在検査 (building_messages の追記を実データで確認)
         replied = self._persona_replied_after(manager, persona, building_id, seq_before)
         if not replied:
             LOGGER.warning(
@@ -464,7 +464,7 @@ class RealConversationUserEventDriver(ConversationStateSimUserEventDriver):
     def _persona_replied_after(
         self, manager: Any, persona: Any, building_id: str, seq_before: int
     ) -> bool:
-        """seq_before より後にペルソナの assistant 発言が実在するか (接地検査)。"""
+        """seq_before より後にペルソナの assistant 発言が実在するか (実データに基づく確認)。"""
         canonical_bid = self._canonical_building_id(manager, building_id)
         try:
             hist = persona.history_manager.get_building_history(canonical_bid) or []

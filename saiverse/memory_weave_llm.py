@@ -13,7 +13,7 @@
 再発防止の設計:
 
 - ペルソナ側の属性が **存在しない** 場合 (属性名の変更・不完全なスタブ) は
-  黙って fallback せず WARNING で対象の型名ごと報告する。
+  サイレントにフォールバックせず WARNING で対象の型名ごと報告する。
 - 解決結果は出所 (persona / env / builtin) 付きで必ず INFO ログに残す —
   「どのモデルで走ったか」がログから常に再構成できるようにする。
 """
@@ -33,7 +33,7 @@ def resolve_memory_weave_model(persona: Any) -> Tuple[str, str]:
     """weave 用モデル名を解決して ``(model_name, source)`` を返す。
 
     ``persona`` が ``memory_weave_model`` 属性を持たない場合 (スタブ・
-    属性名の変更) は WARNING を出してグローバル設定へ進む — 黙って
+    属性名の変更) は WARNING を出してグローバル設定へ進む — サイレントに
     None 扱いにしない。
     """
     model_name = None

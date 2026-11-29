@@ -1,9 +1,9 @@
-"""Cache Lifecycle Control Phase 1: read-only キャッシュタイマー status endpoint。
+"""Cache Lifecycle Control Phase 1: read-only キャッシュタイマー status endpoint.
 
 prompt cache が「効いているか / 残り時間」をリアルタイム表示するための read-only
 endpoint。state を持たず、session_anchor 行 (persona, model) の updated_at (= cache
 書き込みの真の起点) と per-model TTL から算出する。累計ヒット / 節約額は載せない
-(即時性がないため Usage ページの領分 — docs/intent/cache_lifecycle_control.md §1)。
+(即時性がないため Usage ページの担当範囲 — docs/intent/cache_lifecycle_control.md §1)。
 
 Phase 1 は Anthropic explicit cache のみ ``supported=true``。implicit (Gemini 等) は
 Phase 3 で対応する。

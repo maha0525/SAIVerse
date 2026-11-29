@@ -103,7 +103,7 @@ def enqueue_plan(
     op_id: str,
     refs: List[str],
 ) -> str:
-    """整理 (curation) プランを curation_plans に追加する。
+    """整理 (curation) プランの永続化層＋実行部（curation_plans）へ追加する。
 
     同じ ``op_id`` の pending プランが既に存在する場合は **重複挿入しない**
     （冪等。approve を二度押しされても行は 1 件のまま）。
@@ -117,7 +117,7 @@ def enqueue_plan(
     Returns:
         既存 pending 行の id、または新規挿入した行の id。
 
-    P4-a2 の領分（このモジュールでは実装しない）:
+    P4-a2 の担当範囲（このモジュールでは実装しない）:
         - merge 本体（残す側に消える側を逐語結合、子ページ付け替え、soft-delete）
         - split 本体（段落ブロック割り当て + コード逐語移動 + 保存則機械検証）
         - status を "done"/"failed" に更新し result_json / executed_at を書く
@@ -471,8 +471,8 @@ def execute_merge(
         raise ValueError(f"execute_merge: absorbed ページが見つかりません: {absorbed_page_id}")
 
     # Chronicle エントリは merge の対象外 — soft-delete が知覚バッチの付記印を
-    # 孤立させる保護 (ChronicleProtectedError) と同族。検知層は chronicle を候補に
-    # しないが、**変更前**に検証してプランを failed に落とす — 検証なしで進むと
+    # 孤立させる保護 (ChronicleProtectedError) と同系統の制約。検知層は chronicle を候補に
+    # しないが、**変更前**に検証してプランを failed にする — 検証なしで進むと
     # 手前の update/移動が済んだ後の delete_page 例外で中途半端に止まり、
     # プランが done 扱いにならないまま部分変更だけが残る (2026-08-19 Codex
     # 第四巡 #1)。
@@ -813,7 +813,7 @@ def plan_split(
     #   - どの子も挙げなかった      → 親に残す（**仕様**。remaining を LLM に
     #     出力させない代わりで、プロンプトでもそう伝えてある）
     #   - 2 つ以上の子が挙げた      → 親に残す（**安全網**。重複はプロンプトで
-    #     禁じてあり、これは守られなかった場合の受け皿。仕様として当てにしない
+    #     禁じてあり、これは守られなかった場合のフォールバック先。仕様として当てにしない
     #     ——「迷ったら両方に挙げれば親に残る」という使い方はさせない）
     #   - 範囲外の番号              → 無視（同上、安全網）
     claims: Dict[int, List[int]] = {}  # block index → 挙げた section の位置（重複含む）
@@ -971,7 +971,7 @@ def apply_split(
         )
     # 親のタイトルが変わっていたら棄却する。plan_split は「親と同名の子を作らない」
     # を**プラン時点の親タイトル**で判定しており、その後に親が改名されると同名の子が
-    # 作れてしまう。ここで落とすと段落の行き先が消えて保存則が壊れるので、
+    # 作れてしまう。ここでその子だけを除外すると段落の行き先が消えて保存則が壊れるので、
     # 部分棄却ではなくプランごと棄却する（Codex 指摘 2026-08-05）。
     if page.title != split_plan.get("title"):
         raise ValueError(
@@ -1158,8 +1158,8 @@ def run_pending_plans(manager: Any, persona_id: str) -> Dict[str, Any]:
 
     # 背景スレッドから走るため、メインスレッドの書き込み (adapter._db_lock 経由)
     # と同じロックを共有することが必須 — 別ロックの Memopedia を作ると
-    # 同一 sqlite conn 上でトランザクションが交錯する。代用ロックへ倒さない
-    # (倒すとその交錯そのものを再現する)。
+    # 同一 sqlite conn 上でトランザクションが交錯する。代用ロックへフォールバックしない
+    # (フォールバックするとその交錯そのものを再現する)。
     db_lock = adapter._db_lock
 
     plans = list_pending(mem_conn)
@@ -1349,7 +1349,7 @@ def _write_curation_report(
 ) -> None:
     """整理 (curation) 完了報告を event_message 形式で SAIMemory に書く。
 
-    翌朝のペルソナの文脈（tail）に届く。
+    翌朝のペルソナのコンテキスト（tail）に届く。
     機構の名義（role=system・タグ無し本文のシステム通知 —
     docs/intent/system_notice_delivery.md 不変条件 1）で書く——ペルソナ名義で書かない。
     event_message タグ必須（タグ漏れでコンテキストに乗らない事故を防ぐ）。

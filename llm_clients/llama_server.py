@@ -61,8 +61,8 @@ class ManagedServer:
     #: idle 観測・リクエスト完了 (lease 返却) でクリアされる
     busy_since: Optional[float] = None
     #: このサーバー個体を指す番号。オブジェクトより長生きする記録 (警告の
-    #: 抑止表) の鍵に使う。id() は回収されたオブジェクトのアドレスを次の
-    #: オブジェクトへ再利用するため、旧世代の記録が新世代の鍵に化ける
+    #: 抑止表) のキーに使う。id() は回収されたオブジェクトのアドレスを次の
+    #: オブジェクトへ再利用するため、旧世代の記録が新世代のキーに化ける
     generation: int = field(default_factory=_next_generation)
 
 
@@ -296,7 +296,7 @@ class LlamaServerManager:
             busy_deadline = _DEFAULT_BUSY_DEADLINE
         if 0 < idle_timeout and busy_deadline < idle_timeout:
             # 停止候補になるのは idle_timeout 経過後なので、それより短い
-            # busy_deadline は効かない。黙って遅延させず、丸めて知らせる
+            # busy_deadline は効かない。警告なしで遅延させず、値を調整して知らせる
             logger.warning(
                 "[llama_server] Endpoint %s:%d: busy_deadline (%.0fs) < idle_timeout (%.0fs) は"
                 "実現できないため idle_timeout に丸める",
@@ -567,14 +567,14 @@ class LlamaServerManager:
     ) -> None:
         """busy 判定不能 = idle 自動停止が事実上無効になることを知らせる。
 
-        毎チェック (30秒間隔) で吠えるとログが埋まるが、一度きりだと
-        リソースを握ったままの管理下サーバーが無言になる。間を取って
+        毎チェック (30秒間隔) で警告を出すとログが埋まるが、一度きりだと
+        リソースを握ったままの管理下サーバーの異常が報告されなくなる。間を取って
         _WARN_REPEAT_INTERVAL ごとに繰り返す。キーにサーバーの世代番号を
         含め、旧世代の probe が新世代の警告を抑止しない。
 
         世代番号は単調増加の発番で、id() は使わない: この表はサーバー
         オブジェクトより長生きするため、回収されたアドレスが次の世代へ
-        再利用されると旧世代の記録が新世代の鍵に化ける。
+        再利用されると旧世代の記録が新世代のキーに化ける。
         """
         now = time.monotonic()
         key = (self._endpoint_key(managed.host, port), managed.generation)

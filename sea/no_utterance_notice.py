@@ -8,21 +8,21 @@
   原因を本文に含める (問い 2)。
 - 原因の詳細 (エラーの種類・利用者向けの文・プロバイダーの返したエラーの原文・
   モデル名) は、行の ``metadata`` の :data:`NO_UTTERANCE_DETAIL_KEY` に置く。
-  ``__`` 始まりの鍵はサーバーだけが書ける領域 (docs/intent/system_notice_delivery.md
+  ``__`` 始まりのキーはサーバーだけが書ける領域 (docs/intent/system_notice_delivery.md
   不変条件 4) で、取り込み (builtin_data/tools/get_building_messages.py) は本文
   しか記憶へ写さない。画面はチャット履歴の API (api/routes/chat.py の
   ``ChatMessage.failure_detail``) 経由でこれを見せる。
 - 行は部屋に居合わせた全員に届ける (問い 0)。書き手は sea/host_notice.py。
 - 書く部屋が決まらない失敗 (ペルソナが居ない・現在地が無い) は、部屋の記録の
-  代わりに画面右下の閉じるまで残る知らせ (saiverse/runtime_alerts.py) に出す
+  代わりに画面右下の閉じるまで残る通知 (saiverse/runtime_alerts.py) に出す
   (問い 3) — :func:`post_unrunnable_alert`。
 
 実行が始まった後の確認は ``sea/pulse_controller.py`` の ``_execute_unlocked`` に
 一つだけ置く。例外を出さずに終わる二つの失敗 (再試行しても応答が空だった /
 指定された Playbook が見つからなかった) は ``runtime_outcome`` を変えず
 (schedule の記録テーブルの分類を動かさないため)、:func:`note_no_utterance_cause` で
-その実行の取り消しの札 (``CancellationToken``) に結びつけて記録する。札は
-request ごとに一枚で、Playbook の state (``_cancellation_token``) を通って LLM
+その実行の ``CancellationToken`` に結びつけて記録する。``CancellationToken`` は
+request ごとに一つ生成され、Playbook の state (``_cancellation_token``) を通って LLM
 ノードまで届くので、実行を取り違えない。
 """
 from __future__ import annotations
@@ -36,7 +36,7 @@ from sea.host_notice import record_host_notice
 
 LOGGER = logging.getLogger(__name__)
 
-#: 行の metadata に置く、詳細の鍵 (サーバーだけが書ける ``__`` 始まり)。
+#: 行の metadata に置く、詳細情報のキー (サーバーだけが書ける ``__`` 始まり)。
 NO_UTTERANCE_DETAIL_KEY = "__no_utterance_error__"
 
 #: 詳細に残すエラーの原文の上限 (プロバイダーの返す本文は長いことがある)。

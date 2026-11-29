@@ -544,11 +544,11 @@ def _make_call_awaitable(
             else func
         )
         if inspect.iscoroutinefunction(target):
-            # async native は _execute_action_async の Task 文脈 (persona_context
-            # 伝播済み) で await されるので、 そのまま返せば文脈が乗る。
+            # async native は _execute_action_async の Task コンテキスト (persona_context
+            # 伝播済み) で await されるので、そのまま返せばコンテキストが引き継がれる。
             return target(**args)
         # sync native は executor スレッドに逃がすが、 run_in_executor は
-        # contextvars を伝播しないため、 **この呼び出しごとに** 現在の Task 文脈を
+        # contextvars を伝播しないため、 **この呼び出しごとに** 現在の Task コンテキストを
         # copy して ``call_ctx.run`` で張り直す。 これで native wrapper 内の
         # resolve_vessel / resolve_vessel_connection が現在ペルソナ (または
         # テスト実行の対象機体上書き) を解決でき、 per-vessel に正しく振り分く
@@ -556,7 +556,7 @@ def _make_call_awaitable(
         # 張るのと同形)。 1 つの parallel ステップに複数の sync native call がある
         # とき、 同じ Context を共有すると ``ctx.run`` が並列で二重に入り
         # "Context is already entered" になるため、 call ごとに独立 copy にする。
-        # 本関数は _execute_action_async の Task 文脈内で呼ばれるので、 ここでの
+        # 本関数は _execute_action_async の Task コンテキスト内で呼ばれるので、 ここでの
         # copy_context() は上書き済みの instance_id 等を正しく捕捉する。
         call_ctx = contextvars.copy_context()
         loop = asyncio.get_running_loop()
@@ -579,14 +579,14 @@ async def _execute_action_async(
     param_values: Optional[Dict[str, Any]] = None,
     target_instance_id: Optional[str] = None,
 ) -> str:
-    # テスト実行 (addon 管理 UI 発) は persona 文脈が無いので、 native wrapper の
+    # テスト実行 (addon 管理 UI 発) は persona コンテキストが無いので、 native wrapper の
     # per-vessel 解決 (現在ペルソナが降りている機体) が効かない。 UI で選んだ機体
     # を狙えるよう、 ここで「対象インスタンス上書き」を張る。 本コルーチンは MCP
     # ループスレッド上の Task として走るため、 ここで set した contextvar は下の
     # ``copy_context()`` に取り込まれ、 sync native は ``ctx.run`` 経由の executor
     # で、 async native は本 Task の await でそれぞれ同じ値を読む (他 Task には
     # 漏れない = Task ごとに独立 context)。 target_instance_id が None のスペル経路
-    # では上書きせず、 従来の persona 文脈解決に委ねる。
+    # では上書きせず、 従来の persona コンテキスト解決に委ねる。
     if target_instance_id:
         from tools.context import set_tool_target_instance_id
         set_tool_target_instance_id(target_instance_id)
@@ -672,7 +672,7 @@ def execute_action(
     """アクションを実行する。
 
     ``target_instance_id`` を渡すと、 native wrapper の per-vessel 解決を persona
-    文脈ではなく指定の MCP インスタンス (= 機体) に固定する。 addon 管理 UI の
+    コンテキストではなく指定の MCP インスタンス (= 機体) に固定する。 addon 管理 UI の
     テスト実行が「どの機体で試すか」をユーザーに選ばせるために使う。 スペル経路
     (ペルソナ駆動) では None のまま呼び、 従来通り現在機体へ解決する。
     """

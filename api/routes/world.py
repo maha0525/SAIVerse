@@ -79,7 +79,7 @@ class BuildingUpdate(BaseModel):
     # **フィールドを送らないクライアントは値に触らない** — ワールドエディタと
     # Building 設定モーダル (BuildingSettingsModal.tsx) は 2026-09-12 から両方
     # このフィールドを送るが、この欄を知らないクライアントが同じ経路へ PUT
-    # したとき「未送信 = null = 解除」にすると設定が黙って消えるので、
+    # したとき「未送信 = null = 解除」にすると設定がサイレントに消えるので、
     # 未送信と null 明示の区別 (model_fields_set) は残す。
     item_display_limit: Optional[int] = None
     # 入退室通知の画面表示。未送信は保持、null 明示は全体設定の継承へ戻す。
@@ -209,7 +209,7 @@ def create_city(city: CityCreate, manager: SAIVerseManager = Depends(get_manager
 
 @router.put("/cities/{city_id}")
 def update_city(city_id: int, city: CityUpdate, manager: SAIVerseManager = Depends(get_manager)):
-    # 未送信を None に潰すと、チュートリアルなど画像を扱わない入口の保存で消える。
+    # 未送信と None を同一視すると、チュートリアルなど画像を扱わない入口の保存で消える。
     # 現在値の再送ではなく、保存側まで UNSET を渡して「触らない」を保証する。
     return _check_result(manager.update_city(
         city_id, city.name, city.description, city.online_mode,
@@ -226,7 +226,7 @@ def update_city_display_name(city_id: int, req: CityDisplayNameUpdate, manager: 
     背景画像の PATCH と対になる軽量経路 (PUT /cities/{id} は全フィールド要求)。
     内部の識別子 (CITY_SLUG) はここでも変更できない — City 作成後は不変
     (docs/intent/city_identity.md §4 不変条件 2)。表示名は自由な文字列なので
-    文字種の検証は行わないが、前後の空白は落とす。
+    文字種の検証は行わないが、前後の空白は除去する。
     """
     from database.models import City as CityModel
     session = manager.SessionLocal()

@@ -18,7 +18,7 @@ from saiverse.remote_persona_proxy import RemotePersonaProxy
 # return_visiting_persona) は封鎖されている旨を明示的に返す。
 # place_visiting_persona は Discord gateway 等の内部 gateway 経路が共用するため
 # 封鎖しない (inter-city 側の呼び出し元は polling ごと停止済み)。
-# 環境変数等での再有効化の口は意図的に作らない — 復活時は上記監査の修正方針
+# 環境変数等での再有効化の手段は意図的に作らない — 復活時は上記監査の修正方針
 # (dispatch state machine / 署名付き handshake) を基準仕様として git から再設計する。
 MULTI_CITY_FREEZE_MESSAGE = (
     "multi-city 機能は凍結中です (2026-07-16 裁定)。"

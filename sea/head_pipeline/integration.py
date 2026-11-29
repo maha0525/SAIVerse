@@ -241,7 +241,7 @@ def inject_diff_notifications(
 
     ``deliver=False`` のラベル (:class:`~sea.head_pipeline.types.NotificationLabel`)
     は「検知はするが文は届けない」— push はせず、基準 (B) の前進にだけ使う。
-    deliver=False だけの回は配送そのものが無いので execution_ledger の execution も作らず、
+    deliver=False だけの回は通知送信そのものが無いので execution_ledger の execution も作らず、
     戻り値も False (= 何も届けていない)。
 
     再会の想起 (persona_recall) はこの検知器の仕事ではない — Pulse の頭で
@@ -255,16 +255,16 @@ def inject_diff_notifications(
 
     【outbox 経由に変更 (2026-07-17, 統合工事 §6-4 / SEA 監査 S5・S3)】
     ラベル群は DB 記録 (``manager.execution_ledger``) の outbox
-    (target='perception.push') で配送する — 知覚バッファの flush 失敗で通知が
-    全消失する仕様の抜け漏れ (S5) を配達保証で防ぐ。B (last_notified) の前進は outbox 積みの
-    durable 確定 (mark_applied) **後** に行う (S3: 配送前に B を進めると配送失敗時に
+    (target='perception.push') で送信する — 知覚バッファの flush 失敗で通知が
+    全消失する仕様の抜け漏れ (S5) を到達保証で防ぐ。B (last_notified) の前進は outbox 積みの
+    durable 確定 (mark_applied) **後** に行う (S3: 送信前に B を進めると送信失敗時に
     差分が永久に失われる)。B は persona の全 (persona, model) 行を前進させる —
     知覚バッファ → SAIMemory は persona 共有の履歴ストリームで、push は全 Session
     の窓に届くため。execution_ledger は SAIVerseManager が無条件に構築するので、execution_ledger なしの
     直接 push 経路は持たない (2026-09-28 監査で撤去)。
 
     【ペルソナ単位で並べる (2026-09-26)】「検出 → 積む → B 前進」は
-    ペルソナの通知ロックの内側で一続きに行い、即時配送はロックを離してから
+    ペルソナの通知ロックの内側で一続きに行い、即時送信はロックを離してから
     行う。理由と順序の規約は :func:`_push_section_diffs` と
     :meth:`HeadPipeline.notify_lock_for`
     (docs/issues/head_diff_notification_duplicate_delivery.md ケース 1)。
@@ -440,16 +440,16 @@ def _push_section_diffs(
 
     「検出 → DB 記録 (execution_ledger の outbox) に積む → B 前進」はペルソナの通知ロック
     (:meth:`HeadPipeline.notify_lock_for`) の内側で一続きに行う。並べないと、
-    Pulse の頭 (Beat ロック保持) と別ペルソナの入室処理 (移動の配送ハンドラ、
+    Pulse の頭 (Beat ロック保持) と別ペルソナの入室処理 (移動の送信ハンドラ、
     Beat ロックは取らない — saiverse/dynamic_state.on_building_entered) が同じ
     古い B から同じ変化を見つけ、outbox に二行積む
     (docs/issues/head_diff_notification_duplicate_delivery.md ケース 1)。
 
-    即時配送 (``flush_pending_for_persona``) は**ロックを離してから**行う。
-    配送はプロセス全体で一本の非再入ロック (``ExecutionLedger._delivery_lock``)
-    を取り、入室処理はそのロックを握った配送ハンドラの中からこのペルソナの検知に
-    入ってくる。通知ロックを握ったまま配送に入ると「入室側の配送は通知ロックを
-    待ち、こちらは配送ロックを待つ」でデッドロックする。
+    即時送信 (``flush_pending_for_persona``) は**ロックを離してから**行う。
+    送信処理はプロセス全体で一本の非再入ロック (``ExecutionLedger._delivery_lock``)
+    を取り、入室処理はそのロックを握った送信ハンドラの中からこのペルソナの検知に
+    入ってくる。通知ロックを握ったまま送信処理に入ると「入室側の送信処理は通知ロックを
+    待ち、こちらは送信ロックを待つ」でデッドロックする。
     """
     ledger = manager.execution_ledger
     try:
@@ -458,10 +458,10 @@ def _push_section_diffs(
                 ledger, pipeline, ctx, building_id, only_sections=only_sections,
             )
     except Exception:
-        # execution_ledger に積んだ後の B 前進で落ちた回も、積んだ分は即時配送してから
+        # execution_ledger に積んだ後の B 前進で落ちた回も、積んだ分は即時送信してから
         # 例外を返す — 旧実装 (mark_applied(deliver=True)) は B 前進より先に
-        # 配っていたので、ここで配送を飛ばすと退行になる。何も積んでいない回の
-        # 配送は pending を見て対象なし (no-op) になるだけ。
+        # 送信していたので、ここで送信を飛ばすと退行になる。何も積んでいない回の
+        # 送信は pending を見て対象なし (no-op) になるだけ。
         _deliver_queued_notifications(ledger, ctx.persona_id)
         raise
 
@@ -471,12 +471,12 @@ def _push_section_diffs(
 
 
 def _deliver_queued_notifications(ledger: Any, persona_id: str) -> None:
-    """通知ロックの外で、DB 記録 (execution_ledger) に積んだ知らせを即時配送する。
+    """通知ロックの外で、DB 記録 (execution_ledger) に積んだ通知を即時送信する。
 
-    適用は commit 済みなので、配送の失敗は pending に残って検証処理 / 回復 tick が
-    引き継ぐ (ExecutionLedger.mark_applied の deliver=True と同じ扱い)。配送
+    適用は commit 済みなので、送信の失敗は pending に残って検証処理 / 回復 tick が
+    引き継ぐ (ExecutionLedger.mark_applied の deliver=True と同じ扱い)。送信
     ハンドラの内側 (入室処理) から呼ばれた回は、ledger 側の再入検知によって保留に
-    回り、外側の配達の後に配る。
+    回り、外側の送信の後に送信する。
     """
     try:
         ledger.flush_pending_for_persona(persona_id)
@@ -495,13 +495,13 @@ def _queue_section_diffs_locked(
     *,
     only_sections: set[str] | None = None,
 ) -> bool:
-    """通知ロックの内側で「検出 → outbox 積み (配送はしない) → B 前進」を行う。
+    """通知ロックの内側で「検出 → outbox 積み (送信はしない) → B 前進」を行う。
 
     呼び出し側 (:func:`_push_section_diffs`) が通知ロックを握っていること。
-    配送 (``deliver=True`` / ``flush_pending_for_persona``) はここでは行わない。
+    送信 (``deliver=True`` / ``flush_pending_for_persona``) はここでは行わない。
 
     Returns:
-        outbox に 1 行以上積んだら True (呼び出し側が即時配送する)。
+        outbox に 1 行以上積んだら True (呼び出し側が即時送信する)。
     """
     labels, detected = pipeline.flush_diffs(
         ctx, all_sections=True, advance=False, only=only_sections, compact=True,
@@ -511,7 +511,7 @@ def _queue_section_diffs_locked(
 
     deliverable = [label for label in labels if label.deliver]
     if not deliverable:
-        # 検知だけのラベル (deliver=False) しか無い回。配送する文が無いので execution_ledger は
+        # 検知だけのラベル (deliver=False) しか無い回。送信する文が無いので execution_ledger は
         # 通さず、基準だけ新しい状態へ進める — 進めないと以後の差分が古い基準との
         # 比較になって出なくなる (部屋替え時の同席者がこれ)。検知した Section を
         # まとめて一回で進める (Section ごとに DB を往復しない)。
@@ -548,8 +548,8 @@ def _queue_section_diffs_locked(
             }
             for label in deliverable
         ]
-        # deliver=False: 積むだけ。配送は呼び出し側が通知ロックを離してから
-        # 行う (_push_section_diffs の docstring — ロックの中で配るとデッドロック)。
+        # deliver=False: 積むだけ。送信は呼び出し側が通知ロックを離してから
+        # 行う (_push_section_diffs の docstring — ロックの中で送信するとデッドロック)。
         ledger.mark_applied(
             execution_id,
             result={"labels": len(deliverable), "sections": sorted(detected.keys())},
@@ -557,7 +557,7 @@ def _queue_section_diffs_locked(
             deliver=False,
         )
     except Exception:
-        # 配送予約に失敗 = 通知は届いていない。B は据え置き (次回 flush で再検出)。
+        # 送信予約に失敗 = 通知は届いていない。B は据え置き (次回 flush で再検出)。
         LOGGER.exception(
             "head_pipeline: failed to queue diff notifications via ledger "
             "persona=%s (labels left for retry)", ctx.persona_id,
@@ -570,8 +570,8 @@ def _queue_section_diffs_locked(
     # 移った、2026-09-07) ので、基準だけ進めて次の差分に備えればよい。
     # 前進も通知ロックの内側 — ロックを離すのは B が進んだ後なので、次に来た
     # 処理はこの変化を見つけない。検知した Section はまとめて一回で進める —
-    # 入室の配送ハンドラから来た回は execution_ledger の配送ロックを握ったままなので、Section
-    # ごとに DB を往復すると他ペルソナの配送まで待たせる。
+    # 入室の送信ハンドラから来た回は execution_ledger の送信ロックを握ったままなので、Section
+    # ごとに DB を往復すると他ペルソナの送信まで待たせる。
     pipeline.advance_last_notified_many(ctx.persona_id, detected)
 
     LOGGER.info(
@@ -642,7 +642,7 @@ def inject_copresence_recall(
 ) -> None:
     """いま同席している相手との過去会話・Memopedia を知覚バッファへ push する。
 
-    呼ばれるのは Pulse の頭ただ一箇所 (``sea.runtime.SEARuntime.
+    呼ばれるのは Pulse の頭ただ一箇所 (``sea.runtime.SEARuntime.\
     _run_meta_user_locked`` の、建物発言の取り込みの直後・知覚の消費の直前)。
     「目を覚ましたときに隣に居る相手のことを思い出す」形で、``manager.occupants``
     の**いまの**顔ぶれを見る。
@@ -664,9 +664,9 @@ def inject_copresence_recall(
     Pulse の頭で発火させれば、同じ Pulse が同席者を見て同じ Pulse で消費するので
     どちらも構造的に消える (docs/issues/perception_state_pushed_at_event_time.md)。
 
-    【縁の記憶が要る理由 (2026-09-07 の同日追記)】発火の条件が「同席している」と
+    【状態変化 (エッジ) の記憶が要る理由 (2026-09-07 の同日追記)】発火の条件が「同席している」と
     いう**状態**になったので、そのままだと同席中は毎 Pulse 事前チェックを通過しうる (隣で
-    黙っている相手は直近の文脈に痕跡が無いため事前チェックを通過し続ける)。旧実装が
+    黙っている相手は直近のコンテキストに痕跡が無いため事前チェックを通過し続ける)。旧実装が
     「入室」という一回きりの出来事に紐づいていた性質を、上の「試み済み」の記憶で
     復元する。
 
@@ -678,9 +678,9 @@ def inject_copresence_recall(
     によって印の無い ``persona_recall`` が遺物として破棄されるので、
     掃除は再起動後の最初の消費で自動的に済む (手動の掃除は要らない)。
 
-    Note システム完成までの繋ぎ実装であることは変わらない (配送保証は無い)。
+    Note システム完成までの繋ぎ実装であることは変わらない (到達保証は無い)。
 
-    【再会時の事前チェック (2026-09-05, v0.3.9)】相手が直近の文脈に居るあいだは想起しない
+    【再会時の事前チェック (2026-09-05, v0.3.9)】相手が直近のコンテキストに居るあいだは想起しない
     (:meth:`HistoryManager.should_recall_persona`)。この繋ぎ実装はガード処理を呼ばないまま
     出荷されていたため、ずっと会話している相手にも移動のたびに「過去会話 6 件
     (各 2,000 字) + 相手の Memopedia 個人ページ全文」が積まれ、本番で知覚
@@ -693,8 +693,8 @@ def inject_copresence_recall(
     Pulse の頭が同じ同席を新顔としてやり直す (何も失われない)。
 
     想起本文の組み立て (新顔の判定 + ガード処理 + 本文の生成) は
-    :func:`_compose_copresence_recalls` が持ち、ここは戻りを push するだけの
-    外装 — プレビューが「試み済み」の記憶を汚さずに同じ本文を組めるようにする
+    :func:`_compose_copresence_recalls` が持ち、ここは戻り値を push するだけの
+    薄いラッパー — プレビューが「試み済み」の記憶を汚さずに同じ本文を組めるようにする
     ための分割 (2026-09-07、
     docs/issues/perception_state_pushed_at_event_time.md 直し方 8)。
     """
@@ -740,7 +740,7 @@ def _compose_copresence_recalls(
         return []
     sai_mem = getattr(persona, "sai_memory", None)
     if sai_mem is None or not sai_mem.is_ready():
-        # 「試み済み」を刻まずに戻る — 刻むと、起動直後の未 ready の一回で
+        # 「試み済み」を記録せずに戻る — 記録すると、起動直後の未 ready の一回で
         # その同席まるごとの想起が永久に飛ぶ。
         LOGGER.debug(
             "head_pipeline: SAIMemory not ready, skipping copresence recall "
@@ -813,7 +813,7 @@ def _compose_copresence_recalls(
         if not recall_text:
             continue
 
-        # 同席の印を metadata に刻む。未消費バッファの回収
+        # 同席の印を metadata に記録する。未消費バッファの回収
         # (sai_memory/room_state.reclaim_pending_perceptions — §11-2 規則
         # 3(c)) は、この印が無い persona_recall を旧方式 (移動の瞬間に積む、
         # 2026-09-07 退役) の遺物として捨てる。相手の ID は診断とプレビュー
@@ -835,15 +835,15 @@ def _compose_copresence_recalls(
 def _should_recall_on_enter(
     history_manager: Any, occupant_id: Any, occupant_kind: Any = None
 ) -> bool:
-    """再会時の想起ガード処理。直近の文脈に相手が居るなら想起しない。
+    """再会時の想起ガード処理。直近のコンテキストに相手が居るなら想起しない。
 
     判定の本体は :meth:`HistoryManager.should_recall_persona` (直近 20 メッセージに
     相手の痕跡 — metadata.with / audience / persona_id — があれば False)。ここは
     アダプター実装からその判定メソッドを呼び出すだけ。``occupant_kind`` は同席者の種別
     "persona" | "user" — ユーザー発言は id を持たない形 (with=["user"]) で
-    履歴に刻まれるため、ユーザー相手の照合には種別が要る (2026-09-06)。
+    履歴に記録されるため、ユーザー相手の照合には種別が要る (2026-09-06)。
 
-    判定自体が失敗したときは想起する側に倒す (= 従来挙動)。この事前チェックは想起の量を
+    判定自体が失敗したときは想起する側へフォールバックする (= 従来挙動)。この事前チェックは想起の量を
     抑えるための最適化であり、想起そのものが主機能であるため、判定エラーで再会の記憶を静かに
     失わせるより、例外を記録したうえで従来どおり積む方が損失が小さい。
     """
@@ -865,9 +865,9 @@ def _detect_room_state_changes(
 ) -> None:
     """部屋の様子の照合を走らせ、出た予定 (置き直し / 積み) を実行する。
 
-    照合の計算そのものは :func:`_plan_room_state_change` が持ち、ここは戻りを
-    書き込みに変えるだけの外装 — プレビューが同じ計算を書き込み抜きで使える
-    ようにするための分割で、実配送側の挙動は分割前と同じ
+    照合の計算そのものは :func:`_plan_room_state_change` が持ち、ここは戻り値を
+    書き込み処理へ渡すだけの薄いラッパー — プレビューが同じ計算を書き込み抜きで使える
+    ようにするための分割で、実際の反映側の挙動は分割前と同じ
     (2026-09-07、docs/issues/perception_state_pushed_at_event_time.md 直し方 8)。
     """
     plan = _plan_room_state_change(
@@ -912,16 +912,16 @@ def _plan_room_state_change(
       部屋の差分機構はこの照合一本 (アイテムの中身・絵ごと届く)。
     - 部屋の様子が提示のどこにも見えなければ、全文を提示の最古端へ置き直す
       (自己回復 — 先頭 = 背景)。head の部屋描画の退役後、起動直後の
-      ブートストラップ (§6-3) と Chronicle 無効ペルソナの窓絞り、想定外の欠損区間
-      すべての受け皿がここ。
+      ブートストラップ (§6-3) と Chronicle 無効ペルソナの提示窓の絞り込み、想定外の欠損区間
+      すべてのフォールバック先がここ。
 
     ``model_key`` は**その回の実行 model** — Chronicle 無効ペルソナの窓判定は
     (ペルソナ, model) ごとの提示窓で行うので、提示側と同じ model の窓を見ない
     と「提示では部屋が窓の外なのに自己回復が発火しない」がねじれる。None は
     標準 model (``persona.model``) の窓。
 
-    world の読み (開いている文書の読み込み込み) を伴うので、失敗はすべて
-    WARN + 続行 (呼び出し側で包む)。ペルソナが ``building_id`` に居ない回
+    world 状態の読み取り (開いている文書の読み込みを含む) を伴うので、失敗はすべて
+    WARN + 続行 (呼び出し側で例外を捕捉する)。ペルソナが ``building_id`` に居ない回
     (照合対象の部屋が現在地でない) は何もしない。束の組成の間に別スレッド
     (ユーザー操作の移動 API 等) が現在地を変えた回も、積む直前の再確認で
     スキップする (次の検知が現在地でやり直す) — 競合の窓は「再確認から DB 書き込み
@@ -1012,7 +1012,7 @@ def _plan_room_state_change(
         return None
     if latest is None:
         # 窓に見える束が一枚も無い = 提示に部屋が無い (ブートストラップと、
-        # Chronicle 無効の窓絞りで運搬役が落ちた形を含む)。窓が解決できない
+        # Chronicle 無効の提示窓の絞り込みで運搬役が窓から外れた状態を含む)。窓が解決できない
         # 回は上のスキップ分岐で既に抜けている。
         return {
             "action": "reseat",
@@ -1045,10 +1045,10 @@ def _presentation_anchor_id(
 ) -> Optional[str]:
     """(ペルソナ, 実行 model) の提示窓の起点 (anchor)。読めなければ None。
 
-    Chronicle 無効ペルソナの窓絞りの判定に使う。窓は (ペルソナ, model) ごと
+    Chronicle 無効ペルソナの提示窓の絞り込み判定に使う。窓は (ペルソナ, model) ごと
     なので、``model_key`` にはその回の実行 model を渡す (None は標準 model =
     ``persona.model`` の窓)。``persist_advance=False`` は読みだけの解決
-    (keepalive / preview と同じ口) — 行は触らない。
+    (keepalive / preview と同じ読み取り経路) — 行は触らない。
     """
     try:
         runtime = manager.sea_runtime
@@ -1281,7 +1281,7 @@ def render_head_messages(
             raise HeadNotReadyError(ctx.persona_id, ctx.model_key, "capture", missing)
 
         # 2) persist readiness: pin した版までの保存が未確認なら再試行し、
-        #    それでもダメなら止める (restart で旧 head に黙ってロールバック
+        #    それでもダメなら止める (restart で旧 head へサイレントにロールバック
         #    する状態のまま応答を確定させない)。
         pinned_version = pinned.snapshot_version if pinned is not None else 0
         if not pipeline.ensure_persisted(

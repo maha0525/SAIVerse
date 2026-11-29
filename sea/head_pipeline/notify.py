@@ -18,9 +18,9 @@ issue: docs/issues/head_mutation_notification_gap.md — head の元データ
   断片」が得られる。**別文面を書かない** — 書き分けた瞬間からドリフトが始まる。
   Memopedia は ``capture_mutation(ctx, page_ids)`` で対象ページだけを撮り、head と
   共通の項目描画を使う (2026-10-18)。全索引は送らず、既読基準もページ別に合成する。
-- **配送は outbox 経由** (execution_ledger): begin_execution →  mark_running →
+- **通知の送信は outbox 経由** (execution_ledger): begin_execution →  mark_running →
   mark_applied(outbox_items=[perception.push], deliver=False) → 通知ロックを
-  離してから flush_pending_for_persona で即時配送。知覚バッファ →
+  解放してから flush_pending_for_persona で即時送信。知覚バッファ →
   SAIMemory は persona 共有の履歴ストリームなので、push は全 Session の窓に届く。
 - **push 確定後に B (last_notified) を該当 section だけ全 Session 行で前進**
   (:meth:`HeadPipeline.advance_last_notified`)。前進させないと backstop
@@ -35,7 +35,7 @@ issue: docs/issues/head_mutation_notification_gap.md — head の元データ
   B を見ずに必ず出るので、二通り届く (issue で受け入れた残り)。
 
 通知は世界の副作用であってツール本体の結果ではない — 本モジュールのヘルパーは
-失敗しても例外を呼び出し元に伝播させない (WARN に落とす)。
+失敗しても例外を呼び出し元に伝播させない (WARN ログ出力にとどめる)。
 """
 from __future__ import annotations
 
@@ -74,12 +74,12 @@ def notify_head_mutation(
     (head と同一の断片)。render が None (例: memopedia_index の opt-in OFF) の
     場合は通知しない — head に無いものの変化は通知対象外。
 
-    配送は ``manager.execution_ledger`` の outbox (target='perception.push')。
+    通知の送信は ``manager.execution_ledger`` の outbox (target='perception.push')。
     execution_ledger は SAIVerseManager が無条件に構築するので、execution_ledger なしの直接 push 経路は
     持たない (2026-09-28 監査で撤去)。積んだ後、B (last_notified) を該当
     section だけ全 Session 行で前進させる。Memopedia は ``page_ids`` の項目だけを
     撮影・描画し、別ページの未通知変更を残して既読基準へ合成する。撮影から B 前進まではペルソナの
-    通知ロックの内側、execution_ledger の即時配送はロックの外 (モジュール docstring)。
+    通知ロックの内側、execution_ledger の即時送信はロックの外 (モジュール docstring)。
 
     本関数は決して raise しない (通知の失敗はツール本体の成功を壊さない)。
     """
@@ -125,8 +125,8 @@ def _notify_head_mutation_inner(
     # 同じ古い B から同じ変化を見て、ツール側の知らせと変化の知らせの両方が
     # 届く (docs/issues/head_diff_notification_duplicate_delivery.md ケース 1)。
     # 撮影もロックの内側 — 外で撮ると、古い撮影で B を進める余地が残る。
-    # execution_ledger の即時配送はロックを離してから (下) — ロックの中で配ると、配送ロックを
-    # 握った入室処理とデッドロックする (HeadPipeline.notify_lock_for)。
+    # execution_ledger の即時送信はロックを解放してから (下) — ロックの中で送信すると、送信ロックを
+    # 保持した入室処理とデッドロックする (HeadPipeline.notify_lock_for)。
     try:
         with pipeline.notify_lock_for(persona_id):
             queued = _capture_and_queue_locked(
@@ -135,13 +135,13 @@ def _notify_head_mutation_inner(
                 page_ids=page_ids,
             )
     except Exception:
-        # execution_ledger に積んだ後の B 前進で落ちた回も、積んだ分は即時配送してから
-        # 例外を返す (旧実装は B 前進より先に配っていた — integration と同じ扱い)。
+        # execution_ledger に積んだ後の B 前進で失敗した回も、積んだ分は即時送信してから
+        # 例外を返す (旧実装は B 前進より先に送信していた — integration と同じ扱い)。
         _deliver_queued_notifications(ledger, persona_id)
         raise
 
     if queued:
-        # 適用は commit 済み。配送の失敗は pending に残って検証処理 / 回復 tick が
+        # 適用は commit 済み。送信の失敗は pending に残って検証処理 / 回復 tick が
         # 引き継ぐ (ExecutionLedger.mark_applied の deliver=True と同じ扱い)。
         _deliver_queued_notifications(ledger, persona_id)
 
@@ -156,10 +156,10 @@ def _capture_and_queue_locked(
     operation_label: str,
     page_ids: tuple[str, ...],
 ) -> bool:
-    """通知ロックの内側で「撮影 → 積む (execution_ledger は配送しない) → B 前進」を行う。
+    """通知ロックの内側で「撮影 → 積む (execution_ledger での送信は行わない) → B 前進」を行う。
 
     Returns:
-        execution_ledger の outbox に積んだら True (呼び出し側がロックの外で即時配送する)。
+        execution_ledger の outbox に積んだら True (呼び出し側がロックの外で即時送信する)。
         何も積まなかった回 (render が空) は False。
     """
     if section_name == "memopedia_index":
@@ -185,7 +185,7 @@ def _capture_and_queue_locked(
         MUTATION_NOTIFY_KIND, idempotency_key=None, persona_id=persona_id,
     )
     ledger.mark_running(execution_id)
-    # deliver=False: 積むだけ。配送は呼び出し側が通知ロックを離してから。
+    # deliver=False: 積むだけ。送信は呼び出し側が通知ロックを解放してから。
     ledger.mark_applied(
         execution_id,
         result={"section": section_name, "operation": operation_label},
@@ -231,8 +231,8 @@ def notify_head_mutation_from_tool_context(
     """ツール実行中の contextvars から persona / manager を解決して通知する。
 
     各 memory 系スペル (builtin_data/tools/memory_*.py) の成功 return 直前から
-    呼ぶ薄い便宜口。persona が解決できない環境
-    (CLI 直叩き / persona 未ロードの fallback adapter 経路) は黙って skip する
+    呼ぶ薄いヘルパー関数。persona が解決できない環境
+    (CLI 直叩き / persona 未ロードの fallback adapter 経路) はエラーを出さずにスキップする
     — その環境には届け先の窓が無い。決して raise しない。
     """
     try:

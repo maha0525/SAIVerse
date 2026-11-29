@@ -7,7 +7,7 @@
 - ``layer``: 'fact' = 生ログごと続いている / 'digest' = あらすじ・メモリ経由で
   知っているだけ。
 - ``anchor_message_id``: 分岐点の messages.id。NULL = 親スレッド丸ごと継承。
-- 記録は LLM なしの機械操作。消費 (グラフをどう辿るか) は後続 wave の領分で、
+- 記録は LLM なしの機械操作。消費 (グラフをどう辿るか) は後続 wave の担当範囲で、
   本モジュールは構造と記録・列挙だけを持つ。
 
 storage.py の流儀に合わせ、conn を第一引数に取る素朴な関数群で構成する。
@@ -29,7 +29,7 @@ THREAD_EDGE_LAYERS = ("fact", "digest")
 
 
 def init_continuity_tables(conn: sqlite3.Connection) -> None:
-    """thread_edges テーブルを用意する。冪等。"""
+    """thread_edges テーブルを用意する。再実行しても安全 (冪等)。"""
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS thread_edges (
@@ -116,10 +116,10 @@ def add_thread_edge(
     トランザクションで不可分にする (書き込み予約ロックを先に取り、他接続の
     書き込みは commit まで待たされる = 検査が必ず最新の確定状態を見る)。
     これ無しでは、検査と INSERT の間に他接続の書き込みが滑り込むと A→B と
-    B→A が両方通って永続循環が成立する。呼び手が既にトランザクション中
-    (``conn.in_transaction``) なら BEGIN も commit も発行せず呼び手に委ねる。
+    B→A が両方通って永続循環が成立する。呼び出し元が既にトランザクション中
+    (``conn.in_transaction``) なら BEGIN も commit も発行せず呼び出し元に委ねる。
     ロック競合 (``sqlite3.OperationalError: database is locked``) はそのまま
-    送出する (呼び手の再試行の領分)。
+    送出する (呼び出し元の再試行の責務)。
     """
     if layer not in THREAD_EDGE_LAYERS:
         raise ValueError(
@@ -144,8 +144,8 @@ def add_thread_edge(
     if origin is not None and not isinstance(origin, str):
         raise ValueError(f"origin must be a string or None, got: {origin!r}")
     # meta は dict | None、キーは str 限定。非 dict も json.dumps は通るが、
-    # 読み手 (_row_to_edge) が dict 以外を黙って捨てるため「書けたのに読めない」
-    # 行になる。int / bool のキーも json.dumps が "1" / "true" へ黙って
+    # 読み取り側 (_row_to_edge) が dict 以外をサイレントに無視するため「書けたのに読めない」
+    # 行になる。int / bool のキーも json.dumps がサイレントに "1" / "true" へ
     # 文字列化し、読み込み結果が書いた内容と食い違う — どちらも入口で拒否する。
     if meta is not None:
         if not isinstance(meta, dict):

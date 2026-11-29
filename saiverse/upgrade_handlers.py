@@ -99,7 +99,8 @@ def _insert_upgrade_notification(persona_id: str) -> None:
     """ペルソナへアップデート検知通知を届ける (知覚バッファ経由・一度きり)。
 
     W14 (perception_buffer.md §10.6) で event_message 直挿しから知覚バッファ
-    (kind='world_state') へ移送した。冪等は upgrade_id の二段照合:
+    (kind='world_state') へ移送した。再実行時の重複防止 (冪等制御) は
+    upgrade_id の二段照合:
 
     - legacy: 移送前に messages へ直挿しされた行 (metadata.upgrade_id)。
     - DB 記録: 知覚バッファの全行 (未消費 + 消費済み — 消費済み行も残るので、
@@ -438,7 +439,7 @@ def _v0_3_0_dev4_retired_autonomy_selected_playbook(*, session: "Session", city)
 # ---- v0.3.0.dev5: 旧ファイル形式ログの自動取り込み ----
 
 def _v0_3_0_dev5_building_log_import(*, session: "Session", city) -> None:
-    """旧 log.json の取り込みは毎起動の検算が引き受けたので、ここでは何もしない。
+    """旧 log.json の取り込みは毎起動の検証処理が引き受けたので、ここでは何もしない。
 
     かつてはこのハンドラが取り込みを走らせていた。今は
     ``manager/initialization.py`` の ``_check_legacy_building_log_import`` が
@@ -448,11 +449,11 @@ def _v0_3_0_dev5_building_log_import(*, session: "Session", city) -> None:
     - **確定の境界がずれる**: SQLite は最外周の SAVEPOINT を RELEASE した時点で
       確定する。このハンドラの SAVEPOINT が最外周になると、取り込みは枠組みの
       commit を待たずに確定し、後続ハンドラの失敗で巻き戻せなくなる
-      (バージョンだけ刻まれない状態と食い違う。2026-08-16 Codex 指摘)。
-    - **一度きり**: バージョンを刻んだ後は二度と走らない。漏れの再試行は
-      毎起動の検算が持つ方が確実。
+      (バージョンだけ更新されない状態と食い違う。2026-08-16 Codex 指摘)。
+    - **一度きり**: バージョンを記録した後は二度と走らない。漏れの再試行は
+      毎起動の検証処理が持つ方が確実。
 
-    エッジ自体は残す (0.3.0.dev4 → 0.3.0.dev5 の連なりを切らないため)。
+    エッジ自体は残す (0.3.0.dev4 → 0.3.0.dev5 の遷移を切らないため)。
     """
     del session, city
 
@@ -519,7 +520,7 @@ def _serialize_playbook_row(row) -> dict:
 def _collect_current_playbook_names_strict() -> Set[str]:
     """現行のファイル Playbook 名集合を、読み込み失敗ゼロを条件に取得する。
 
-    全置き換えは一回きりの破壊操作なので、壊れたファイルを黙ってスキップする
+    全置き換えは一回きりの破壊操作なので、壊れたファイルをエラーを出さずにスキップする
     毎起動 sync の寛容さをここでは使わない — 一部のファイルが読めない状態で
     名前集合を「現行の全量」として削除に使うと、壊れていた分の Playbook と
     その permission 行が欠けたまま確定し、以後の sync でも復元されないため。
@@ -567,8 +568,8 @@ def replace_all_playbooks(
        あれば例外で止める (集合が不完全なまま削除すると、壊れていた分が欠けて
        確定するため)。0 件でも例外で止める — sync が何も再取り込みできない
        環境で全削除すると Playbook ゼロの世界になるため。
-    3. 全行の全カラムを JSON でバックアップし、再読み込みして行数を検算。
-       書き込み失敗・検算失敗は例外で止め、削除には進まない。
+    3. 全行の全カラムを JSON でバックアップし、再読み込みして行数を検証。
+       書き込み失敗・検証失敗は例外で止め、削除には進まない。
     4. playbooks 全行 DELETE。
     5. playbook_permission から、現行ファイル名集合に無い playbook_name の行を
        DELETE (退役名の許可行の掃除。現行名は名前参照なので再取り込み後も効く)。
@@ -640,7 +641,7 @@ def replace_all_playbooks(
     backup_path.write_text(
         json.dumps(serialized, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    # 再読み込み検算 — 破損したバックアップを頼りに削除へ進まない
+    # 再読み込み検証 — 破損したバックアップを頼りに削除へ進まない
     restored = json.loads(backup_path.read_text(encoding="utf-8"))
     if len(restored) != len(rows):
         raise RuntimeError(
@@ -668,7 +669,7 @@ def _v0_3_0_dev6_playbook_wholesale_replacement(*, session: "Session", city) -> 
     """v0.3.0.dev6 City エッジ: Playbook 全置き換え。
 
     playbooks テーブルは City 単位でなく DB 全体 (public scope) のため、多 City
-    DB では 2 巡目以降が「0 行 no-op」に落ちる (冪等)。
+    DB では 2 巡目以降が「0 行 no-op」になる (再実行しても安全 / 冪等)。
     """
     del city
     replace_all_playbooks(session)
@@ -878,7 +879,7 @@ HANDLERS: List[UpgradeHandler] = [
         ),
     ),
     # ---- v0.3.0: リリースの空エッジ (2026-09-01) ----
-    # dev6 と 0.3.0 の間にデータ移行は無いが、鎖にエッジが無いと dev6 の世界が
+    # dev6 と 0.3.0 の間にデータ移行は無いが、version chain にエッジが無いと dev6 の世界が
     # 0.3.0 起動時に version chain エラーで止まる (リリース必須作業 —
     # docs/handoff/2026-08-30_release_sweep_checklist.md §6)。
     UpgradeHandler(
@@ -1076,7 +1077,7 @@ HANDLERS: List[UpgradeHandler] = [
     # ---- v0.3.11 ----
     # 新テーブル (sluice_skipped_spans / sluice_candidate_memos) と memos の
     # 追加列 (event_date / origin) は、ペルソナ読み込み時に adapter が毎回
-    # 冪等に用意する (v0.2 の遅延初期化の教訓) — 更新の鎖に移行は要らない。
+    # 再実行しても安全な形 (冪等) で用意する (v0.2 の遅延初期化の教訓) — 更新チェーン (version chain) に移行は要らない。
     UpgradeHandler(
         name="city_noop_v0_3_11",
         scope="city",
@@ -1094,8 +1095,8 @@ HANDLERS: List[UpgradeHandler] = [
         description="Empty release edge 0.3.10 -> 0.3.11 (per-persona schema is ensured eagerly at adapter load; no world-DB migration).",
     ),
     # ---- v0.3.12 ----
-    # 知覚の二水位列の削除は migrate.py の KNOWN_COLUMN_DROPS が、部屋 ID の
-    # 付け替えは起動時の building_id_repair が担う — 更新の鎖に移行は要らない。
+    # 知覚の 2 つの閾値列 (watermarks) の削除は migrate.py の KNOWN_COLUMN_DROPS が、部屋 ID の
+    # 付け替えは起動時の building_id_repair が担う — 更新チェーン (version chain) に移行は要らない。
     UpgradeHandler(
         name="city_noop_v0_3_12",
         scope="city",
@@ -1114,7 +1115,7 @@ HANDLERS: List[UpgradeHandler] = [
     ),
     # ---- v0.3.13 ----
     # このバージョンの DB 変更は Building.ITEM_DISPLAY_LIMIT の追加 1 本だけ (additive)。
-    # 追加列は migrate.py が既存 DB に足すので、更新の鎖に移行は要らない。
+    # 追加列は migrate.py が既存 DB に足すので、更新チェーン (version chain) に移行は要らない。
     UpgradeHandler(
         name="city_noop_v0_3_13",
         scope="city",
@@ -1134,7 +1135,7 @@ HANDLERS: List[UpgradeHandler] = [
     # ---- v0.3.14 ----
     # このバージョンの DB 変更は追加列のみ (言語設定 CITY.LANGUAGE / AI.LANGUAGE、
     # 反射判断 AI.REFLEX_JUDGMENT_MODEL ほか)。追加列は migrate.py が既存 DB に
-    # 足すので、更新の鎖に移行は要らない。
+    # 足すので、更新チェーン (version chain) に移行は要らない。
     UpgradeHandler(
         name="city_noop_v0_3_14",
         scope="city",
@@ -1193,7 +1194,7 @@ HANDLERS: List[UpgradeHandler] = [
     # リアルタイム情報の全体トグル AI.REALTIME_INFO_ENABLED を項目別の 2 列へ
     # 分けた変更は全書換パス (_migrate_realtime_info_to_item_toggles が旧値を
     # 引き継ぐ)。建物の削除の残骸の付け替えは起動時の片付けが行う。
-    # どれも更新の鎖で行う移行ではないので、このバージョンの辺は空。
+    # どれも更新チェーン (version chain) で行う移行ではないので、このバージョンのエッジは空。
     UpgradeHandler(
         name="city_noop_v0_3_17",
         scope="city",
@@ -1212,7 +1213,7 @@ HANDLERS: List[UpgradeHandler] = [
     ),
     # ---- v0.3.18 ----
     # このバージョンはモデル定義 (builtin_data/models/) と画像生成ツールの変更だけで、DB の
-    # 変更も更新の鎖で行う移行も無いので、このバージョンの辺は空。
+    # 変更も更新チェーン (version chain) で行う移行も無いので、このバージョンのエッジは空。
     UpgradeHandler(
         name="city_noop_v0_3_18",
         scope="city",
@@ -1231,8 +1232,8 @@ HANDLERS: List[UpgradeHandler] = [
     ),
     # ---- v0.3.19 ----
     # このバージョンは更新プログラム (scripts/update_engine.py) と画面の修正、モデル定義の
-    # 追加 (GPT-6.1 Sol の Codex 版) だけで、DB の変更も更新の鎖で行う移行も無いので、
-    # このバージョンの辺は空。
+    # 追加 (GPT-6.1 Sol の Codex 版) だけで、DB の変更も更新チェーン (version chain) で行う移行も無いので、
+    # このバージョンのエッジは空。
     UpgradeHandler(
         name="city_noop_v0_3_19",
         scope="city",
@@ -1251,7 +1252,7 @@ HANDLERS: List[UpgradeHandler] = [
     ),
     # ---- v0.3.20 ----
     # このバージョンは導入まわり (setup.bat / setup.sh と、そこから呼ぶスクリプト) と起動時の
-    # 確認の修正だけで、DB の変更も更新の鎖で行う移行も無いので、このバージョンの辺は空。
+    # 確認の修正だけで、DB の変更も更新チェーン (version chain) で行う移行も無いので、このバージョンのエッジは空。
     UpgradeHandler(
         name="city_noop_v0_3_20",
         scope="city",
@@ -1270,8 +1271,8 @@ HANDLERS: List[UpgradeHandler] = [
     ),
     # ---- v0.3.21 ----
     # このバージョンは不具合の修正と画面の調整、使われていない API の撤去だけで
-    # (PR #346〜#370 とアドオンのカタログの修正)、DB の変更も更新の鎖で行う移行も
-    # 無いので、このバージョンの辺は空。
+    # (PR #346〜#370 とアドオンのカタログの修正)、DB の変更も更新チェーン (version chain) で行う移行も
+    # 無いので、このバージョンのエッジは空。
     UpgradeHandler(
         name="city_noop_v0_3_21",
         scope="city",
@@ -1292,8 +1293,8 @@ HANDLERS: List[UpgradeHandler] = [
     # このバージョンはアドオンカタログの「導入時の質問と、アドオン専用の Python 環境」
     # 一式 (進捗の小窓の立て直し・専用環境の修復の入口・min_saiverse_version の検査を
     # 含む)。DB の schema 変更は無い。アップロードされたファイルの置き場所の移行と、
-    # 記録された絶対パスの書き換えは、冪等な起動時の処理 (saiverse/addon_migrations.py)
-    # で毎回行う形なので、更新の鎖では行わない。よってこのバージョンの辺は空。
+    # 記録された絶対パスの書き換えは、再実行しても安全な (冪等な) 起動時処理 (saiverse/addon_migrations.py)
+    # で毎回行う形なので、更新チェーン (version chain) では行わない。よってこのバージョンのエッジは空。
     UpgradeHandler(
         name="city_noop_v0_3_22",
         scope="city",
@@ -1315,7 +1316,7 @@ HANDLERS: List[UpgradeHandler] = [
     # (#376)、インベントリの詳細表示の修正 (#374)、Gemini 向けのツールのスキーマ変換 (#377)、
     # 反射判断の OpenAI Decisions (#378)、Codex の診断ログ (#371)。DB の変更は入退室ログの
     # 表示設定の列 (user_settings / building の SHOW_MOVEMENT_NOTICES) だけで、これは
-    # migrate.py が起動時に足す。更新の鎖で行う移行は無いので、このバージョンの辺は空。
+    # migrate.py が起動時に足す。更新チェーン (version chain) で行う移行は無いので、このバージョンのエッジは空。
     UpgradeHandler(
         name="city_noop_v0_3_23",
         scope="city",
@@ -1336,7 +1337,7 @@ HANDLERS: List[UpgradeHandler] = [
     # このバージョンの DB・データの変化は二つ: 想起用埋め込みの EmbeddingGemma 2 への
     # 移行 (#388。既存の記憶は起動時の警告 → 画面からの再計算で移行する) と、SAIMemory の
     # perception_batches への kind / recalled_json 列の追加 (#392。起動時と各入口で
-    # SAIMemory 側が自動で足す)。どちらも更新の鎖では行わないので、このバージョンの辺は空。
+    # SAIMemory 側が自動で足す)。どちらも更新チェーン (version chain) では行わないので、このバージョンのエッジは空。
     UpgradeHandler(
         name="city_noop_v0_3_24",
         scope="city",
@@ -1541,12 +1542,12 @@ HANDLERS: List[UpgradeHandler] = [
     # キーワードの抽出の高速化、バックエンドの受付が止まったときの 500 の解消と記録、
     # エラーで発言が生まれなかった回を部屋の記録に残す、動作中の警告を画面右下に残す、
     # 自端末の Tailscale IP の Origin 許可、お知らせと更新確認の GitHub 待ちの修正。
-    # このバージョンで保存済みのデータが変わる所は二つあるが、どちらもこの鎖の外で行う。
+    # このバージョンで保存済みのデータが変わる所は二つあるが、どちらもこの更新チェーン (version chain) の外で行う。
     #   - saiverse.db の ``runtime_alerts`` 表の追加: 起動時の軽量な移行
     #     (database/migrate.py の ``ensure_runtime_alerts_table``)。
     #   - 各ペルソナの memory.db の検索用ベクトルの変換: ``SAIMemoryAdapter`` の初期化
     #     (docs/intent/vector_binary_storage.md の §4)。
-    # 世界のデータを書き換える処理は無いので、このバージョンの辺は空。
+    # 世界のデータを書き換える処理は無いので、このバージョンのエッジは空。
     UpgradeHandler(
         name="city_noop_v0_3_34",
         scope="city",
@@ -1564,16 +1565,16 @@ HANDLERS: List[UpgradeHandler] = [
         description="Empty release edge 0.3.33 -> 0.3.34 (no world-data changes in the chain).",
     ),
     # ---- v0.3.35 ----
-    # ChatGPT ログインの鍵の期限切れを 401 だけに頼らず判定して更新する修正、チャット画面の
+    # ChatGPT ログインの認証キーの期限切れを 401 だけに頼らず判定して更新する修正、チャット画面の
     # ルームビュー (内装・ペルソナの姿・アイテム、VRM の 3D 表示と口の動き・カメラ操作。
     # 狭い画面での自動切り替えはグローバル設定で選べ、初期設定はオフ)、
     # 停止ボタンで LLM の応答待ちとリトライをすぐ断つ修正とタイムアウト・リトライ上限の統一、
     # アドオン管理のペルソナ別設定の中のパネル枠、アドオンの複合アクションのツール名の修正。
-    # このバージョンで保存済みのデータが変わる所は一つで、この鎖の外で行う。
+    # このバージョンで保存済みのデータが変わる所は一つで、この更新チェーン (version chain) の外で行う。
     #   - saiverse.db の AI 表に ``AVATAR_VRM_PATH`` と ``AVATAR_3D_ENABLED`` の二列が増える:
     #     起動時の軽量な移行 (database/migrate.py の ``try_additive_migration``)。
     #     どちらも NULL を許す列で、既存の行は書き換えない。
-    # 世界のデータを書き換える処理は無いので、このバージョンの辺は空。
+    # 世界のデータを書き換える処理は無いので、このバージョンのエッジは空。
     UpgradeHandler(
         name="city_noop_v0_3_35",
         scope="city",
@@ -1596,9 +1597,9 @@ HANDLERS: List[UpgradeHandler] = [
     # ペルソナ memory.db 個別復元、世代別の削除時解放容量表示・ライトテーマ修正)、Windows で再起動後の
     # コンソール窓に Ctrl+C が届かない不具合の修正、グローバル設定のサーバー再起動のクリーン detached 化と
     # 「全サーバー停止」ボタン追加、再起動後トーストの操作別出し分けと Windows Terminal の終了コード 0 クローズ。
-    # DB スキーマ変更は無く、世界のデータを書き換える処理も無いため、このバージョンの辺は空。
+    # DB スキーマ変更は無く、世界のデータを書き換える処理も無いため、このバージョンのエッジは空。
     # (旧形式の v2 .zip スナップショットはそのまま読め、user_data/database/*.bak* の backups/saiverse_db/ への
-    # 退避は次回の自動バックアップ時に冪等で実行される。)
+    # 退避は次回の自動バックアップ時に再実行しても安全な形 (冪等) で実行される。)
     UpgradeHandler(
         name="city_noop_v0_3_36",
         scope="city",

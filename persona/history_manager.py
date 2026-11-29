@@ -16,11 +16,11 @@ LOGGER = logging.getLogger(__name__)
 
 
 class HistoryStoreUnavailableError(RuntimeError):
-    """厳格モード (``raise_on_error=True``) の履歴読みで、SAIMemory が壊れている。
+    """厳格モード (``raise_on_error=True``) の履歴読み込みで、SAIMemory が壊れている。
 
-    既定の読みはメモリ上の写しへ縮退するが、その写しは空でありうる — 最終防衛
+    既定の読み込みはメモリ上の写しへ縮退するが、その写しは空でありうる — 最終防衛
     ラインのように「読めなかった」と「本当に無い」を区別する呼び出し側には、
-    縮退ではなく例外で伝える (Codex 三巡目 #3)。送出するのは器が **broken**
+    縮退ではなく例外で伝える (Codex 三巡目 #3)。送出するのは保存先が **broken**
     (:func:`memory_store_state`) のときだけ — adapter を持たない / 設定で
     SAIMemory を切っている従来のメモリ上モードは、厳格モードでも従来どおり
     写しを読む (Codex 五巡目 #2)。
@@ -28,14 +28,14 @@ class HistoryStoreUnavailableError(RuntimeError):
 
 
 def memory_store_state(adapter) -> str:
-    """SAIMemory の器の状態を三値で返す。
+    """SAIMemory の保存先の状態を三値で返す。
 
     - ``"absent"``: adapter が無い、または設定で SAIMemory が無効
       (``settings.memory_enabled`` が偽) = 従来のメモリ上モード。厳格モードでも
       写しを読む。
     - ``"ready"``: 接続がある。
     - ``"broken"``: 有効なのに接続が無い (開けなかった / 閉じた)。厳格モードは
-      ここだけ例外にする — 記憶の器が壊れたまま喋らせない。
+      ここだけ例外にする — 記憶の保存先が壊れたまま喋らせない。
 
     ``SAIMemoryAdapter.is_ready`` は ``conn is not None`` で、conn は ``__init__``
     が同期的に張る (非同期の初期化は無い)。conn が None なのは、設定で無効か
@@ -811,15 +811,15 @@ class HistoryManager:
         Returns True if the target has no trace in recent context AND the
         latest entrant event has not already been recalled.
 
-        直近の文脈に相手が居るかは、self.messages の**実形**で照合する
+        直近のコンテキストに相手が居るかは、self.messages の**実形**で照合する
         (2026-09-06 に本番 log で確認 — audience は全ペルソナ log で 0 件、
-        同席を運ぶのは metadata.with):
+        同席を示すのは metadata.with):
 
         - ``metadata.with`` に相手の素の id が居る (自分の発言 = 同席者の id 列 /
           取り込んだ相手の発言 = [相手 id])
         - ユーザー相手 (``target_kind="user"``) のみ: 取り込んだユーザー発言
           (role="user" かつ with に literal "user") — ユーザー発言は id を
-          持たない形で刻まれるため
+          持たない形式で記録されるため
         - ``metadata.audience`` (add_message の heard_by 経路の形) の
           personas / users に相手が居る
         - ``persona_id`` が相手 (旧形式の保険)
@@ -873,7 +873,7 @@ class HistoryManager:
             metadata = msg.get("metadata")
             if not isinstance(metadata, dict):
                 continue
-            # metadata.with — 本番の self.messages で同席を運ぶ実形。
+            # metadata.with — 本番の self.messages で同席情報を保持する実際の形式。
             #   自分の発言:     with = 同席者の素の id 列 (+ ユーザーがオンライン
             #                   なら literal "user" — sea/runtime_emitters.py)
             #   取り込んだ発言: with = [相手ペルソナ id] / ユーザーは ["user"]
@@ -882,13 +882,13 @@ class HistoryManager:
             if isinstance(with_list, list):
                 if any(str(entry) == target for entry in with_list):
                     return False
-                # ユーザー相手のみ: 取り込んだユーザー発言は id を持たず literal
-                # "user" で刻まれる。発言 (role="user") に限定する — 自分の
+                # ユーザー相手のみ: 取り込んだユーザー発言は id を持たずリテラル
+                # "user" として記録される。発言 (role="user") に限定する — 自分の
                 # assistant 発言に付く "user" は建物を見ない presence マーカー
                 # (ユーザーが別の部屋に居ても付く) で、同席の証拠にならない。
                 # ユーザーが複数居る世界では発言者をこのマーカーから特定できない
                 # が、取り違えの向きは「想起を抑える」側 (知覚の堆積を防ぐ側 —
-                # docs/issues/archive/persona_recall_perception_unbounded.md) に倒れる。
+                # docs/issues/archive/persona_recall_perception_unbounded.md) へ寄る。
                 if (
                     target_is_user
                     and msg.get("role") == "user"
