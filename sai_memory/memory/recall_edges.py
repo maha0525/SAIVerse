@@ -1,15 +1,15 @@
 """想起用タグの辺 (chunk_page_edges) — チャンクと実体ページの関与記録。
 
-正典: docs/intent/autonomous_behavior_v3.md §13.6 の「B2 欄と辺の格納」。
+基準仕様: docs/intent/autonomous_behavior_v3.md §13.6 の「B2 欄と辺の格納」。
 
 - entity_extractor の同一コールに載る `involved_entities` (この範囲が関与した
   既存ページの列挙) の格納先。チャンク (Chronicle ページ) も実体も Memopedia
   ページなので、辺はページ ID 同士で張る。
 - 役目は選別ではなく**遡りの材料** (§12.1) — 「このチャンクにどの実体が
   居合わせたか」「この実体はどのチャンクに現れたか」の両向きを引けること。
-- 記帳は冪等 (同じ組は一度だけ)。
+- 記録の書き込みは冪等 (同じ組は一度だけ)。
 
-storage.py の流儀に合わせ、conn を第一引数に取る素朴な関数群で構成する。
+storage.py の流儀に合わせ、conn を第一引数に取るシンプルな関数群で構成する。
 """
 
 from __future__ import annotations
@@ -67,14 +67,14 @@ def add_chunk_page_edge(
     created_at: Optional[int] = None,
     commit: bool = True,
 ) -> bool:
-    """辺を記帳する。新規に張れたら True、既にあれば False (冪等)。
+    """辺を記録する。新規に張れたら True、既にあれば False (冪等)。
 
     Args:
         commit: False にすると確定しない。「書いてよい状態か」の検査と INSERT を
             同じトランザクションに収める呼び出し元
             (:func:`~sai_memory.memory.entity_extractor._record_involvement_edges`)
             が渡す —— 1 本ずつ確定すると、検査を通った後に失効した実行の辺が
-            確定済みで残る。渡し忘れても、呼び出し元が既に束を開いていれば
+            確定済みで残る。渡し忘れても、呼び出し元が既にトランザクションを開いていれば
             確定しない (:func:`~sai_memory.memory.pocketbook.owns_transaction`)。
     """
     owns_txn = owns_transaction(conn, commit)
@@ -142,13 +142,13 @@ def delete_chunk_page_edges(
                 block + block,
             )
         except sqlite3.OperationalError as exc:
-            # 見逃してよいのは「テーブルがまだ無い」だけ — 想起用タグが一度も
-            # 走っていない DB のこと。辺が無いのだから孤児も生まれない。
+            # 無視してよいのは「テーブルがまだ無い」だけ — 想起用タグが一度も
+            # 走っていない DB のこと。辺が無いのだから孤児参照も生まれない。
             #
-            # ⚠ 種類を見ずに握ると、``database is locked`` や I/O エラーまで
-            # 飲み込む。呼び出し元は辺の削除と**同じトランザクション**でページ
-            # 本体を消すので (docstring 参照)、途中で落ちたことに気づかないまま
-            # 削除を進め、消えたページを指す辺が孤児として残る。返り値は呼び出し元
+            # ⚠ 例外の種類を見ずに捕捉すると、``database is locked`` や I/O エラーまで
+            # 握りつぶしてしまう。呼び出し元は辺の削除と**同じトランザクション**でページ
+            # 本体を消すので (docstring 参照)、途中で失敗したことに気づかないまま
+            # 削除を進め、消えたページを指す辺が孤児参照として残る。返り値は呼び出し元
             # 4 箇所とも見ていないので、気づく機会は例外だけしかない
             # (2026-08-22 掃討フェーズ 束 1 指摘 1)。
             if "no such table" not in str(exc):

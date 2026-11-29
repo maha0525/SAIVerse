@@ -1,8 +1,8 @@
-"""実行台帳の結線 (Execution Ledger wiring) — 器を世界に繋ぐ。
+"""実行記録テーブルの結線 (execution_ledger wiring) — 器を世界に繋ぐ。
 
 docs/intent/execution_ledger.md §2.4 (回復処理) / §2.2 (送信トレイ) の配線と、
 実ハンドラ 2 種 (saimemory.append / perception.push) の定義。器 (状態機械・
-配送器・関所) は saiverse/execution_ledger.py に閉じており、本モジュールは
+配送器・チェックポイント) は saiverse/execution_ledger.py に閉じており、本モジュールは
 「manager の世界にどう住まわせるか」だけを受け持つ。
 
 SAIVerseManager の構築 / 起動分離の不変条件に従う:
@@ -22,7 +22,7 @@ SAIVerseManager の構築 / 起動分離の不変条件に従う:
 (:func:`_collect_prepared_judgments` — kind 別規則は D5 の表。refire は行動を
 生むため、手動モード対象ペルソナはスキップする)。**#7 (schedule
 reconciliation) は W3 Chunk C で実装済み** (:func:`_reconcile_schedules` →
-``ScheduleManager._reconcile_schedules`` — DB 正典と予約の世代照合。登録・
+``ScheduleManager._reconcile_schedules`` — DB の基準データ (正) と予約の世代照合。登録・
 除去のみで LLM を起動しないため、手動モード対象ペルソナも止めない)。
 """
 from __future__ import annotations
@@ -48,7 +48,7 @@ RECOVERY_TICK_INTERVAL_SECONDS = 60.0
 #: 仮置き。長い作業セッションでも 1 時間更新が無い running は観測途絶とみなす。
 RUNNING_DEADLINE_SECONDS = 3600.0
 
-#: コマ発火 (:func:`saiverse.day_plan._fire_slot`) の台帳 KIND。
+#: コマ発火 (:func:`saiverse.day_plan._fire_slot`) の execution_ledger (記録テーブル) 用 KIND。
 SLOT_FIRE_KIND = "slot.fire"
 
 #: slot.fire の精算 settle-close deadline (W2 D5)。
@@ -68,7 +68,7 @@ TARGET_SAIMEMORY_APPEND = "saimemory.append"
 TARGET_PERCEPTION_PUSH = "perception.push"
 #: 「部屋の様子」の配送 (room_state_packages.md §11-3-1)。入室処理
 #: (saiverse/dynamic_state.on_building_entered) が束を凍結して積み、配達は束の
-#: 記帳のみ (差分か全文かの判定・描画は消費の組成 — §11-2 規則 2)。通知
+#: 書き込み (DB 記録) のみ (差分か全文かの判定・描画は消費の組成 — §11-2 規則 2)。通知
 #: (perception.push) と同じ FIFO に乗ることで到着順が構造的に決まる。読み順は
 #: 「出来事は到着順・様子は組成の末尾」(§11-3 改訂 — 様子は回収 §11-2 が
 #: 末尾へ寄せる)。
@@ -84,7 +84,7 @@ TARGET_MOVE_DYNAMIC_STATE = "move.post_dynamic_state"
 TARGET_MOVE_ADDON_HOOKS = "move.post_addon_hooks"
 TARGET_MOVE_GAME_LIFECYCLE = "move.post_game_lifecycle"
 
-#: 判断点 kind の台帳 KIND 前綴り (autonomy_wiring.fire_judgment_point が刻む)。
+#: 判断点 kind の execution_ledger (記録テーブル) 用 KIND 前綴り (autonomy_wiring.fire_judgment_point が刻む)。
 JUDGMENT_KIND_PREFIX = "judgment."
 
 #: prepared 回収 (#2、D5 の表): refire する kind と待機秒数。
@@ -97,11 +97,11 @@ PREPARED_REFIRE_KINDS = (
     f"{JUDGMENT_KIND_PREFIX}post_session",
 )
 
-#: prepared 回収 (#2): refire kind の再試行を打ち切る窓 (裁定 B、2026-07-31 —
+#: prepared 回収 (#2): refire kind の再試行を打ち切る窓 (設計決定 B、2026-07-31 —
 #: docs/issues/judgment_seat_contention_and_event_loss.md ③)。
 #: refire がゲートで止まって席が prepared のまま残った場合、一度の失敗で
-#: failed に終端化せず、この窓のあいだ毎 tick 再試行する — 一時障害 (台帳への
-#: 書き込みが一瞬転けた / persona 未ロード等) が直ればイベントは処理され、
+#: failed に終端化せず、この窓のあいだ毎 tick 再試行する — 一時障害 (execution_ledger への
+#: 書き込みが一瞬失敗した / persona 未ロード等) が直ればイベントは処理され、
 #: 消失しない。恒久条件 (自律 OFF / Playbook 未 import) はここで expired
 #: 終端になる。
 #:
@@ -122,7 +122,7 @@ PREPARED_EXPIRE_KINDS = (
     f"{JUDGMENT_KIND_PREFIX}day_close",
 )
 
-#: schedule 発火の台帳 KIND (W3。ScheduleManager 側の定数と同値 — wiring は
+#: schedule 発火の execution_ledger (記録テーブル) 用 KIND (W3。ScheduleManager 側の定数と同値 — wiring は
 #: schedule_manager を遅延 import するため文字列をここにも持つ)。
 SCHEDULE_DISPATCH_KIND = "schedule.dispatch"
 
@@ -148,7 +148,7 @@ SCHEDULE_FAILED_RETRY_GRACE_SECONDS = 300.0
 
 
 def build_execution_ledger(manager: "SAIVerseManager") -> ExecutionLedger:
-    """台帳を構築し、実ハンドラ 2 種を登録して返す (``__init__`` 段)。
+    """execution_ledger (記録テーブル) を構築し、実ハンドラ 2 種を登録して返す (``__init__`` 段)。
 
     ハンドラは manager を閉じ込めるが、persona の解決は配送時まで遅延する —
     __init__ のこの時点でペルソナが未ロードでも問題ない。
@@ -241,7 +241,7 @@ def _recovery_tick(manager: "SAIVerseManager") -> None:
     schedule reconciliation (#7) + pending 配送 (#1、dead 化 #6 は配送器内)。
 
     EventScheduler.schedule_periodic は callback 例外で周期を止める契約なので、
-    一度の DB エラーで掃除が永久停止しないよう、ここで例外を吸収してログに残す。
+    一度の DB エラーで掃除が永久停止しないよう、ここで例外を捕捉してログに残す。
     """
     ledger = manager.execution_ledger
     # slot.fire の settle-close を汎用 sweep より前に行う (slot.fire は汎用 sweep
@@ -305,7 +305,7 @@ def _collect_stale_slot_executions(
     """回復: 精算が転けて running のまま残ったコマ発火を settle-close する (W2 D5)。
 
     slot.fire は「行動を生む」判断点ではなく「実行した記録の締め」(episode close +
-    slot done + 台帳 applied) なので、LLM 再実行を伴わない掃除である — したがって
+    slot done + execution_ledger applied) なので、LLM 再実行を伴わない掃除である — したがって
     完全手動モードのペルソナに対しても止めない (掃除は自律行動ではない)。
 
     Args:
@@ -335,9 +335,9 @@ def _collect_stale_slot_executions(
 def _settle_one_stale_slot(manager: "SAIVerseManager", row: Dict[str, Any]) -> None:
     """running な slot.fire 1 行を settle-close する (D5)。
 
-    台帳 payload の slot 座標 (persona/plan_date/index) から origin_ref を
+    execution_ledger (DB 記録) payload の slot 座標 (persona/plan_date/index) から origin_ref を
     再構成して開いている出来事を逆引きし、:func:`saiverse.day_plan.settle_stale_slot`
-    に委ねる (episode close + slot done + 台帳 applied/completed、予算は予約額のまま)。
+    に委ねる (episode close + slot done + execution_ledger applied/completed、予算は予約額のまま)。
     """
     # 遅延 import (wiring は day_plan から独立に import され得る)。
     from saiverse import day_plan
@@ -368,7 +368,7 @@ def _settle_one_stale_slot(manager: "SAIVerseManager", row: Dict[str, Any]) -> N
         return
 
     # slot_id (不変 ID) は精算対象コマの特定に使う。この修正より前の payload には
-    # 無い (None) — その場合 settle 側は done 書き込みを省いて episode/台帳だけ締める。
+    # 無い (None) — その場合 settle 側は done 書き込みを省いて episode/execution_ledger だけ締める。
     slot_id = payload.get("slot_id")
     # episode_ref は束 6c (2026-08-22) で常に None — 出来事の書き手が退役した
     # (v3 §7) ので、逆引きすべき open な行がそもそも生まれない。
@@ -400,12 +400,12 @@ def _abandon_prepared_row(
 
     list_prepared で見た行も、mark する瞬間には別の claimant が席を取って
     running へ進めているかもしれない — 無条件 ``mark_failed`` はその勝者の
-    走行中台帳を failed に壊す (発火側 ``fire_judgment_point`` の離脱と同じ
+    走行中の DB 記録 (execution_ledger) を failed に壊す (発火側 ``fire_judgment_point`` の離脱と同じ
     規律)。``abandon_prepared`` が False (= 席は他者の所有) なら何もしない。
 
     Returns:
         True = 行はもう prepared でない (放棄した / 別 claimant が遷移済み)。
-        False = 台帳の例外で放棄できず、行が prepared のまま残っている可能性 —
+        False = execution_ledger の例外で放棄できず、行が prepared のまま残っている可能性 —
         呼び出し側は初回試行時刻を保持し、次 tick で期限切れ処理を直ちに
         再試行する (削除すると次 tick が「初回」と誤認して再試行窓を配り直す。
         Codex 二巡目 medium)。
@@ -495,7 +495,7 @@ def _collect_one_prepared(
         if first is not None and now - first > PREPARED_REFIRE_EXPIRE_AFTER_SECONDS:
             # 再試行窓を使い切った (恒久条件とみなす)。放棄は prepared 限定
             # CAS — list_prepared 後に別の claimant が席を取っていたら触らない
-            # (無条件 mark_failed は勝者の running 台帳を壊す)。
+            # (無条件 mark_failed は勝者の running 状態の DB 記録 (execution_ledger) を壊す)。
             LOGGER.warning(
                 "[ledger-wiring] expiring prepared %s after retry window "
                 "(execution=%s persona=%s age=%ds retry_window=%ds)",
@@ -505,7 +505,7 @@ def _collect_one_prepared(
                 ledger, execution_id, "expired: refire retries exhausted"
             ):
                 attempts.pop(execution_id, None)
-            # 放棄が台帳例外で失敗したら first を保持 — 次 tick は refire を
+            # 放棄が execution_ledger (DB 記録) の例外で失敗したら first を保持 — 次 tick は refire を
             # 再開せず、この期限切れ処理から再試行する
             return
         if first is None:
@@ -528,10 +528,10 @@ def _collect_one_prepared(
             context=context, execution_id=execution_id,
         )
         if not result.get("submitted"):
-            # 裁定 B (docs/issues/judgment_seat_contention_and_event_loss.md ③):
+            # 設計決定 B (docs/issues/judgment_seat_contention_and_event_loss.md ③):
             # 一度の非 submission では終端化しない。席が prepared のまま残って
             # いれば次の tick が再試行し、一時障害 (自律 OFF の解除 / persona
-            # ロード / 台帳の回復) が直ればイベントは処理される。恒久的に
+            # ロード / execution_ledger (DB 記録) の回復) が直ればイベントは処理される。恒久的に
             # 通らない refire は上の再試行窓 (PREPARED_REFIRE_EXPIRE_AFTER_
             # SECONDS) で expired 終端になる。run 側が failed/unknown へ遷移
             # 済みなら行はもう prepared でなく、次の tick の対象にならない。
@@ -619,7 +619,7 @@ def _collect_prepared_schedule_dispatch(manager: "SAIVerseManager") -> None:
                 "abandoning (execution=%s payload=%r)", execution_id, payload,
             )
             # prepared 限定 CAS — list 後に別 claimant (揮発予約の発火) が席を
-            # 取っていたら勝者の running 台帳を触らない (Codex 三巡目 medium)
+            # 取っていたら勝者の running 状態の DB 記録 (execution_ledger) を触らない (Codex 三巡目 medium)
             _abandon_prepared_row(ledger, execution_id, "prepared payload incomplete")
             continue
         try:
@@ -808,7 +808,7 @@ def _collect_failed_periodic_schedule_dispatch(manager: "SAIVerseManager") -> No
 def _reconcile_schedules(manager: "SAIVerseManager") -> None:
     """回復 #7: schedule 予約の世代照合 (W3 Chunk C / handoff D6)。
 
-    実体は ``ScheduleManager._reconcile_schedules`` — DB (宣言的正典) と
+    実体は ``ScheduleManager._reconcile_schedules`` — DB (宣言的な基準データ (正)) と
     EventScheduler 予約の同期のみで、LLM を直接起動しない (登録・除去だけ)。
     したがって完全手動モードのペルソナに対しても止めない (掃除は自律行動では
     ない — 発火時ゲートの一貫化は W9 の所掌)。schedule_manager を持たない
@@ -830,8 +830,8 @@ def _flush_all_pending(manager: "SAIVerseManager") -> None:
 
     対象はメモリ上の personas ではなく DB の実態 (list_pending_personas) から
     列挙する — 削除済み persona 宛の pending も配送試行 → 再試行上限 → dead
-    (人裁定) の正規経路に乗せる。個々の失敗は pending / dead に残るだけで、
-    次の tick / Pulse 前関所が引き継ぐ。
+    (手動判断) の正規経路に乗せる。個々の失敗は pending / dead に残るだけで、
+    次の tick / Pulse 前のチェックポイントで引き継ぐ。
     """
     ledger = manager.execution_ledger
     try:
@@ -857,8 +857,8 @@ def _flush_all_pending(manager: "SAIVerseManager") -> None:
 def _resolve_adapter(manager: "SAIVerseManager", persona_id: Any):
     """配送先 persona の SAIMemory adapter を解決する。失敗は例外 (= 配送失敗)。
 
-    persona 不在 (削除等) は再試行上限を経て dead に落ち、人裁定に回る
-    (intent §4「dead は配送先消滅で人裁定に回す終端。黙って捨てない」)。
+    persona 不在 (削除等) は再試行上限を経て dead に落ち、手動判断に回る
+    (intent §4「dead は配送先消滅で手動判断に回す終端。黙って捨てない」)。
     """
     if not persona_id:
         raise ValueError("memory delivery requires persona_id")
@@ -979,18 +979,18 @@ def _make_perception_room_state_handler(
         {"building_id": str, "bundle": dict (束 — queue 時に凍結),
          "allow_diff": bool}
         束の building_id は外側 building_id と一致していること (部屋のキーは
-        外側から、記帳される snapshot は束から作られるため)。
-    配達は束の記帳のみ (adapter.push_ledger_room_state →
+        外側から、記録される snapshot は束から作られるため)。
+    配達は束の記録のみ (adapter.push_ledger_room_state →
     sai_memory/room_state.build_room_state_push) — 差分か全文かの判定・描画は
-    消費の組成の一回だけ (render_pending_room_states、room_state_packages.md
+    消費時の組み立ての一回だけ (render_pending_room_states、room_state_packages.md
     §11-2 規則 2)。冪等は perception.push と
     同じ ledger_outbox_id の UNIQUE 索引 (adapter 側) — 消費済み行も照合対象
-    なので「配達成功 → 消費 → 台帳の delivered 記帳前に停止 → 再配達」でも
+    なので「配達成功 → 消費 → execution_ledger の delivered 記録前に停止 → 再配達」でも
     二重にならない (未消費だけを見る回収 reclaim_pending_perceptions は
     消費済みの一枚目を跨げない)。既存行があれば配達成功扱いの no-op。
 
-    payload の門は厳格に検める — 壊れた束が delivered になると、後段の回収
-    (first_room_bundle の停止規則) が遺物として黙って捨て、再試行不能の
+    payload の事前チェックは厳格に行う — 壊れた束が delivered になると、後段の回収処理
+    (first_room_bundle の停止規則) で古いデータとして黙って破棄され、再試行不能の
     静かな消失になる。違反は例外 = 配達失敗として pending/dead に残す。
     """
     def handler(item: Dict[str, Any]) -> None:
@@ -1016,7 +1016,7 @@ def _make_perception_room_state_handler(
                 "perception.room_state 'bundle' is not a valid room bundle"
             )
         if bundle["building_id"] != building_id:
-            # 部屋のキーは外側 building_id、記帳される snapshot は束 — 食い
+            # 部屋のキーは外側 building_id、記録される snapshot は束 — 食い
             # 違いを通すと別の建物の中身が対象の部屋のキーへ記録される汚染に
             # なる。積む側 (on_building_entered) は常に一致させるので、違反は
             # producer の欠陥 = 配達失敗として pending に表面化させる。
@@ -1028,7 +1028,7 @@ def _make_perception_room_state_handler(
         adapter = _resolve_adapter(manager, item.get("persona_id"))
         if not adapter.is_ready():
             # 未 ready の黙殺は「成功の偽装」になるため、例外で pending に残す
-            # (push_ledger_room_state も自前で検めるが、契約はこの門が示す)。
+            # (push_ledger_room_state も自前で検証するが、契約はこの事前チェックで保証する)。
             raise RuntimeError(
                 f"SAIMemory adapter not ready for persona "
                 f"{item.get('persona_id')}"
@@ -1060,14 +1060,14 @@ def _make_move_dynamic_state_handler(
 
     diff 通知の注入 + BUILDING_ENTERED の Section snapshot 再構築 (いずれも
     現在状態からの再構築 = 再配送安全)。ペルソナ未ロードは恒久 no-op (再試行
-    しても届かない — 位置は DB 正典が持っており、次回ロード時に再構築される)。
-    例外は配送失敗 = pending 残存 → 関所 / 回復 tick が再試行。
+    しても届かない — 位置は DB の正データが保持しており、次回ロード時に再構築される)。
+    例外は配送失敗 = pending 残存 → チェックポイント / 回復 tick で再試行。
 
     ``on_building_entered`` 自身は内部の各段 (diff 通知 / 他ペルソナ通知 /
     visual_context push / head event dispatch) を独立した best-effort として
-    例外を吸収する — 1 段の失敗が他段を止めない設計は変えない。ただし戻り値
+    例外を捕捉して継続する — 1 段の失敗が他段を止めない設計は変えない。ただし戻り値
     (全段成功したか) を見て、1 段でも失敗したら例外を投げて配送失敗にする
-    (2026-07-21 Codex レビュー P2: 内部失敗を握ったまま delivered 記帳される
+    (2026-07-21 Codex レビュー P2: 内部失敗を握ったまま delivered として記録される
     と、失敗した段が二度と再試行されなかった)。
     """
     def handler(item: Dict[str, Any]) -> None:
@@ -1099,7 +1099,7 @@ def _make_move_addon_hooks_handler(
     """target='move.post_addon_hooks' — 建物移動の addon hook 発火。
 
     退室 → 入室の順序は 1 配送内で保持 (旧実装と同じ)。dispatch_hook は
-    addon ごとの例外を内部で吸収する設計のため、ここまで届いた例外だけが
+    addon ごとの例外を内部で捕捉して継続する設計のため、ここまで届いた例外だけが
     配送失敗として再試行される。
     """
     def handler(item: Dict[str, Any]) -> None:
@@ -1134,8 +1134,8 @@ def _make_move_game_lifecycle_handler(
     on_entity_moved は現在状態を読んで判定する (再配送安全)。game_lifecycle の
     無い manager は no-op。戻り値 (成功したか) を見て、失敗なら例外を投げて
     配送失敗にする (2026-07-21 Codex レビュー P2: on_entity_moved は移動本体を
-    守るため内部例外を吸収する設計だが、それを outbox が「配送成功」と誤記帳
-    しないよう、握った失敗を戻り値経由でここまで引き上げる)。
+    守るため内部例外を捕捉して継続する設計だが、それを outbox が「配送成功」と誤って
+    記録しないよう、握った失敗を戻り値経由でここまで引き上げる)。
     """
     def handler(item: Dict[str, Any]) -> None:
         payload = _move_payload(item)

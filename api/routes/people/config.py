@@ -196,8 +196,8 @@ def update_persona_config(
     return response
 
 
-# 旧 POST /{persona_id}/organize-memory は 2026-09-01 に撤去した。同期で畳み全体
+# 旧 POST /{persona_id}/organize-memory は 2026-09-01 に撤去した。同期で圧縮全体
 # (LLM 呼び出し × N) を待つ作りで、フロントが先にタイムアウトして「通信に失敗」の
-# 誤報を出していた (docs/issues/archive/organize_memory_ui_timeout.md)。手動の畳みは
+# 誤報を出していた (docs/issues/archive/organize_memory_ui_timeout.md)。手動の圧縮は
 # あらすじタブと同じ背景ジョブ POST /{persona_id}/arasuji/generate (mode=compaction)
 # へ一本化し、ペルソナメニューのボタンもそちらを叩く。

@@ -1,6 +1,6 @@
 """ペルソナまるごとパック (persona-pack) の API。
 
-正典: docs/intent/persona_pack.md。エンジンは saiverse_memory/persona_pack/
+基準仕様: docs/intent/persona_pack.md。エンジンは saiverse_memory/persona_pack/
 (export_persona_pack / import_persona_pack)。ここはそれを本体サーバーへ配線する:
 
 - ``GET  /{persona_id}/persona-pack``                — 書き出し (読み取り専用)。ZIP を返す。
@@ -31,8 +31,8 @@ import_chatlog.py と同じ ``_launch_import_embedding`` で埋め込みの再�
 (_refresh_loaded_room_and_items)。
 
 合流は Beat ロックの内側で行い、あらすじ生成・補修のジョブが終端していなければ
-409 で断る。Chronicle ページを取り込んだ合流では、冷えた窓への presented_raw の印と
-次の編纂の予測 (束ねの回数・content_stale の件数) を結果の ``chronicle_after_merge``
+409 で断る。Chronicle ページを取り込んだ合流では、期限切れ (失効状態) の会話ウィンドウへの presented_raw の印と
+次の Chronicle 生成の予測 (上位要約への統合 (consolidation) の回数・content_stale の件数) を結果の ``chronicle_after_merge``
 に載せる (_chronicle_after_merge)。
 """
 from __future__ import annotations
@@ -498,19 +498,19 @@ def _refresh_loaded_room_and_items(manager: Any, persona_id: str) -> None:
 def _chronicle_after_merge(
     manager: Any, persona_id: str, saiverse_home: Path,
 ) -> Dict[str, Any]:
-    """合流で Chronicle ページを取り込んだ後の処理と、次の編纂の予測。
+    """合流で Chronicle ページを取り込んだ後の処理と、次の Chronicle 生成の予測。
 
-    1. 冷えた anchor 行の窓を覆う取り込んだ記事へ presented_raw の印を書く
+    1. 期限切れ (失効状態) の anchor 行の会話ウィンドウを覆う取り込んだ記事へ presented_raw の印を書く
        (sea.coverage_repair.mark_covered_cold_windows — 補修の完了処理と同じ
-       関数・同じ呼び方)。head の再取得後に、窓の生ログと head のあらすじ枠に
+       関数・同じ呼び方)。head の再取得後に、会話ウィンドウの生ログと head のあらすじ枠に
        同じ記事が二重に出るのを防ぐ。補修と同じく、読み込み済みのペルソナ
        (adapter が使える) でなければ書かない。
        補修の出口が行う head の再構築 (_dispatch_manual_head_rebuild) は行わない:
-       補修の記事は止め線 (温かい anchor の最古位置) より古い範囲だけを覆うが、
-       合流の記事にはその保証が無く、温かい窓の中のメッセージを覆いうる。
-       温かい行には印を書かない (arasuji_levels.md §16-2) ので、ここで head を組み直すと、その記事が
-       すぐに温かい窓の生ログと二重に出る。
-    2. 次の編纂で走る束ねの回数 (bands.plan_band_overflow、LLM なしの予測) と、
+       補修の記事は境界位置 (キャッシュ有効期限内の anchor の最古位置) より古い範囲だけを覆うが、
+       合流の記事にはその保証が無く、キャッシュ有効期限内の会話ウィンドウの中のメッセージを覆いうる。
+       キャッシュ有効期限内の行には印を書かない (arasuji_levels.md §16-2) ので、ここで head を組み直すと、その記事が
+       すぐにキャッシュ有効期限内の会話ウィンドウの生ログと二重に出る。
+    2. 次の Chronicle 生成で走る上位要約への統合 (consolidation) の回数 (bands.plan_band_overflow、LLM なしの予測) と、
        content_stale の印を持つ上位の件数を数える。
 
     返す値の意味 (frontend の PersonaPackChronicleAfterMerge と同じ):
@@ -715,7 +715,7 @@ async def import_persona_pack_merge(
     """パックを既存のペルソナへ合流させる (intent §5)。結果の内訳を返す。
 
     このペルソナのあらすじ生成・補修のジョブが終端していなければ 409 で断る
-    (合流は Chronicle の木に書くので、編纂と並走させない)。判定の後に始まった
+    (合流は Chronicle の木に書くので、Chronicle 生成と並走させない)。判定の後に始まった
     ジョブとは、_run_import の Beat ロックで直列になる。
     """
     from .arasuji import has_active_generation_job
@@ -748,7 +748,7 @@ async def import_persona_pack_merge(
 # ---------------------------------------------------------------------------
 
 def _compare_persona_root(manager: Any, persona_id: str) -> Path:
-    """このペルソナの見比べのフォルダの親。名前はペルソナ ID の指紋 (パスの文字を気にしない)。"""
+    """このペルソナの見比べのフォルダの親。名前はペルソナ ID のハッシュ (パスの文字を気にしない)。"""
     digest = hashlib.sha256(persona_id.encode("utf-8")).hexdigest()[:32]
     return _temp_root(manager) / _COMPARE_DIR / digest
 
@@ -936,7 +936,7 @@ async def apply_persona_pack(
 ):
     """見比べた ZIP を選択どおりに合流させる (intent §5)。結果の内訳を返す。
 
-    あらすじのジョブ・取り込みの直列化・Beat ロックは /import の合流と同じ。見比べた
+    あらすじのジョブ・取り込みの排他制御 (直列実行)・Beat ロックは /import の合流と同じ。見比べた
     時点から一覧が変わっていたら 409 (code=compare_stale)、見比べが残っていなければ
     410 (code=compare_expired)、memory.db の確定の後に saiverse.db の確定が失敗したら
     500 (code=compare_partial) で、どれも見比べ直しを求める。成功したら ZIP を消す。
@@ -1007,7 +1007,7 @@ def _pick_ai_stem(manager: Any, name: str) -> Optional[str]:
 
 
 def _name_taken(manager: Any, name: str) -> bool:
-    """作成経路の名前の重複検査 (同じ街に同名のペルソナ。大文字小文字を畳む) と同じ判定。"""
+    """作成経路の名前の重複検査 (同じ街に同名のペルソナ。大文字小文字を区別しない) と同じ判定。"""
     from sqlalchemy import func
 
     from database.models import AI

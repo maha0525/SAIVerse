@@ -73,9 +73,9 @@ EXECUTION_TYPES: Dict[str, ExecutionType] = {
     # pulse_dispatch.md §4.3 / §6: メタ判断は priority 体系外のレーン。
     # 中断対象にならず、他 Pulse を中断もしない (この点は不変)。
     # ただし「並列レーン」の並列性の保証は解体済み (beat_execution_context.md
-    # §2.2): 実際の直列化は run_meta_user 内の Beat ロック (persona 単位) が
-    # 担い、メタ判断は main レーンの Beat 境界に挟まる直列 Beat になった。
-    # 同一ペルソナ内のメタ判断同士の直列化は従来どおり MetaLayer の
+    # §2.2): 実際の排他制御（直列実行）は run_meta_user 内の Beat ロック (persona 単位)
+    # で行い、メタ判断は main レーンの Beat 境界に挟まる直列 Beat になった。
+    # 同一ペルソナ内のメタ判断同士の排他制御（直列実行）は従来どおり MetaLayer の
     # per-persona Lock (ロック順序: MetaLayer Lock → Beat ロックの一方向)。
     # priority / same_priority_policy / on_blocked のフィールドはダミー値
     # (submit() が type=meta_judgment を別レーンで処理するため未使用)。
@@ -104,7 +104,7 @@ class ExecutionRequest:
     pre_spells: Optional[List[str]] = None
     event_callback: Optional[Callable[[Dict[str, Any]], None]] = None
     # 生成の開始前に Beat ロックの内側で走る再検査 (run_meta_user が実行)。
-    # イベント dict を返したら Pulse を開始しない。retry の門番が使う。
+    # イベント dict を返したら Pulse を開始しない。retry のガード処理で使う。
     pre_generation_check: Optional[Callable[[], Optional[Dict[str, Any]]]] = None
     pulse_id: str = field(default_factory=lambda: str(uuid.uuid4()))
     cancellation_token: CancellationToken = field(default_factory=CancellationToken)
@@ -113,9 +113,9 @@ class ExecutionRequest:
     is_resumption: bool = False
     original_prompt: Optional[str] = None
 
-    # W3 Chunk A (schedule 台帳化 D4): 呼び出し側が submit の顛末を観測する
+    # W3 Chunk A (schedule DB 記録化 D4): 呼び出し側が submit の顛末を観測する
     # ためのフィールド。submit() の戻り値契約 (List[str] / None) は不変のまま、
-    # request オブジェクト経由で「受付の裁定」と「実行の顛末」を運ぶ。
+    # request オブジェクト経由で「受付の決定」と「実行の顛末」を運ぶ。
     # - dispatch_action: submit() が action 決定箇所で記入
     #   ("execute" / "queued" / "skipped")
     # - runtime_outcome: _execute_unlocked() が各経路で記入
@@ -166,9 +166,9 @@ class PulseController:
         self._locks: Dict[str, threading.RLock] = {}  # persona_id -> lock
         # メタ判断レーン (META_JUDGMENT): priority 体系外のレーン (中断対象外 /
         # 他を中断しない)。旧「並列レーン」の並列性の保証は解体済み
-        # (beat_execution_context.md §2.2): 直列化は run_meta_user 内の Beat
-        # ロックが担い、メタ判断は main の Beat 境界に挟まる直列 Beat になった。
-        # _current_meta は観測用の記帳として残す。
+        # (beat_execution_context.md §2.2): 排他制御（直列実行）は run_meta_user 内の
+        # Beat ロックで行い、メタ判断は main の Beat 境界に挟まる直列 Beat になった。
+        # _current_meta は観測用の記録として残す。
         self._current_meta: Dict[str, ExecutionRequest] = {}
         # メインレーンで「いま走っている処理」の記録 (docs/intent/stop_button.md)。
         # _current は新しい発言に割り込まれると新しい request に差し替わるが、
@@ -241,8 +241,8 @@ class PulseController:
             request.cancellation_token.cancel(interrupted_by="server_shutdown")
 
         if not active:
-            # 台帳が空なら即 True でよい: 全登録経路 (submit メインレーン /
-            # メタレーン / _process_queue) が publish-then-validate — 台帳へ
+            # 記録テーブルが空なら即 True でよい: 全登録経路 (submit メインレーン /
+            # メタレーン / _process_queue) が publish-then-validate — 記録テーブルへ
             # 登録してから旗を再検査し、立っていたら自分で席を消す — を守る
             # ので、この一覧に無い登録は必ず自分で席を立つ。
             LOGGER.debug("[PulseController] Shutdown: no active executions")
@@ -255,7 +255,7 @@ class PulseController:
             len(active), ", ".join(persona_ids), timeout,
         )
 
-        # 台帳 (_current / _current_meta) から消える = _execute_unlocked /
+        # 記録テーブル (_current / _current_meta) から消える = _execute_unlocked /
         # _submit_meta_lane の finally を通過した = Beat の後始末 (途中本文の
         # 確定・記憶書き込み) まで完了した、という関係に依存して待つ。
         # 後始末は Beat のスレッド内で例外経路として走るので、ここは観測だけ。
@@ -271,7 +271,7 @@ class PulseController:
                         "[PulseController] Shutdown: all active executions settled"
                     )
                     return True
-                # 打ち直しの回収網 (保険): 一覧取得の後に台帳へ載った登録は
+                # 打ち直しの回収網 (保険): 一覧取得の後に記録テーブルへ載った登録は
                 # publish-then-validate の登録後検査で自分で席を立つのが本線
                 # だが、万一それを外した登録が残っても、各周回で未取り消しの
                 # request に打ち直して最大 0.1 秒で回収する (cancel() は
@@ -433,7 +433,7 @@ class PulseController:
 
         # pulse_dispatch.md §4.3 / §6: メタ判断は priority 体系外のレーンで
         # 処理する (中断しない / されない)。実際の実行タイミングは
-        # run_meta_user 内の Beat ロックが直列化する (main の Beat 境界に挟まる)。
+        # run_meta_user 内の Beat ロックで排他制御（直列実行）される (main の Beat 境界に挟まる)。
         if request.type == "meta_judgment":
             return self._submit_meta_lane(request)
 
@@ -451,7 +451,7 @@ class PulseController:
         with lock:
             # 冒頭の速い経路のガードを通過した後、ここへ来るまでの間に
             # shutdown() が始まっていることがある (check-then-act の窓)。
-            # 台帳へ載せる直前にロック内でもう一度検査して、shutdown() の
+            # 記録テーブルへ載せる直前にロック内でもう一度検査して、shutdown() の
             # 一覧取得に漏れた登録が取り消されずに走るのを防ぐ。
             if self._shutting_down:
                 request.dispatch_action = "skipped"
@@ -509,8 +509,8 @@ class PulseController:
                         )
                         action = "skipped"
 
-                # publish-then-validate: 台帳へ登録した後に旗を再検査する。
-                # shutdown() は「旗を立てる → 台帳の一覧を取る」の順で動くので、
+                # publish-then-validate: 記録テーブルへ登録した後に旗を再検査する。
+                # shutdown() は「旗を立てる → 記録テーブルの一覧を取る」の順で動くので、
                 # 一覧取得より後に載った登録は、この時点で必ず旗が見える —
                 # 見えたら自分で席を消して skipped で返る。これで「取り消されずに
                 # 走る登録」の経路が消える。queued / skipped (登録していない)
@@ -532,7 +532,7 @@ class PulseController:
             self._record_lost_before_run(request, shutdown=True)
             return None
 
-        # W3 Chunk A: 受付の裁定を request に記入 (呼び出し側の観測用)
+        # W3 Chunk A: 受付の決定を request に記入 (呼び出し側の観測用)
         request.dispatch_action = action
 
         # Phase 2: Execute WITHOUT holding lock (allows interruption)
@@ -637,10 +637,10 @@ class PulseController:
             self._settle_no_utterance(request, started_at)
             return result
         except BeatGateClosedError as e:
-            # 関所 fail-closed (execution_ledger.md §2.2): この persona 宛の
+            # チェックポイント fail-closed (execution_ledger.md §2.2): この persona 宛の
             # pending が配送できず、実行は開始されていない (副作用ゼロ)。
             # user はエラーとして API まで伝播しユーザーに見せる。
-            # auto / schedule 等は WARNING + 空で落とす — 台帳に prepared で
+            # auto / schedule 等は WARNING + 空で落とす — DB 記録 (execution_ledger) に prepared で
             # 残る実行は回復処理 (execution_ledger_wiring) が拾う。
             request.runtime_outcome = "gate_closed"
             if request.type == "user":
@@ -683,7 +683,7 @@ class PulseController:
             # 最終防衛ライン未達 (arasuji_levels.md §15-5): Playbook は走って
             # おらず副作用ゼロ。user への error イベントは run_meta_user が
             # 送出前に一度だけ出しているので、ここで二つ目を出さない。
-            # "completed" と記帳しない — schedule の occurrence が実行なしで
+            # "completed" と書き込まない — schedule の occurrence が実行なしで
             # 消費される。ScheduleManager は floor_unmet を failed (再試行安全)
             # に分類する (Codex 二巡目 #2)。
             request.runtime_outcome = "floor_unmet"
@@ -692,7 +692,7 @@ class PulseController:
                 "did not run: %s", request.type, persona_id, e,
             )
             if request.type == "user":
-                # 関所と同じく、自動のやり直しが無い user の経路だけその場で置く。
+                # チェックポイントと同じく、自動のやり直しが無い user の経路だけその場で置く。
                 self._settle_no_utterance(
                     request, started_at, exc=e,
                     detail=self._floor_unmet_detail(e),
@@ -807,7 +807,7 @@ class PulseController:
                 self._current[persona_id] = next_request
                 self._add_running(next_request)
 
-                # publish-then-validate: 台帳へ登録した後に旗を再検査する。
+                # publish-then-validate: 記録テーブルへ登録した後に旗を再検査する。
                 # shutdown() の一覧取得より後に載った登録は、この時点で必ず旗が
                 # 見える — 見えたら自分で席を消して繰り上げをやめる。
                 if self._shutting_down:
@@ -834,7 +834,7 @@ class PulseController:
 
         # Execute in a new thread to avoid blocking
         def run():
-            # _execute_unlocked は LLMError (と user の関所閉鎖) を呼び出し元へ
+            # _execute_unlocked は LLMError (と user のチェックポイント失敗) を呼び出し元へ
             # 投げ直す。処理待ちの列から走った実行には受け止める呼び出し元が
             # いないので、ここで受け止めてログへ書く — 受け止めないとスレッドの
             # 未処理例外になる。部屋の記録への行は _execute_unlocked の中で
@@ -1040,16 +1040,16 @@ class PulseController:
         """メタ判断レーン: priority 体系外の直列 Beat。
 
         中断対象外 / 他 Pulse を中断もしない (不変)。旧「並列レーン」の並列性の
-        保証は解体済み (beat_execution_context.md §2.2): 直列化は run_meta_user
-        内の Beat ロックが担い、メタ判断 Beat は main レーンの Beat 境界に
-        挟まって走る。メタ判断同士の直列化は MetaLayer の per-persona Lock
+        保証は解体済み (beat_execution_context.md §2.2): 排他制御（直列実行）は
+        run_meta_user 内の Beat ロックで行い、メタ判断 Beat は main レーンの Beat 境界に
+        挟まって走る。メタ判断同士の排他制御（直列実行）は MetaLayer の per-persona Lock
         (ロック順序は MetaLayer Lock → Beat ロックの一方向)。_current_meta は
-        観測用の記帳。
+        観測用の記録。
         """
         persona_id = request.persona_id
         # submit() 冒頭のガードとここの間に shutdown() が始まっていることが
         # ある (check-then-act の窓)。メインレーンと違いこちらはロック無しの
-        # 台帳書き込みなので、書き込む直前に再検査する (兄弟の塞ぎ忘れ防止)。
+        # 記録テーブル書き込みなので、書き込む直前に再検査する (兄弟の塞ぎ忘れ防止)。
         if self._shutting_down:
             request.dispatch_action = "skipped"
             LOGGER.info(
@@ -1068,7 +1068,7 @@ class PulseController:
             )
         self._current_meta[persona_id] = request
 
-        # publish-then-validate: 台帳へ登録した後に旗を再検査する。shutdown()
+        # publish-then-validate: 記録テーブルへ登録した後に旗を再検査する。shutdown()
         # の一覧取得より後に載った登録は、この時点で必ず旗が見える — 見えたら
         # 自分で席を消して skipped で返る (submit() メインレーンと同じ規律)。
         if self._shutting_down:
@@ -1083,14 +1083,14 @@ class PulseController:
             return None
 
         # A7 (W1 Chunk A): 例外は [] に変換せず再送出する — 呼び出し側
-        # (judgment_points.run_judgment_point) が台帳の failed/unknown 分類に
+        # (judgment_points.run_judgment_point) が DB 記録の failed/unknown 分類に
         # 使う。「正常 return = 成功」の偽装をここで作らない。ログは従来どおり
         # 残し、event_callback には error event を通知する。
         try:
             return self._do_execute(request)
         except BeatGateClosedError as e:
-            # 関所 fail-closed: 実行は始まっていない (副作用ゼロ)。メタ判断
-            # レーンに user は来ないので常に WARNING — 台帳に prepared で
+            # チェックポイント fail-closed: 実行は始まっていない (副作用ゼロ)。メタ判断
+            # レーンに user は来ないので常に WARNING — DB 記録に prepared で
             # 残る実行は回復処理が拾う。
             LOGGER.warning(
                 "[PulseController] Beat gate closed for persona %s (type=%s): %s",
@@ -1143,7 +1143,7 @@ class PulseController:
         """メタ判断 Pulse をメタ判断レーンで起動する。
 
         priority 体系の外側で動くので、メインレーンの Pulse を中断しない。
-        実行は run_meta_user 内の Beat ロックで直列化され、main の Beat 境界に
+        実行は run_meta_user 内の Beat ロックで排他制御（直列実行）され、main の Beat 境界に
         挟まる (beat_execution_context.md §2.2)。MetaLayer から呼ばれる前提
         (pulse_dispatch.md §6.3 案 A: PulseController 経由で統一)。
         """

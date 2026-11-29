@@ -177,7 +177,7 @@ def _server_expire_epoch(cache: Any, started: float, ttl_seconds: int) -> float:
     かかった時間 (音声会話の実測で十数秒) の分だけ実際より早く見切って使える
     時間が縮み、早く消したときの返金も少なく出るため。``expire_time`` が無い・
     読めない・ありえない値のときは、開始 + TTL (安全側) に落とす。ありえない値とは、
-    開始 + TTL より 60 秒以上早い (時計のずれの許容を超えて、頼んだ寿命より短い) か、
+    開始 + TTL より 60 秒以上早い (時計のずれの許容を超えて、指定した有効期限 (TTL) より短い) か、
     開始 + TTL を 10 分以上超える (作成の待ち時間と時計のずれの許容を超える) もの。
     """
     fallback = started + ttl_seconds
@@ -405,7 +405,7 @@ class GeminiCacheController:
     # 消す。いま要求が参照しているキャッシュは消さず、参照が 0 になった時点で消す。
 
     def _purge_expired_continuous_locked(self, now: float) -> None:
-        """失効済みの継続キャッシュを台帳から外す (実体は Gemini 側で消えている)。"""
+        """失効済みの継続キャッシュを管理テーブルから外す (実体は Gemini 側で消えている)。"""
         expired = [n for n, e in self._continuous.items() if e.expire_at <= now]
         for name in expired:
             del self._continuous[name]
@@ -469,7 +469,7 @@ class GeminiCacheController:
         呼び出し元が確保していた参照を 1 つ返す (:meth:`continuous_release` の
         代わりに呼ぶ — 両方呼ぶと参照を二重に返す)。retired にするので、以後の
         一致の検索・予約・同期作成の対象から外れる。他の要求がまだ参照していれば
-        その参照が全部返った時点で、いなければここで台帳から外して削除を試みる
+        その参照が全部返った時点で、いなければここで管理テーブルから外して削除を試みる
         (削除が成功したときだけ TTL の残りを返金する、:meth:`_delete_continuous`)。
         """
         doomed: Optional[_ContinuousEntry] = None
@@ -741,10 +741,10 @@ class GeminiCacheController:
     def _delete_continuous(self, entry: _ContinuousEntry, *, reason: str) -> None:
         """継続キャッシュを消す。継続キャッシュを消す経路はすべてここを通る。
 
-        保存料金は作成時に TTL の全額を計上している (予約席の約束、
+        保存料金は作成時に TTL の全額を計上している (事前計上＋早期削除時の差し引き方式、
         ``UsageTracker.record_cache_storage``) ので、削除が成功したらここで残りの
         秒数分を返金する。削除が失敗したキャッシュは TTL まで残るので返金しない。
-        失効して台帳から外れるだけのもの (:meth:`_purge_expired_continuous_locked`) は
+        失効して管理テーブルから外れるだけのもの (:meth:`_purge_expired_continuous_locked`) は
         ここを通らず、返金も無い。
         """
         client = entry.client

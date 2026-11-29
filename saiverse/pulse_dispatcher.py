@@ -58,11 +58,11 @@ class PulseDispatcher:
         いたが、新規会話では会話状態と main_line 起動の**後**に沈黙タイマーの
         装填が走るため、装填だけ転んだ並びで同じ発話がもう一度処理され二重応答に
         なった。受け口は :class:`~saiverse.user_conversation.UserUtteranceError`
-        に「どこまで実行したか」を載せて送出するので、その申告で分岐する:
+        に「どこまで実行したか」を載せて送出するので、その状態報告で分岐する:
 
         - ``fallback_safe=True``: 副作用の手前で転んだ → 直接応答で肩代わりする
           (旧フォールバックと同じ救済)。
-        - ``side_effects_done=True``: 応答・台帳・判断点のどれかが既に動いた →
+        - ``side_effects_done=True``: 応答・DB 記録・判断点のどれかが既に動いた →
           **呼び直さず**、元の例外をそのまま上へ通す。握り潰さないのは、
           ``handle_user_input_stream`` の backend_worker が LLMError を専用の
           エラーイベントへ変換しており、ここで飲むとユーザーの画面に何も出ない
@@ -71,8 +71,8 @@ class PulseDispatcher:
         - どちらでもない: 送出する (黙って返すより見えて失敗する方が正しい)。
 
         ⚠ 束 6c (2026-08-22) で「会話の出来事を開けなかった」分類は対象消滅した
-        (autonomous_behavior_v3.md §7)。「いま会話中か」の正典はメモリ内状態だけが
-        持ち、会話の始まり / 終わりはどこにも記録しない (2026-08-23 裁定) ので、
+        (autonomous_behavior_v3.md §7)。「いま会話中か」の正 (基準状態) はメモリ内状態だけが
+        持ち、会話の始まり / 終わりはどこにも記録しない (2026-08-23 設計決定) ので、
         会話開設に DB 書き込みは絡まない。三つ目の分岐は残す — 受け口が将来また
         「応答してはいけない失敗」を持ったときの席として。
 
@@ -152,18 +152,18 @@ class PulseDispatcher:
         スケジュール ↔ Track 紐付けは別 Intent doc 範疇 (pulse_dispatch.md §11)。
         現状はスケジュール定義通りの Pulse 種別で起動する。
 
-        W3 Chunk A (schedule 台帳化 D4): 旧「例外握り潰し・None 戻し」をやめ、
+        W3 Chunk A (schedule 記録テーブル化 D4): 旧「例外握り潰し・None 戻し」をやめ、
         型付き outcome を返す。ExecutionRequest を自前で組んで submit し、
         PulseController が request に記入する観測フィールド
         (dispatch_action / runtime_outcome) から顛末を読む。例外は再送出しない
-        (呼び出し元 = ScheduleManager が台帳の failed/unknown 分類に使う)。
+        (呼び出し元 = ScheduleManager が記録テーブルの failed/unknown 分類に使う)。
 
         Returns:
             ``{"action": str, "runtime_outcome": Optional[str], "error": Optional[str]}``
 
-            - action: "execute" / "queued" / "skipped" (submit の受付裁定) /
+            - action: "execute" / "queued" / "skipped" (submit の受付判定) /
               "unavailable" (pulse_controller 不在) /
-              "error_before_submit" (受付裁定前に例外)
+              "error_before_submit" (受付判定前に例外)
             - runtime_outcome: "completed" / "gate_closed" / "cancelled" /
               "floor_unmet" (最終防衛ライン未達 — Playbook 未起動・副作用ゼロ) /
               "error"。queued / skipped / unavailable では None。
@@ -194,7 +194,7 @@ class PulseDispatcher:
         try:
             pulse_controller.submit(request)
         except Exception as e:
-            # LLMError 含む。submit が受付裁定 (dispatch_action) を記入する前に
+            # LLMError 含む。submit が受付判定 (dispatch_action) を記入する前に
             # 転んだ場合は "error_before_submit" とする。
             LOGGER.exception(
                 "[dispatcher] schedule_fire dispatch failed: persona=%s",
@@ -241,16 +241,16 @@ class PulseDispatcher:
         現象種別ごとに別 priority が必要になれば将来分岐させる。
 
         実体は :meth:`dispatch_schedule_fire` (型付き outcome) — submit が例外を
-        投げなくても Pulse が起動していないケース (Beat 関所閉鎖 / PulseController
-        内部で畳まれた例外) があるため、受付裁定と実行顛末を観測してから成否を
-        返す。
+        投げなくても Pulse が起動していないケース (Beat チェックポイント閉鎖 /
+        PulseController 内部で捕捉された例外) があるため、受付判定と実行顛末を
+        観測してから成否を返す。
 
         Returns:
             True = Pulse が実行完走した、または queue に受付されて消えない
             (action=queued / runtime_outcome=cancelled は復帰 queue に残る —
-            ScheduleManager._classify_dispatch_outcome の accepted と同じ裁定)。
-            False = 起動していない (pulse_controller 不在 / 関所閉鎖 / skipped /
-            例外)。呼び出し側が「起動できた」を前提に成功を記録しないための
+            ScheduleManager._classify_dispatch_outcome の accepted と同じ判定)。
+            False = 起動していない (pulse_controller 不在 / チェックポイント閉鎖 /
+            skipped / 例外)。呼び出し側が「起動できた」を前提に成功を記録しないための
             型付き戻り値 — 回収経路の応対復元 (autonomy_wiring) と
             inject_persona_event が読む。
         """
@@ -262,11 +262,11 @@ class PulseDispatcher:
             meta_playbook=meta_playbook,
             args=args,
         )
-        # 実行を始められなかった (関所閉鎖 / 最終防衛ライン未達) 回。この直接経路
-        # には自動のやり直しが無いので、PulseController (実行の種類はスケジュールと
-        # 同じで、ここから来たかを見分けられない) の代わりにここで部屋の記録へ一行
-        # 置く (docs/intent/no_utterance_error_notice.md 問い 1 — やり直しの無い
-        # 経路はその場で置く)。回収経路の応対は別の口を通り、やり直しが尽きたときに
+        # 実行を始められなかった (Beat チェックポイント閉鎖 / 最終防衛ライン未達) 回。
+        # この直接経路には自動のやり直しが無いので、PulseController (実行の種類は
+        # スケジュールと同じで、ここから来たかを見分けられない) の代わりにここで部屋の
+        # 記録へ一行置く (docs/intent/no_utterance_error_notice.md 問い 1 — やり直しの
+        # 無い経路はその場で置く)。回収経路の応対は別の口を通り、やり直しが尽きたときに
         # 置く。
         if result.get("runtime_outcome") in ("gate_closed", "floor_unmet"):
             self._record_unstarted_event_response(
@@ -335,7 +335,7 @@ class PulseDispatcher:
         旧: MetaLayer.on_periodic_tick (状況分類 → meta_judgment_* の定期
         ディスパッチ)。この役割は判断点 5 種 (day_open / post_conversation /
         post_session / on_event / day_close) が引き継いだため、定期経路は
-        「時間割の発火が途絶えたときだけ火を入れ直す見張り」
+        「時間割の発火が途絶えたときだけ火を入れ直す定期監視ワーカー (watchdog)」
         (saiverse.autonomy_wiring.watchdog_tick) になった。正常時は何もしない。
         (旧 v1 メタ判断は on_track_alert ごと退役 — track_retirement.md §7.4。
         別行動中のユーザー発話の仲裁は on_event 判断点への直結が後継。)

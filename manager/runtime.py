@@ -1021,7 +1021,7 @@ class RuntimeService(
     # ------------------------------------------------------------------
     # やり直しと続き — ユーザーの一押しから起こす生成
     #
-    # 追加の推論はすべてボタンの後ろに置く (2026-08-25 まはー裁定)。この二つの
+    # 追加の推論はすべてボタンの後ろに置く (2026-08-25 まはーの設計決定)。この二つの
     # 口はどちらも「発言はもう履歴にある」前提で、**応答だけ**を起こす。だから
     # ユーザーの発言を作り直したり、二重に保存したりしない。
     # 設計: docs/issues/user_utterance_path_failure_inventory.md
@@ -1246,8 +1246,8 @@ class RuntimeService(
         # 印を降ろす権威は**保存成功が確定した側** (Pulse を走らせたワーカー
         # スレッド) に置く。読み手 (この generator の消費者 = ブラウザ) の
         # finally に置くと、読み手が切断した後に保存の信号が届いた回に印が
-        # 永久に残り、次の一押しで二つ目の続きが生まれる (Codex #4 — この束が
-        # 塞ごうとした穴そのもの)。照合は二重: (1) 信号はこの呼び出しが起こした
+        # 永久に残り、次の一押しで二つ目の続きが生まれる (Codex #4 — この一連の修正が
+        # 解消しようとした仕様の抜け漏れそのもの)。照合は二重: (1) 信号はこの呼び出しが起こした
         # Pulse の直通の口でだけ数える (別試行の信号では降ろさない —
         # _stream_persona_pulse の spoke 参照)、(2) 降ろす対象はこの閉包が
         # 束縛した元の発言 (message_id) だけ。
@@ -1273,7 +1273,7 @@ class RuntimeService(
         # 保存の信号が来なかった回は印が残る (ボタンが出続ける側)。続きが
         # 一言も生まれなかった回 (LLM エラー等) と、保存が失敗した回がそこに
         # 落ちる。降ろしてしまうとボタンが消え、二度目は ``not_interrupted``
-        # の関所に「この発言は途中で終わっていないため、続きはありません」で
+        # の検証処理に「この発言は途中で終わっていないため、続きはありません」で
         # 拒まれる — 途中で終わっているのに、そう言うことになる。
 
     def retry_user_message_stream(self, message_id: str) -> Iterator[str]:
@@ -1325,15 +1325,15 @@ class RuntimeService(
             }, ensure_ascii=False) + "\n"
             return
 
-        # 生成の開始直前の再検査 (Codex #5a)。API route の門番から生成の開始
+        # 生成の開始直前の再検査 (Codex #5a)。API route の事前チェックから生成の開始
         # までの間に、別の生成が応答を保存し終えている競合の窓がある。生成を
-        # 直列化している既存の排他 = Beat ロック (sea/beat_gate.py、persona 単位)
+        # 排他制御 (直列実行) している既存の機構 = Beat ロック (sea/beat_gate.py、persona 単位)
         # の内側 — run_meta_user がロックを取った直後・副作用ゼロの地点 — で
         # 同じ共有判定をもう一度引き、後続の assistant 発言が既に居たら Pulse を
         # 開始せず正直なイベントを流す。新しい claim/lock は作らない。
         # 判定不能 (unavailable) は通さない (fail-closed) — 共有判定の docstring
         # のとおり、読めなかった回に「応答なし」と断定すると、既に答えた発言へ
-        # もう一度応答を起こす扉が開く。
+        # もう一度応答を起こす原因になる。
         def _refuse_if_already_replied() -> Optional[Dict[str, Any]]:
             from database.building_messages import assistant_reply_exists_after
             lookup, has_reply = assistant_reply_exists_after(
@@ -1348,7 +1348,7 @@ class RuntimeService(
                     "content": "この発言の後に既にペルソナの発言があります。",
                 }
             if lookup == "not_found":
-                # 門番を通った後に発言が消えた (取り下げ等)。無い発言への応答は
+                # 事前チェックを通った後に発言が消えた (取り下げ等)。無い発言への応答は
                 # 起こさない。
                 return {
                     "type": "error",
@@ -1372,7 +1372,7 @@ class RuntimeService(
         """まだ誰も読んでいない自分の発言を取り下げ、本文を手元へ返す。
 
         取り消せるかどうかは好みでは決まらず、**ペルソナがもう読んだか**で決まる
-        (2026-08-25 まはー裁定)。読まれた後に消すと、ペルソナは「聞いた覚えが
+        (2026-08-25 まはーの設計決定)。読まれた後に消すと、ペルソナは「聞いた覚えが
         あるのに記録が無い」状態になり、無言で消えるより悪い。
         """
         building_id = self.state.user_current_building_id

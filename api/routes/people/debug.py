@@ -17,7 +17,7 @@ NOTE: 2026-08-23 (まはーの実機検証) に ``wrap-up-conversation`` と
 v3 で退役し (autonomous_behavior_v3.md §8/§13.3) 会話は沈黙タイマーだけで閉じる。
 Autonomy 系は v0.3 の止め具 (``saiverse/autonomy_wiring.py`` の
 ``AUTONOMOUS_DRIVING_SHIPPED = False``、autonomous_behavior_v3.md §11.1) で
-判断点・見張り・コマが発火しないため、切り替えても効果が無かった。
+判断点・定期監視ワーカー (watchdog)・コマが発火しないため、切り替えても効果が無かった。
 """
 import logging
 import sqlite3

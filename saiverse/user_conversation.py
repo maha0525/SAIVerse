@@ -2,7 +2,7 @@
 
 Track は「ペルソナがやっていること」を全部入れる器として v1 で生まれ、会話も
 その器に乗せられていた。撤廃計画 (docs/intent/track_retirement.md §2 住人 2)
-の裁定で会話は Track から降り (2026-08-21、束 6 第三便)、続く束 6c
+の設計決定で会話は Track から降り (2026-08-21、束 6 第三便)、続く束 6c
 (2026-08-22) で **出来事 (Episode) というテーブルの行からも降りた**
 (autonomous_behavior_v3.md §7「エピソードという専用の記録行は持たない」)。
 
@@ -16,11 +16,11 @@ Track は「ペルソナがやっていること」を全部入れる器とし�
 実在しない区切りを記録に書くとどう置いても捏造になる (docs/intent/episode.md の
 不変条件)。2026-08-22 の束 6c は始まり / 終わりを機構名義の 1 行として Building
 ログへ書いていたが、その行がペルソナの記憶へ写って文脈を汚していたため、
-2026-08-23 のまはー裁定で機構ごと撤去した (代替の記録も作らない)。できごと UI
+2026-08-23 のまはーの設計決定で機構ごと撤去した (代替の記録も作らない)。できごと UI
 (v0.4) が区間を要るときは、発言の時刻と沈黙の幅から導出する。
 
 **再起動でメモリ内状態は消える = 「会話していない」に一貫して倒れる。** これは
-欠陥ではなく設計 (v3 §9-9): 会話の束ねは表示時に ``conversation`` タグの範囲から
+欠陥ではなく設計 (v3 §9-9): 会話のまとまりは表示時に ``conversation`` タグの範囲から
 導出するので、状態が消えても記録は失われない。旧実装 (出来事の行) は逆に、閉じ
 損ねた行が再起動を跨いで「永遠に会話中」として残る事故を持っていた。
 
@@ -72,12 +72,12 @@ class UserUtteranceError(RuntimeError):
 
     Attributes:
         stage: どの段で転んだか (ログ用の短い識別子)。
-        side_effects_done: 応答の起動・台帳への書き込み・判断点の発火など、
+        side_effects_done: 応答の起動・DB 記録への書き込み・判断点の発火など、
             外から見える副作用を既に実行したか。True なら再実行は二重発話。
         fallback_safe: 呼び出し元が ``invoke_main_line()`` の直接応答で
             肩代わりしてよいか。**副作用が無くても False になりうる** —
-            会話の出来事 (=「いま会話中か」の正典) を開けなかった失敗は、
-            記録の無いまま応答を返すと仲裁・沈黙タイマー・スルースの判定が
+            会話の出来事 (=「いま会話中か」の基準状態 (正)) を開けなかった失敗は、
+            記録の無いまま応答を返すと仲裁・沈黙タイマー・Sluice (記憶抽出) の判定が
             全部狂うので、黙って応答するより見えて失敗する方が正しい
             (Codex 指摘 6)。
     """
@@ -160,9 +160,9 @@ def _consume_timeout_reservation(
 ) -> bool:
     """``token`` が現行の予約なら消費して True。古い世代なら False (= no-op)。
 
-    照合と消費を 1 手に畳む — 「照合してから消す」形だと、その隙間に入った
+    照合と消費を 1 手にまとめる — 「照合してから消す」形だと、その隙間に入った
     再装填の世代まで一緒に消せてしまう。会話の識別子も併せて照合する: 予約は
-    「どの会話の沈黙を見張っているか」まで含めて 1 つの世代なので、片方でも
+    「どの会話の沈黙を監視しているか」まで含めて 1 つの世代なので、片方でも
     違えばこの callback は現行ではない。
     """
     with _TOKENS_LOCK:
@@ -187,7 +187,7 @@ def _consume_timeout_reservation(
 # タイマーの key はペルソナ単位で 1 本に潰れるため、後から開いた会話だけが
 # 閉じられ、先行分はタイマーの無い開きっぱなしとして残る。
 #
-# **終了処理も同じロックで直列化する** (``autonomy_wiring.handle_conversation_end``
+# **終了処理も同じロックで排他制御 (直列実行) する** (``autonomy_wiring.handle_conversation_end``
 # がこのロックを取る)。開始と終了が別々のロックだと、「会話 A を閉じる」処理の
 # 途中で会話 B が開き、A の後片付け (予約の解除) が B の予約を消す並びが残る。
 #
@@ -195,21 +195,21 @@ def _consume_timeout_reservation(
 # それをロックの中に置くと、EventScheduler の dispatch スレッド (沈黙タイマーの
 # callback を同期実行する) が LLM の後ろで待たされ、他ペルソナの予約まで止まる。
 # ロックが原子化する必要があるのは「開いているか調べる → 状態を立てる → 予約を
-# 張る」までで、そこを抜けた後の相乗り判定はロック無しでも正しく効く
+# 張る」までで、そこを抜けた後の既存会話への便乗判定はロック無しでも正しく効く
 # (状態は既に立っている)。
 #
 # 再入 (RLock) を許すのは、Pulse の内部から会話開始が再び呼ばれた場合に自分自身で
-# 固まらないため。再入した側は再検査で「既に開いている」を見て相乗りする。
+# 固まらないため。再入した側は再検査で「既に開いている」を見て便乗する。
 
 _START_LOCKS: Dict[str, threading.RLock] = {}
 _START_LOCKS_GUARD = threading.Lock()
 
 
 def conversation_lock(persona_id: str) -> threading.RLock:
-    """このペルソナの会話の開始 / 終了を直列化する再入可能ロック。
+    """このペルソナの会話の開始 / 終了を排他制御 (直列実行) する再入可能ロック。
 
     ``autonomy_wiring.handle_conversation_end`` も同じロックを取る (終了処理を
-    開始処理と直列化するため)。
+    開始処理と排他制御するため)。
     """
     with _START_LOCKS_GUARD:
         lock = _START_LOCKS.get(persona_id)
@@ -220,15 +220,15 @@ def conversation_lock(persona_id: str) -> threading.RLock:
 
 
 # ---------------------------------------------------------------------------
-# 会話状態 (メモリ内) — 「いま会話中か」の正典
+# 会話状態 (メモリ内) — 「いま会話中か」の基準データ (正)
 # ---------------------------------------------------------------------------
 #
 # 旧実装は ``episodes`` テーブルの open な ``kind='conversation'`` 行だった。
-# v3 §7 の裁定でエピソードという専用の記録行を持たなくなったので、状態はプロセス
-# 内のメモリだけが持つ。**始まりと終わりはどこにも記録しない** (2026-08-23 裁定。
+# v3 §7 の設計決定でエピソードという専用の記録行を持たなくなったので、状態はプロセス
+# 内のメモリだけが持つ。**始まりと終わりはどこにも記録しない** (2026-08-23 の設計決定。
 # 会話に区切りは保存しない = episode.md の不変条件)。
 #
-# キャッシュではなく正典なので、DB フォールバックは持たない。再起動で状態が
+# キャッシュではなく一次情報 (正) なので、DB フォールバックは持たない。再起動で状態が
 # 消えるのは設計どおり — 「会話していない」に一貫して倒れる (v3 §9-9)。
 #
 # 置き場を manager 属性にするのは open-episode キャッシュ (旧 episodes.py) と
@@ -462,7 +462,7 @@ def arm_conversation_timeout(
                 return
             handle_conversation_timeout(manager, pid, expected_conversation_id=cid)
 
-        # 登録と予約の記帳を 1 つのロック区間に畳む。分けると、その隙間に入った
+        # 登録と予約の記録を 1 つのロック区間にまとめる。分けると、その隙間に入った
         # 別スレッドの予約を後から上書きして、生きている予約を no-op に変えてしまう。
         with _TOKENS_LOCK:
             if only_if_absent:
@@ -498,8 +498,8 @@ def cancel_conversation_timeout(
 ) -> bool:
     """沈黙タイマーを解除する (会話を閉じたとき / 手動モード ON)。
 
-    予約の記帳を先に落とす — EventScheduler の cancel は「まだ heap に居る予約」に
-    しか効かないので、既に走り出した callback は記帳の側でしか止められない。
+    予約記録を先に消す — EventScheduler の cancel は「まだ heap に居る予約」に
+    しか効かないので、既に走り出した callback は予約記録の側でしか止められない。
 
     Args:
         expected_conversation_id: 指定すると**その会話のために張られた予約だけ**を
@@ -519,8 +519,8 @@ def cancel_conversation_timeout(
             current is None
             or current.get("conversation_id") != expected_conversation_id
         ):
-            # 記帳が無い = この予約は既に発火して消費されている (解除する相手が
-            # 居ない)。記帳が別の会話 = その予約は新しい会話のもので、閉じた側の
+            # 予約記録が無い = この予約は既に発火して消費されている (解除する相手が
+            # 居ない)。記録が別の会話 = その予約は新しい会話のもので、閉じた側の
             # 後片付けが触れてよい相手ではない。どちらも「何もしない」が正しい。
             LOGGER.info(
                 "[user-conv] leaving the conversation timeout of %s alone: the "
@@ -556,18 +556,18 @@ def rearm_conversation_timeout_on_load(manager: Any, persona_id: str) -> None:
 def handle_conversation_timeout(
     manager: Any, persona_id: str, *, expected_conversation_id: Optional[str] = None
 ) -> None:
-    """沈黙タイマーの発火 — 会話状態を落とす帳簿処理。
+    """沈黙タイマーの発火 — 会話状態を閉じる状態更新処理。
 
-    会話終了判断 (post_conversation) は 2026-08-16 の裁定で退役した
-    (autonomous_behavior_v3.md §13.3)。ここに残るのは待ちを閉じる帳簿処理だけ。
+    会話終了判断 (post_conversation) は 2026-08-16 の設計決定で退役した
+    (autonomous_behavior_v3.md §13.3)。ここに残るのは待ちを閉じる状態更新処理だけ。
 
-    帳簿処理の本体 (``autonomy_wiring.handle_conversation_end``) は会話ロックを
-    取り、会話の開始と直列化される。
+    状態更新処理の本体 (``autonomy_wiring.handle_conversation_end``) は会話ロックを
+    取り、会話の開始と排他制御 (直列実行) される。
 
     Args:
         expected_conversation_id: 呼び出し元が「この会話を終える」と決めた時点で
             見ていた会話。指定すると条件付き解除になる。**沈黙タイマーの通常発火
-            も指定する** — 予約が張られた時点で開いていた会話を焼き付けてあり、
+            も指定する** — 予約が張られた時点で開いていた会話を紐づけてあり、
             走り出した後に会話が入れ替わっても別の会話を閉じないため
             (2026-08-22 指摘 1)。debug の切り上げのように、検証から実行までに
             間が空く経路も同じ器を使う。
@@ -614,11 +614,11 @@ def start_conversation(
     副作用のうち、Track なしでも要るもの**だけ**をここで直接行う。会話の器は
     2026-08-21 に Track から出来事の行へ、2026-08-22 (束 6c) に出来事の行から
     メモリ内状態へ移った (v3 §7) — 意味論は据え置きで器だけが変わる。始まりを
-    記録に残さないのは 2026-08-23 の裁定 (会話に区切りは保存しない)。
+    記録に残さないのは 2026-08-23 の設計決定 (会話に区切りは保存しない)。
 
     三手 (検査 → 状態を立てる → タイマー) はペルソナ単位のロックで原子化する。
     同時発話が双方「未開」と判定して会話と Pulse を二重に作るのを
-    防ぐため (2026-08-21 Codex 指摘 3)。競合に負けた側は既に開いた会話へ相乗りし、
+    防ぐため (2026-08-21 Codex 指摘 3)。競合に負けた側は既に開いた会話へ便乗し、
     Pulse を起こさずタイマーだけ張り直す — ユーザーの発話は
     ``auto_ingest_building_messages`` 経由で先行 Pulse の入力に含まれる。
 
@@ -627,7 +627,7 @@ def start_conversation(
     タイマーの callback を同期実行する EventScheduler の dispatch スレッドが
     LLM 呼び出しの後ろで待たされる。二重 Pulse の封じはロックの中で状態を
     立て切ることで既に効いており、後から来た発話はロックを抜けた状態を見て
-    相乗りする。
+    便乗する。
 
     ユーザー発話メッセージは別経路 (building_histories →
     ``auto_ingest_building_messages``) で取り込まれるため、Pulse の ``user_input``
@@ -640,7 +640,7 @@ def start_conversation(
             pre-spell が落ちて挙動が変わる (Codex 指摘 5)。
 
     Returns:
-        会話を開始したら True。既に開いていて相乗りしたら False。
+        会話を開始したら True。既に開いていて既存会話へ便乗したら False。
     """
     with conversation_lock(persona_id):
         # ロック内での再検査。ロックの外の判定は競合に対して何も保証しない。
@@ -931,7 +931,7 @@ def on_user_utterance(
             user_id=user_id,
         )
     except UserUtteranceError:
-        # 会話開始側の分類 (台帳の開設失敗など) をそのまま上へ通す。
+        # 会話開始側の分類 (会話状態の登録失敗など) をそのまま上へ通す。
         raise
     except Exception as exc:
         raise UserUtteranceError(

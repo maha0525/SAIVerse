@@ -21,7 +21,7 @@
 - ``execution_type`` が未知の値の定義は読み込み時に拒否する (WARN + skip)。
 - id / name の重複は**先勝ち** (優先層が勝つ) — provider_configs と同じ流儀。
 - builtin_data 由来の定義には ``builtin: True`` が自動で付く。
-- カスタム種別 (user_data / アドオン) の安全性は**作成者が持つ** (まはー裁定
+- カスタム種別 (user_data / アドオン) の安全性は**作成者が持つ** (まはーの設計決定
   2026-08-01)。本体はここで書式だけを検証し、中身 (創発×後続依存を含む) の
   安全原則は builtin セットのみ保証する。
 
@@ -51,7 +51,7 @@ _SAFE_ID_PATTERN = re.compile(r"^[a-zA-Z0-9_.\-]+$")
 EXECUTION_WORK_SESSION = "work_session"  # 作業セッション運転 (予算ゲート対象)
 EXECUTION_OUTING = "outing"              # 出かける (T1 では honest stub)
 EXECUTION_STAY_HOME = "stay_home"        # 自室で過ごす (T1 では honest stub)
-EXECUTION_FREE_CHOICE = "free_choice"    # 自由時間 = 種別の穴の名前付き版 (T1 では stub)
+EXECUTION_FREE_CHOICE = "free_choice"    # 自由時間 = 種別未指定枠の名前付き版 (T1 では stub)
 
 EXECUTION_TYPES = (
     EXECUTION_WORK_SESSION,

@@ -338,9 +338,9 @@ def reload_providers():
     reload show up, by name, in the model-setting warnings of the page
     (``current_model_setting_warnings`` in manager/initialization.py).
     """
-    # 冷えたウィンドウの見張りの指紋を捨てるのは provider_configs.reload_configs()
-    # の側 (プロバイダ定義の書き換えの入口が全部そこを通るため)。ここで重ねて
-    # 呼ばない。
+    # 期限切れウィンドウの定期監視ワーカー (cold_precompaction) の比較用ハッシュを
+    # 破棄するのは provider_configs.reload_configs() の側 (invalidate_cold_sweep_fingerprints。
+    # プロバイダ定義の書き換えの入口が全部そこを通るため)。ここで重ねて呼ばない。
     provider_configs.reload_providers_and_models()
     return [
         _to_provider_info(pid, cfg)

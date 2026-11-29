@@ -1,4 +1,4 @@
-# Intent: エージェント検分 CLI (`scripts/inspect_world.py`)
+# Intent: エージェント確認用 CLI (`scripts/inspect_world.py`)
 
 - **Status**: v0.1 (2026-07-06 起草)
 - **Owner**: まはー / 実装・主利用者はエア (Claude Code 等の AI エージェント)
@@ -26,7 +26,7 @@ SAIVerse の不具合調査・挙動検証のたびに、AI エージェント�
    ファイルもディレクトリも作らない。
    - `SAIMemoryAdapter` / `MemoryCore` を**経由しない**理由: adapter の
      `__init__` は起動時バックアップとスキーマ migration (ADD COLUMN) を
-     走らせる = 検分のつもりが対象を書き換える。生 sqlite3 で読む。
+     走らせる = 状態確認のつもりが対象を書き換える。生 sqlite3 で読む。
    - SQLAlchemy の ORM も使わない (event listener / メタデータ更新の
      経路を持ち込まないため)。スキーマは `database/models.py` と
      `sai_memory/memory/storage.py` を正とし、必要な列だけ SELECT する。
@@ -81,4 +81,4 @@ import する) を覆い隠して壊れる。`inspect_world.py` はこの衝突�
 
 - 一日シム生データ抽出 (`run_day_sim.py --raw-log`) との出力形式共通化
 - `errors --watch` 的な継続監視 (活性化配線後の自律稼働を見守る用途)
-- Memopedia / Chronicle (arasuji_entries) の検分サブコマンド
+- Memopedia / Chronicle (arasuji_entries) の確認サブコマンド

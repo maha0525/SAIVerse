@@ -484,8 +484,8 @@ def insert_building_message_in_session(
     呼び出し元のトランザクションに同居する (W5/B1: 移動の位置遷移と
     leave/enter イベントを単一 commit にするための口)。seq / message_id の
     採番規則は :func:`insert_building_message` と同一 (max(seq)+1 — 呼び出し元
-    tx が先行の書き込みで write ロックを取っていれば SQLite の単一書き手
-    直列化により採番レースは起きない)。client_message_id の重複は既存行を
+    tx が先行の書き込みで write ロックを取っていれば SQLite の単一書き手による
+    排他制御（直列実行）により採番レースは起きない)。client_message_id の重複は既存行を
     返して INSERT しない。ロックリトライは行わない — 失敗は例外で表明し、
     呼び出し元 tx ごと失敗させる。
 
@@ -621,7 +621,7 @@ def insert_building_message_with_location_guard(
     永続化されその部屋のペルソナへの Pulse まで起動する。ここでは
     **無変化 UPDATE で write ロックを先取り**してから User.CURRENT_BUILDINGID を
     読むことで、検証〜commit の間に移動 (別の書き手) が割り込めないことを
-    SQLite の単一書き手直列化で保証する。
+    SQLite の単一書き手による排他制御（直列実行）で保証する。
 
     user 行が引けない環境 (テストスタブ等) は検証をスキップして従来どおり
     保存する (fail-open — 単一位置モデルの執行は user 行がある本番形でのみ
@@ -791,7 +791,7 @@ def update_building_message_in_db(
 def _has_assistant_reply_after(db: "Session", building_id: str, seq: int) -> bool:
     """その発言より後に、同じ建物の会話にペルソナ (assistant) の発言行があるか。
 
-    まはー裁定 (2026-08-29): その発言以後に assistant ロールの発言があれば、
+    まはーによる設計決定 (2026-08-29): その発言以後に assistant ロールの発言があれば、
     それはどう見てもその発言を見た上での発言 — 「応答が付いたか」はこの一比較で
     決める。応答の内容になっているかは判定しないし、する必要も無い。発言ごとの
     応答試行状態は作らない。
@@ -800,7 +800,7 @@ def _has_assistant_reply_after(db: "Session", building_id: str, seq: int) -> boo
     まだ発言ではないし、中断の後片付けが空のまま閉じた行も発言ではない。
 
     「送信結果の問い合わせ口」(unknown_send_outcome_has_no_recovery_path) と
-    「retry の門番」(retry_api_has_no_server_side_eligibility_check) が共有する
+    「retry の事前チェック」(retry_api_has_no_server_side_eligibility_check) が共有する
     唯一の判定。二箇所に書き分けないこと。
     """
     from database.models import BuildingMessage
@@ -907,7 +907,7 @@ def withdraw_building_message_in_db(
     - ``role`` が ``expected_role`` (既定はユーザー発言) であること
     - ``ingested_by`` が空であること — 一人でも記憶へ転記していたら消さない。
       消すと、そのペルソナは「聞いた覚えがあるのに記録が無い」状態になり、
-      無言で消えるより悪い (2026-08-25 まはー裁定)
+      無言で消えるより悪い (2026-08-25 まはーの設計決定)
 
     ``ingested_by`` を見るのは、取り込みの目盛り (pulse_cursors) からの推測ではなく
     **実際に転記された記録そのもの**だから。目盛りが先へ進んでいても転記されて

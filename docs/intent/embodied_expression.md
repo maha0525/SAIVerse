@@ -6,13 +6,13 @@
 
 ペルソナの「表情変更 / サーボジェスチャー / LED 発光」等の**修飾的な身体表現**を、本文中インラインマーカーで**発話 (TTS) と同期して発火**する機構。stackchan に限らず Live2D / 3D モデル / 画面内アバター等に横展開できる vessel 非依存の抽象を持つ。
 
-**駆動の実体 = 発声同期ツール実行** (v0.2 一般化, 2026-07-02): マーカーは「emote 実行可能」として絞られたツール (= 修飾的な意味合いで、発声に同期して実行したい短時間の行動あるいは状態変化) を、TTS 再生のその文字位置で実行する。プリセット (後述 A) はその上に乗る「複数 vessel action を束ねた高レベルエモート表現」であり、preset 適用も emote 実行の一形態。対象ツールの絞りは **spell が spell_tools で実行可能ツールを絞るのと同型**に、emote 実行可能ツールを登録で限定する (emote ≒ 発声同期版 spell)。
+**駆動の実体 = 発声同期ツール実行** (v0.2 一般化, 2026-07-02): マーカーは「emote 実行可能」として絞られたツール (= 修飾的な意味合いで、発声に同期して実行したい短時間の行動あるいは状態変化) を、TTS 再生のその文字位置で実行する。プリセット (後述 A) はその上に乗る「複数 vessel action をまとめた高レベルエモート表現」であり、preset 適用も emote 実行の一形態。対象ツールの絞りは **spell が spell_tools で実行可能ツールを絞るのと同型**に、emote 実行可能ツールを登録で限定する (emote ≒ 発声同期版 spell)。
 
 ### Body behaviourとの境界（v0.3）
 
 `/emote`は「発話のこの位置で短い身体表現を添える」修飾層であり、目的地・継続状態・中断・非同期完了を持つ行動は扱わない。`ユーザーの前まで行く`、`嬉しそうに駆け寄る`のような行動はBody SpellからEmbodiment Gatewayへ送り、`command_id`付きbehaviourとして `accepted → generating? → ready? → playing → completed/failed/cancelled` を追跡する。
 
-両者は同じvessel executorとモーション資産を再利用できるが、behaviourはemoteの上位互換ではない。behaviourには目標と中断可能性があり、emoteには発話時刻への同期という固有の意味がある。詳細契約とGodot/ARDY実装は [`virtual_embodiment_godot.md`](virtual_embodiment_godot.md) を正典とする。
+両者は同じvessel executorとモーション資産を再利用できるが、behaviourはemoteの上位互換ではない。behaviourには目標と中断可能性があり、emoteには発話時刻への同期という固有の意味がある。詳細契約とGodot/ARDY実装は [`virtual_embodiment_godot.md`](virtual_embodiment_godot.md) を基準仕様 (正) とする。
 
 ## 動機
 
@@ -46,7 +46,7 @@
 
 - **選定基準**: 「修飾的な意味合いで、発声に同期して実行したい短時間の行動あるいは状態変化」。表情変更・LED・短いサーボジェスチャー・画面アバターの expression 等が該当。長時間処理・世界状態を変える重い操作・引数生成に LLM 推論を要する操作は対象外。
 - **絞りの軸は引数の有無ではない**: 「表情を変える」ツールは表情名が引数。軸はあくまで上記の意味論的カテゴリ + 明示登録。
-- **preset との関係**: preset 適用 (複合エモート) も emote 実行の一形態。単発の表情変更ツールを直接同期実行することも、preset で複数 action を束ねて 1 マーカーで撃つこともできる。
+- **preset との関係**: preset 適用 (複合エモート) も emote 実行の一形態。単発の表情変更ツールを直接同期実行することも、preset で複数 action をまとめて 1 マーカーで実行することもできる。
 - **spell との違い**: spell はラウンド内で逐次実行 (`project_spell_loop_sequential`)、emote は TTS 再生タイミングで subscriber 側同期実行。絞り機構は同型だが発火タイミングが異なる。構文・機構をどこまで共通化するかはオープン課題 (下記)。
 
 ### (A) プリセット = JSON ファイル

@@ -6,20 +6,20 @@
 
 エンドポイント:
 - GET    /{persona_id}/memory/messages/search        会話メッセージのキーワード検索
-- GET    /{persona_id}/memory/messages/{id}/window   アンカー周辺の会話窓プレビュー
+- GET    /{persona_id}/memory/messages/{id}/window   アンカー周辺の会話ウィンドウプレビュー
 - POST   /{persona_id}/core-memory/scene             scene を刻む (スペルとロジック共通化)
 - GET    /{persona_id}/core-memory                   生存コア記憶の一覧 (未確認フラグ付き)
 - GET    /{persona_id}/core-memory/trash             ごみ箱 (soft-delete 済み) の一覧
-- POST   /{persona_id}/core-memory/{id}/confirm      未確認 (自動採取) 項目をユーザーが確認
+- POST   /{persona_id}/core-memory/{id}/confirm      未確認 (自動抽出) 項目をユーザーが確認
 - PUT    /{persona_id}/core-memory/{id}              本文をユーザーが訂正 (確認済みになる)
 - DELETE /{persona_id}/core-memory/{id}              soft-delete (ごみ箱へ)
 - POST   /{persona_id}/core-memory/{id}/restore      ごみ箱から復元
 
-scene 作成の窓切り出し・整形・保存は sai_memory.core_memory.create_scene_core_memory
+scene 作成のウィンドウ切り出し・整形・保存は sai_memory.core_memory.create_scene_core_memory
 に集約されており、スペル (memory_clip mode='transcribe' paste_to='core'、旧
 core_memory_add_scene) と本 API が同じ関数を呼ぶ。
 
-訂正導線 (confirm/edit/delete/restore) は sluice の自動採取 (confirmed=0) を
+訂正導線 (confirm/edit/delete/restore) は Sluice (記憶抽出) による自動抽出 (confirmed=0) を
 含むコア記憶をユーザーが後追いで直せるようにするための面。ユーザーの edit/delete/
 restore は「仮想センサー」(_notify_persona_correction) でペルソナへ event_message
 通知する — 記憶を黙って書き換えず本人が気づける形にして自己像の尊厳を保つ
@@ -65,7 +65,7 @@ router = APIRouter()
 
 
 def _notify_persona_correction(adapter, notice: str, *, reduce_key: Optional[str] = None) -> None:
-    """訂正 1 件を知覚バッファへ積む (Beat 頭の消費で台帳に消費印が入り、提示は
+    """訂正 1 件を知覚バッファへ積む (Beat 頭の消費で DB 記録に消費印が入り、提示は
     時刻順マージが担う — W14, perception_buffer.md §10)。
 
     ``notice`` はペルソナに見せる本文。push 失敗は API 応答を妨げない
@@ -440,7 +440,7 @@ class CoreMemoryListItem(BaseModel):
     preview: str      # 内容の先頭 80 字 (既存 UI 互換のため残置)
     content: str      # 全文 (UI の展開表示用)
     char_count: int
-    confirmed: int    # 1=確認済み / 0=未確認 (自動採取・ユーザー確認待ち)
+    confirmed: int    # 1=確認済み / 0=未確認 (自動抽出・ユーザー確認待ち)
     created_at: int
     updated_at: int
     deleted_at: Optional[int] = None  # 生存一覧では常に None、ごみ箱一覧で埋まる
@@ -588,7 +588,7 @@ def confirm_core_memory_item(
     memory_id: int,
     manager=Depends(get_manager),
 ):
-    """未確認 (自動採取) のコア記憶をユーザーが「確認済み」にする。"""
+    """未確認 (自動抽出) のコア記憶をユーザーが「確認済み」にする。"""
     from sai_memory.core_memory import confirm_core_memory, init_core_memory_table
 
     with get_adapter(persona_id, manager) as adapter:

@@ -16,11 +16,11 @@
 
 発火点は :func:`sea.work_session.run_work_session` の ``close_hook`` (Beat
 ロック内・セッションの messages と model がそのまま = 直前コールの prefix
-cache が熱い。sluice と同じ理由でこの瞬間に置く)。
+cache が有効。Sluice (記憶抽出) と同じ理由でこの瞬間に置く)。
 
 **v1 スコープ**: 締めコールを持つのは作業セッション系コマのみ。軽い一手コマ
 (出かける/自室で過ごす) は Pulse 記録が SAIMemory に残り、あらすじ→関与タグは
-代謝側 (entity_extractor B2 相乗り、別途) の担当 — コマごとの LLM コスト倍化を
+代謝側 (entity_extractor B2 処理への便乗、別途) の担当 — コマごとの LLM コスト倍化を
 避けるため、v1 では締めコールを足さない。
 
 失敗の扱い: 締めの一手の失敗 (LLM/パース/保存) はコマの完了自体を壊さない

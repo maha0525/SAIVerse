@@ -100,12 +100,12 @@ Phase 1 では **OpenAI 互換** と **Ollama 互換** のみ。Anthropic 互換
 
 - **最終結果**: ユーザーとペルソナは、選択したモデルの最新 API 契約に適合したリクエストだけが送られ、非対応パラメータや不正な会話末尾による回避可能な 400 を受けない。
 - **ライフサイクル**: builtin / expansion / user_data のモデル定義 → `model_configs` の優先解決 → factory による client 構築 → runtime からの呼び出し時 override → provider request 構築 → 外部 API、という全経路で同じ capability を維持する。
-- **責任境界**: モデル JSON は capability の正典、provider client は最終送信の番人とする。UI に項目がないことだけを安全境界にせず、直接引数や古い user override が来ても provider が非対応値を送らない。
+- **責任境界**: モデル JSON は capability の基準仕様 (正)、provider client は最終送信時の検証担当とする。UI に項目がないことだけを安全境界にせず、直接引数や古い user override が来ても provider が非対応値を送らない。
 - **会話の完全性**: provider が不正な末尾 role を自動で user role に変えたり、架空の user message を追加したりしてはならない。API が禁止する prefilled model turn は送信前に検出し、原因が追える `invalid_request` とログで停止する。
 - **関数呼び出しの同一性**: 上流が発行した tool call ID は Gemini の `FunctionCall.id` / `FunctionResponse.id` まで同一値で運ぶ。名前だけの照合へ情報を落とさない。
-- **ツール定義の入力形式**: ツールの `ToolSchema` → OpenAI/Gemini 向けカタログ → SEA の名前選別 → クライアントの request serializer、という経路で、選択したツールを落とさず届ける。入力形式の正典は `LLMClient.tool_spec_format()` とし、クラス名・提供元名・モデル JSON から推測しない。OpenAI / Anthropic / Ollama / NIM / Codex / xAI は OpenAI の function dict、Gemini は `types.Tool` を受け取り、必要な wire 形式への変換は各クライアントが持つ。wrapper は内側の申告を委譲し、SEA は wrapper の内部を覗かない。未申告・未知の形式は送信前に明示エラーにし、Gemini へ暗黙に落とさない。これはモデルの tool calling 可否とは別の、クライアントへの入力契約である。
+- **ツール定義の入力形式**: ツールの `ToolSchema` → OpenAI/Gemini 向けカタログ → SEA の名前選別 → クライアントの request serializer、という経路で、選択したツールを落とさず届ける。入力形式の基準仕様は `LLMClient.tool_spec_format()` とし、クラス名・提供元名・モデル JSON から推測しない。OpenAI / Anthropic / Ollama / NIM / Codex / xAI は OpenAI の function dict、Gemini は `types.Tool` を受け取り、必要な wire 形式への変換は各クライアントが持つ。wrapper は内側の宣言を委譲し、SEA は wrapper の内部を覗かない。未宣言・未知の形式は送信前に明示エラーにし、Gemini へ暗黙に落とさない。これはモデルの tool calling 可否とは別の、クライアントへの入力契約である。
     - **確認の境界**: 合成カタログから名前選別、Codex の Responses body / Anthropic・xAI の変換 / Gemini の SDK 型までを外部通信なしで確認する。新しい派生クラスと多段 wrapper でも同じ契約を保つ。永続データ・設定の移行は不要。実 API の応答・本番ペルソナとの会話はこの隔離検証には含めない ([issue](../issues/tools_spec_dispatch_by_class_name.md))。
-- **使用量の帰属**: 使用量と費用は API モデル名ではなく設定キー (JSON のファイル名) に帰属させる。Codex のようなサブスクで賄われる設定は従量課金版と同じ API モデル名を持つため、API 名で価格を引くと課金されていない呼び出しに従量単価が付く。`LLMClient.config_key` を価格引き当ての正典とし、client 側が `_store_usage(model=...)` で API 名に差し替えてはならない。
+- **使用量の帰属**: 使用量と費用は API モデル名ではなく設定キー (JSON のファイル名) に帰属させる。Codex のようなサブスクで賄われる設定は従量課金版と同じ API モデル名を持つため、API 名で価格を引くと課金されていない呼び出しに従量単価が付く。`LLMClient.config_key` を価格引き当ての基準仕様とし、client 側が `_store_usage(model=...)` で API 名に差し替えてはならない。
 - **検証**: モデル JSON の価格・capability 読み込み、runtime 由来の sampling override 除去、通常 user 終端の通過、model 終端のローカル拒否、function call/response ID の往復を、外部 API を呼ばないテストで境界横断して確認する。
 
 #### Claude Haiku 5.5 の追加 (2026-10-08)
@@ -117,23 +117,23 @@ Phase 1 では **OpenAI 互換** と **Ollama 互換** のみ。Anthropic 互換
 - effort はモデル定義の `parameters.thinking_effort.options` を許可集合にし、初期設定・環境変数・UI 更新すべてで同じ制約を適用する。`xhigh` を非対応の旧モデルへ送らない。 Opus 4.5 は `low` / `medium` / `high` を定義し、既存の手動思考予算と併用する。
   - 追加検収で、旧定義の選択肢欠落を非対応と見なしてしまい、Opus 4.5 の有効な effort も落とす回帰を修正。原因は宣言の不足、欠落と非対応の混同、拒否ケースだけに偏った旧モデル検査の3点。宣言を送信の許可条件にするときは、既存の有効値が残る肯定ケースと禁止値の否定ケースを同じ経路で確認する。
 - 入力10万token超の単価は入力・出力・cache read・5分/1時間cache writeすべてに適用する。1時間cache writeも長文tierを優先し、未指定モデルは既存の1時間単価へ戻る。
-- Chronicle の費用見積もりは各計画呼び出しの推定入力で料金帯を選ぶ（末尾畳みは既存callbackが合計材料のみを返すため、一回あたり平均材料で概算）。ContextPreview の出力単価も表示中の入力長を使う。見積もりからの料金計算は `log_details=False` で呼び出し単位のDEBUG詳細を省き、通常の利用量計算のログは維持する。
+- Chronicle の費用見積もりは各計画呼び出しの推定入力で料金帯を選ぶ（末尾の圧縮は既存callbackが合計材料のみを返すため、一回あたり平均材料で概算）。ContextPreview の出力単価も表示中の入力長を使う。見積もりからの料金計算は `log_details=False` で呼び出し単位のDEBUG詳細を省き、通常の利用量計算のログは維持する。
 - adaptive モデルでは、旧 `thinking_budget` による `max_tokens` 引き上げを行わない。この修正は既存 adaptive モデルにも適用する。
 - 設定読み込み、request構築、10万token/20万token境界の料金・見積もりを隔離テストで確認する。実APIの応答・本番ペルソナの動作はこの検証に含めない。
 - 根拠: [仕様](https://platform.claude.com/docs/en/models/haiku-5-5/overview)、[移行条件](https://platform.claude.com/docs/en/models/haiku-5-5/migration-guide)、[料金](https://platform.claude.com/docs/en/about-claude/pricing)、[cache最低長](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)。
 
-### 10. アプリ名の申告 (`default_headers`) — 接続に属し、会話には属さない
+### 10. アプリ名の通知 (`default_headers`) — 接続に属し、会話には属さない
 
 一部のバックエンドは、呼び出し元アプリを名乗るヘッダーを受け取り、それを公開ランキングに集計する。OpenRouter がこれで、`HTTP-Referer`（アプリの識別子）・`X-OpenRouter-Title`（表示名）・`X-OpenRouter-Categories`（カテゴリ、カンマ区切りで最大2つ）を送ったアプリだけが `openrouter.ai/apps` に載る。SAIVerse はここに `roleplay` と `general-chat` の二枚看板で並ぶことで、同種のアプリを探しているユーザーからの発見経路を得る。
 
 - **最終結果**: SAIVerse を OpenRouter 経由で使うユーザーは、自分の利用が SAIVerse というアプリの利用として集計されることを、事前に知った上で使える。集計されるのはトークン量であって会話の内容ではない。
-- **責任境界**: ヘッダーは**接続（プロバイダ）に属する**。リクエストパラメータ (`request_kwargs`) ではない。プロバイダからの継承はフィールド単位なので、ヘッダーを `request_kwargs` に混ぜると、自前の `request_kwargs` を持つモデル（GLM-5 が reasoning をこの形で有効化している）だけが申告から漏れる。同じ理由で、モデル JSON 側に個別記載させる形も採らない — OpenRouter モデルが1枚増えるたびに書き忘れが穴になる。
-- **不変条件**: 申告は宣伝であって機能ではない。**ヘッダーの不備で会話が止まってはならない。** 壊れた値は警告付きで落とし、呼び出しはそのまま通す (`llm_clients/openai.py: _strip_reserved_headers`)。この約束は型だけ検べても守れない — HTTP ヘッダーは ASCII でエンコードされるので、日本語を書いた `str` は型として正しいまま送信時に例外を投げて会話を止める。**「壊れている」の判定は、送信路が受け付ける形かどうかで決める。**
-- **資格情報の所有権**: ヘッダーは**接続の身元を名乗る器であって、資格情報を差し替える器ではない**。OpenAI SDK は設定由来のヘッダーを自前のヘッダーより後にマージする (per-request `extra_headers` > client `default_headers` > `api_key` 由来の認証) ため、`Authorization` を素通しすると `api_key_env` で解決したキーではない値が送信され、§9「使用量の帰属」と `provider_security` の接続先検証 (`api_key_env` と `base_url` しか見ない) を設定ファイルから迂回できてしまう。予約ヘッダーは落とす — 資格情報 (`Authorization` / `Proxy-Authorization`)、**課金の帰属先** (`OpenAI-Organization` / `OpenAI-Project`。SDK が環境変数から設定する。誰に請求されるかを設定ファイルが決められるのは、鍵を差し替えられるのと同じ穴)、経路と本文の枠 (`Host` / `Content-Length` / `Content-Type` / `Transfer-Encoding`)。
-- **関所は一箇所、入口は全部そこを通す**: 上の判定は `llm_clients/openai.py: _strip_reserved_headers` だけが持ち、`default_headers` と `request_kwargs.extra_headers` の**両方**が通る。片方だけ守ると、不変条件が一方の経路で真・他方で偽になり、それは不変条件ではない。設定を読む側 (`factory`) は形だけ検べて中身の可否を判定しない — 二箇所に同じ規則を置けば必ず片方が古くなる。
-- **経路の網羅**: SDK を通らない経路を作ったら、そこにも明示的に乗せる。NVIDIA NIM の structured output は生 HTTP でヘッダーを手組みしており、放置すると「structured output を頼んだときだけヘッダーが変わる」形になっていた。**同じ経路は body 側でも同じ穴を開けていた** (モデルの `extra_body` が落ちる — [issue](../issues/archive/nim_structured_output_drops_request_kwargs.md))。2026-09-11 に SDK 経路との組み立て共有で根治した: 生 HTTP 経路も `build_request_kwargs` の結果を `llm_clients/openai_runtime.py: split_sdk_request_options` で SDK と同じようにボディと SDK 専用の指定に分け、`extra_body` はボディへ、`extra_headers` はヘッダーへ、`extra_query` は URL へ写す。構造化出力が持ち主のキー (`model` / `messages` / `n` / `tools` / `tool_choice`) だけは設定で上書きできない — SDK 経路では `extra_body` が勝つので、ここだけは意図した違い。`request_kwargs.timeout` はこの経路でも効く (正の数ならその秒数、未設定なら 120 秒。数値でない値や 0 以下は送る前に失敗する)。未設定のときの待ち時間だけは SDK 経路の既定と異なる。LLM 呼び出しではない補助 HTTP (llama.cpp の slot cache 制御) はヘッダーが乗らないうえ認証も付かず、認証付きサーバーで cache が黙って死ぬ ([issue](../issues/llama_cache_control_requests_unauthenticated.md))。
-- **透明性**: 他人の API キーで送られる申告なので、集計対象になることを `docs/api-keys/openrouter.md` に明記する。黙って計上しない。
-- **名乗りは奪わない**: 予約ヘッダーに**帰属ヘッダー自体は含めない**。モデルの `extra_headers` で `HTTP-Referer` を書けば、その利用は SAIVerse ではなく書いた人のアプリとして集計される — これは穴ではなく設計。守るのは資格情報と課金の帰属先であって、SAIVerse のランキング順位ではない。**そして SAIVerse は OSS なので、ここを塞いでもコードを書き換えれば済む** (まはー裁定 2026-08-04)。塞ぎきれないものに歯止めを置くと、目的を達成しないまま利用者の自由だけが削れる。宣伝の都合で防御を足したくなったら、まずそれが本当に防げるものかを問う。
+- **責任境界**: ヘッダーは**接続（プロバイダ）に属する**。リクエストパラメータ (`request_kwargs`) ではない。プロバイダからの継承はフィールド単位なので、ヘッダーを `request_kwargs` に混ぜると、自前の `request_kwargs` を持つモデル（GLM-5 が reasoning をこの形で有効化している）だけが送信対象から漏れる。同じ理由で、モデル JSON 側に個別記載させる形も採らない — OpenRouter モデルが1枚増えるたびに書き忘れによる仕様の抜け漏れになる。
+- **不変条件**: アプリ名の通知は宣伝目的であり機能ではない。**ヘッダーの不備で会話が止まってはならない。** 壊れた値は警告付きで落とし、呼び出しはそのまま通す (`llm_clients/openai.py: _strip_reserved_headers`)。この約束は型だけ検べても守れない — HTTP ヘッダーは ASCII でエンコードされるので、日本語を書いた `str` は型として正しいまま送信時に例外を投げて会話を止める。**「壊れている」の判定は、送信路が受け付ける形かどうかで決める。**
+- **資格情報の所有権**: ヘッダーは**接続の身元を名乗る器であって、資格情報を差し替える器ではない**。OpenAI SDK は設定由来のヘッダーを自前のヘッダーより後にマージする (per-request `extra_headers` > client `default_headers` > `api_key` 由来の認証) ため、`Authorization` を素通しすると `api_key_env` で解決したキーではない値が送信され、§9「使用量の帰属」と `provider_security` の接続先検証 (`api_key_env` と `base_url` しか見ない) を設定ファイルから迂回できてしまう。予約ヘッダーは落とす — 資格情報 (`Authorization` / `Proxy-Authorization`)、**課金の帰属先** (`OpenAI-Organization` / `OpenAI-Project`。SDK が環境変数から設定する。誰に請求されるかを設定ファイルが決められるのは、鍵を差し替えられるのと同じ欠陥)、経路と本文の枠 (`Host` / `Content-Length` / `Content-Type` / `Transfer-Encoding`)。
+- **検証処理は一箇所、入口は全部そこを通す**: 上の判定は `llm_clients/openai.py: _strip_reserved_headers` だけが持ち、`default_headers` と `request_kwargs.extra_headers` の**両方**が通る。片方だけ守ると、不変条件が一方の経路で真・他方で偽になり、それは不変条件ではない。設定を読む側 (`factory`) は形だけ検べて中身の可否を判定しない — 二箇所に同じ規則を置けば必ず片方が古くなる。
+- **経路の網羅**: SDK を通らない経路を作ったら、そこにも明示的に乗せる。NVIDIA NIM の structured output は生 HTTP でヘッダーを手組みしており、放置すると「structured output を頼んだときだけヘッダーが変わる」形になっていた。**同じ経路は body 側でも同じ抜け漏れを起こしていた** (モデルの `extra_body` が落ちる — [issue](../issues/archive/nim_structured_output_drops_request_kwargs.md))。2026-09-11 に SDK 経路との組み立て共有で根治した: 生 HTTP 経路も `build_request_kwargs` の結果を `llm_clients/openai_runtime.py: split_sdk_request_options` で SDK と同じようにボディと SDK 専用の指定に分け、`extra_body` はボディへ、`extra_headers` はヘッダーへ、`extra_query` は URL へ写す。構造化出力が持ち主のキー (`model` / `messages` / `n` / `tools` / `tool_choice`) だけは設定で上書きできない — SDK 経路では `extra_body` が勝つので、ここだけは意図した違い。`request_kwargs.timeout` はこの経路でも効く (正の数ならその秒数、未設定なら 120 秒。数値でない値や 0 以下は送る前に失敗する)。未設定のときの待ち時間だけは SDK 経路の既定と異なる。LLM 呼び出しではない補助 HTTP (llama.cpp の slot cache 制御) はヘッダーが乗らないうえ認証も付かず、認証付きサーバーで cache が黙って死ぬ ([issue](../issues/llama_cache_control_requests_unauthenticated.md))。
+- **透明性**: 他人の API キーで送られる通知なので、集計対象になることを `docs/api-keys/openrouter.md` に明記する。黙って計上しない。
+- **名乗りは奪わない**: 予約ヘッダーに**帰属ヘッダー自体は含めない**。モデルの `extra_headers` で `HTTP-Referer` を書けば、その利用は SAIVerse ではなく書いた人のアプリとして集計される — これは仕様の抜け漏れではなく意図した設計。守るのは資格情報と課金の帰属先であって、SAIVerse のランキング順位ではない。**そして SAIVerse は OSS なので、ここを塞いでもコードを書き換えれば済む** (まはーの設計決定 2026-08-04)。塞ぎきれないものに歯止めを置くと、目的を達成しないまま利用者の自由だけが削れる。宣伝の都合で防御を足したくなったら、まずそれが本当に防げるものかを問う。
 - **静かに失敗する性質**: 認識されないカテゴリ名は OpenRouter 側で**エラーにならず無視される**。綴りを間違えてもランキングに出ないだけで、API 呼び出しは成功し続ける。出荷物のヘッダー値はテストで固定する (`tests/test_provider_configs.py: TestOpenRouterAppAttribution`)。
 
 ### 11. 資格情報の束縛は「同梱かどうか」ではなく「どの層が宣言したか」で決める
@@ -152,7 +152,7 @@ API キーを無関係な送信先と結び付けさせない、という束縛�
 - **反映の範囲**: プロバイダやモデルの設定を保存・削除・再読込すると、その場で全ペルソナの話すモデルを決め直し、作ってあった LLM クライアント（通常用と軽量用の両方）を捨てる（`saiverse/model_configs.py` と `saiverse/provider_configs.py` の `reload_configs` から `saiverse/persona_model_selection.py` の `reapply_after_config_reload`）。**次の返事から新しい設定で動く。** 書いている途中の返事は、返事の始まりに決めたモデルと接続で最後まで書く（`ReplyModelBinding`）。削除したモデルを選んでいたペルソナはその場で止まり、追加し直せば再起動しなくても話せる。決め方と反映の全体は [`persona_model_selection.md`](persona_model_selection.md)。2026-09-11 までは、すでに動いているペルソナが作成済みのクライアントを持ち続け、再起動まで前の接続先へ送っていた（[`docs/issues/provider_change_does_not_reach_live_personas.md`](../issues/provider_change_does_not_reach_live_personas.md)）。
 - **保存経路と実送信経路は別扱い**: 保存 (`PUT`/`POST /api/providers`) は user_data へ落ちるので本人の宣言として扱う。一方、接続テスト (`POST /api/providers/test`) は**指定された環境変数の値を指定されたホストへ実際に送る**。既定の loopback 起動では owner 認証が入らない (`main.py` は LAN モード時のみ `OwnerAuthMiddleware` を付ける)。**`provider_id` はリクエスト本文の一値にすぎないので、既知の id を名乗るだけでその層の信頼を得てはならない** — さもなくば `provider_id: "openrouter"` と他人の `base_url` の組で同梱キーを任意の宛先へ送れる。信頼を引き継ぐのは、`base_url` と `api_key_env` の両方が保存済みの値と一致するときだけ。変更した組み合わせは非信頼として扱う (変数名を書かない疎通確認は何も送らないので従来どおり通る)。保存はできるがテストは通らない組み合わせが生じるが、秘密の実送信を先に緩める側には倒さない。
 - **不変条件**: 判定基準は `provider_security.validate_provider_config` の一箇所に置く。保存時だけの検査にしてはならない — 同じ関数が `llm_clients/factory.py` の client 構築時にも呼ばれるため、保存経路だけを緩めると「保存は通るのに次の発話で落ちる」状態になる。
-- **旧設計との差**: 2026-08-04 以前は `builtin` フラグの有無で判定していた。UI の上書き編集は保存前にこのフラグを落とすため、`api_key_env` を持つ同梱プロバイダ8種は**値を変えずに保存するだけで必ず 400** になっていた(不変条件 4 が定めた「編集 = user_data へコピーしてから編集」が成立していなかった)。またフラグがファイル内の記述から読まれていたため、アドオンが `"builtin": true` と自筆するだけで束縛を素通りできた。
+- **旧設計との差**: 2026-08-04 以前は `builtin` フラグの有無で判定していた。UI の上書き編集は保存前にこのフラグを落とすため、`api_key_env` を持つ同梱プロバイダ8種は**値を変えずに保存するだけで必ず 400** になっていた(不変条件 4 が定めた「編集 = user_data へコピーしてから編集」が成立していなかった)。またフラグがファイル内の記述から読まれていたため、アドオンが `"builtin": true` と自筆するだけで束縛を通過できた。
 - **検証**: 同梱12種すべてが無変更の保存で 200 を返すこと、アドオン層の定義が同梱の鍵名を借りられないこと、自筆の層刻印が無視されること、刻印の無い設定が拒否されること、上書き後もそのプロバイダを参照するモデルが構築できることを、外部 API を呼ばないテストで固定する(`tests/test_provider_configs.py: TestCredentialLayerBinding`)。
 
 ### 12. プロバイダタブの API キー入力 (2026-09-27)
@@ -413,7 +413,7 @@ def get_llm_client(model: str, provider: str, context_length: int, config: dict 
 #### 日付による料金切替（2026-10-10）
 
 利用者が見る見積もりと、新しく保存する使用量の費用は、同じモデル設定と同じ適用時刻から決める。
-設定の三層読込 → `get_model_pricing(model, at=...)` → 入力長の料金帯 → 記帳 / 概算 API → 画面、
+設定の三層読込 → `get_model_pricing(model, at=...)` → 入力長の料金帯 → DB 記録 / 概算 API → 画面、
 という経路で料金を統一する。料金解決は `model_configs` が所有し、UI に日付判定を重複実装しない。
 保存済み `COST_USD` は再計算しない。既定モデル・旧モデル ID・ペルソナ・ユーザー設定は移行しない。
 現在の高い通常単価は、日付対応まで安全側に見積もるための意図的な設定だった。
@@ -425,16 +425,16 @@ def get_llm_client(model: str, provider: str, context_length: int, config: dict 
 - 期間の未設定・空・期間外は従来料金。不正な日時・負数・非有限値・重複期間などは警告し、
   **期間表全体を不採用**にして通常料金へ戻す。順序は問わない。通貨は期間では変更しない。
   設定取得・保存は未解決の元 JSON を使い、表示用の解決結果を書き戻さない。
-- 記帳は使用量のイベント時刻、見積もりと料金一覧は評価時点を使う。省略時は現在。
+- DB 記録は使用量のイベント時刻、見積もりと料金一覧は評価時点を使う。省略時は現在。
   既存の naive `datetime.now()` と互換にするため、naive datetime はホストのローカル時刻として扱う。
   オフセット付き datetime は同一の瞬間として UTC に正規化する。過去 DB の時刻表現は変更しない。
 - キャッシュ保管は既存の TTL 全体の前払い見積もりを維持し、作成時刻から TTL 終了までを
   料金境界で分割して時間按分する。作成時刻は provider の `create_time` を優先し、
-  欠落時は create API 完了時刻を使う。生成終了後の記帳時刻から TTL を開始し直さない。
+  欠落時は create API 完了時刻を使う。生成終了後の DB 記録時刻から TTL を開始し直さない。
   継続キャッシュ（#385）は provider の失効時刻を使うため、前払いする予約区間を
   `[expire_at − TTL, expire_at)` に統一する。削除成功時からその区間の終わりまでを
   同じ日付料金で時間按分して負の記録を追加する（予約開始より前なら開始へ丸める）。
-  削除イベントの日時と返金区間の開始は別に保持し、記帳が遅れても区間をずらさない。
+  削除イベントの日時と返金区間の開始は別に保持し、DB 記録が遅れても区間をずらさない。
   自動キャッシュの早期削除返金は未実装のまま。過去の予約料金自体は書き換えない。
 - Gemini 3.6 / 3.8 Flash paid の標準料金について、2026-10-10 に
   [公式料金表](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.8-flash)の
@@ -473,7 +473,7 @@ def get_llm_client(model: str, provider: str, context_length: int, config: dict 
   保存済み費用の再計算、ユーザー上書きの変更、検索・コード実行料金の変更は行わない。
   この改定の一次資料は公式通知メール（2026-11-02）。確認時点の
   [公開料金ページ](https://console.sakana.ai/pricing) は旧料金のみで、将来料金の掲載は未確認。
-  本番 API や請求結果は検証せず、同梱 JSON から料金解決・使用量記帳までを隔離テストする。
+  本番 API や請求結果は検証せず、同梱 JSON から料金解決・使用量の DB 記録までを隔離テストする。
 - 検証は開始/終了の直前・一致・直後、タイムゾーン、期間外/不正期間、長文料金帯、
   cache read/write/保管の境界按分、user_data の設定優先、元設定の不変性、
   イベント時刻から保存済み費用を経由した使用量 API と現在料金 API までを隔離環境で通す。
@@ -630,7 +630,7 @@ LM Studio は OpenAI 互換 API を提供するため `openai_compat` で扱え�
   - streaming開始後や外部tool副作用後にはmodel fallbackでrequest全体を再実行しない。fallback可能なのはLLM出力・副作用がまだ確定していない境界だけとする。
   - chainの循環、存在しないmodel、利用不能credential、最大段数をload時に検証する。実行logには元model、選択先、分類済み理由を本文なしで残す。
   - paid modelを含むchainは明示opt-inとし、将来はbudget/cost ceilingもchain policyへ持たせる。
-  - **今回（監査第二陣）は新規実装しない**。まず暗黙のprocess-global paid固定を停止し、明示設定なしではfallbackしない安全な暫定形へ直す。その後、本項を正典としてUI・schema・runtimeを設計する。
+  - **今回（監査第二陣）は新規実装しない**。まず暗黙のprocess-global paid固定を停止し、明示設定なしではfallbackしない安全な暫定形へ直す。その後、本項を基準仕様としてUI・schema・runtimeを設計する。
 - `llm_clients/factory.py` の各 `if protocol == ...` 分岐を `_build_*_client()` 関数に分割するリファクタ（Phase 1 では分岐条件の変更のみで保留）
 - Anthropic 互換プロトコル（DeepSeek-Anthropic 互換等）対応
 - Gemini 互換プロトコル対応
@@ -658,7 +658,7 @@ LM Studio は OpenAI 互換 API を提供するため `openai_compat` で扱え�
 OpenAI 互換 API の機能差は provider の `openai_compat_options` で宣言し、
 参照モデルへ継承する。`supports_stream_options` / `supports_function_tool_choice` /
 `supports_message_name` / `supports_sampling_with_reasoning` は省略時 true、false のときだけ SDK 送信直前で変換する。
-`supports_sampling_with_reasoning: false` は `reasoning_effort` が `none` 以外のときに温度などの
+`supports_sampling_with_reasoning: false` は `reasoning_effort` が `none` 以外のときに `temperature` などの
 サンプリング指定を除く宣言で、同梱では `openai` だけが持つ (理由は `docs/reference/providers.md`)。
 特定関数の強制はその関数一つと `required` に変換して意味を保持する。
 モデルに同欄を直接書いた場合は辞書全体が provider より優先する。
@@ -670,8 +670,8 @@ Meta (Muse) の接続・モデル・検証は [meta_muse_provider.md](meta_muse_
 - **既存の `is_model_available()` との関係**: 環境変数チェックは引き続き機能。`provider_ref` 経由で `api_key_env` を解決した後、既存ロジックがそのまま使える
 - **`get_provider_for_model()` ヘルパー**: UI での「このモデルはどのプロバイダを使っているか」表示用に、新規ヘルパーを `model_configs.py` に追加（`provider_ref` 優先、なければ `provider` フィールドから推定）
 
-## 経緯 (2026-10-01 in_flight 台帳より移送)
+## 経緯 (2026-10-01 in_flight 記録テーブルより移送)
 
-- 2026-10-01 (台帳の行を差し替えた): PR #320 はマージ済みで v0.3.15 に載った (release_history の v0.3.15 の範囲) ので、PR 確認待ちの文面を外した。 台帳から押し出した旧文面: 「実装・隔離環境での画面と保存の確認まで完了し、PR を作って確認待ちにする。次 = まはーが PR の内容を確認してマージし、実機のプロバイダタブでキー設定ボタンと保存の反映を見る。」(誰待ち: まはー (PR 確認 → 実機確認))
-- 2026-10-01 (台帳の行を差し替えた): 2026-10-01 のまはーの実機確認で、Gemini の無料枠のキーを設定できない不具合が見つかったので、検証待ちから実装待ちへ戻した。 台帳から押し出した旧文面: 「v0.3.15 として発行済み。次 = 実機のプロバイダタブで、キー設定ボタンと保存の反映を見る。」(誰待ち: まはー (実機確認))
-- 2026-10-02 (台帳の行を差し替えた): 公式サイト https://saiverse.net が公開され (ページが開くことを確認)、README に公式サイトへのリンクを足したので、OpenRouter アプリランキングの行から「サイトのデプロイ待ち」を外した。 台帳から押し出した旧文面: 「ランキングから辿れる saiverse.net はデプロイ待ちで、それまで宣伝としては半分。」(誰待ち: まはー (実機検証) / 外部 (サイトデプロイ))
+- 2026-10-01 (記録テーブルの行を差し替えた): PR #320 はマージ済みで v0.3.15 に載った (release_history の v0.3.15 の範囲) ので、PR 確認待ちの文面を外した。 記録テーブルから押し出した旧文面: 「実装・隔離環境での画面と保存の確認まで完了し、PR を作って確認待ちにする。次 = まはーが PR の内容を確認してマージし、実機のプロバイダタブでキー設定ボタンと保存の反映を見る。」(誰待ち: まはー (PR 確認 → 実機確認))
+- 2026-10-01 (記録テーブルの行を差し替えた): 2026-10-01 のまはーの実機確認で、Gemini の無料枠のキーを設定できない不具合が見つかったので、検証待ちから実装待ちへ戻した。 記録テーブルから押し出した旧文面: 「v0.3.15 として発行済み。次 = 実機のプロバイダタブで、キー設定ボタンと保存の反映を見る。」(誰待ち: まはー (実機確認))
+- 2026-10-02 (記録テーブルの行を差し替えた): 公式サイト https://saiverse.net が公開され (ページが開くことを確認)、README に公式サイトへのリンクを足したので、OpenRouter アプリランキングの行から「サイトのデプロイ待ち」を外した。 記録テーブルから押し出した旧文面: 「ランキングから辿れる saiverse.net はデプロイ待ちで、それまで宣伝としては半分。」(誰待ち: まはー (実機検証) / 外部 (サイトデプロイ))

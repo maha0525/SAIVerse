@@ -13,7 +13,7 @@ SAIVerse の中核概念を「**何で・どう動き・どこに実装され・
 ## 世界の構成（landscape §2）
 
 - [Persona](persona.md) — 考え・選択し・行動する AI 主体
-- [Building / City](building-city.md) — 共有メッセージ場（チャットUI）と、それを束ねる世界
+- [Building / City](building-city.md) — 共有メッセージ場（チャットUI）と、それをまとめる世界
 - [Item](item.md) — 持ち運べる物 / 拡張中の存在論（Fixture・Observer・Vessel）
 
 ## 駆動（landscape §3）
@@ -44,12 +44,12 @@ SAIVerse の中核概念を「**何で・どう動き・どこに実装され・
 
 ## 拡張（landscape §7）
 
-- [Addon](addon.md) — 拡張点を束ねる配布・導入単位
+- [Addon](addon.md) — 拡張点をまとめる配布・導入単位
 - [MCP / Elicitation](mcp.md) — 外部ツールサーバー接続
 
 ## 冬眠中・凍結（landscape §8）
 
-- [SDS](sds.md) — 複数 City を発見するレジストリ（inter-city travel の前提。multi-city 本体は 2026-07-16 裁定で凍結・入口封鎖済み）
+- [SDS](sds.md) — 複数 City を発見するレジストリ（inter-city travel の前提。multi-city 本体は 2026-07-16 の設計決定で凍結・入口封鎖済み）
 
 ---
 

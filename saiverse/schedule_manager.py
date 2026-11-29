@@ -17,15 +17,15 @@ EventScheduler 経由で発火する。
 
 register/unregister の失敗は回復 tick (execution_ledger_wiring、60 秒周期) が
 呼ぶ ``_reconcile_schedules()`` (W3 Chunk C、handoff D6) が世代照合で自己回復
-する — DB が宣言的正典で、予約 (EventScheduler) はそのキャッシュ。
+する — DB が宣言的な基準 (正) で、予約 (EventScheduler) はそのキャッシュ。
 
 発火後は callback 内で (W3 Chunk B、docs/handoff/2026-07-20_w3_schedule_ledger_handoff.md D3):
   1. 世代照合 (旧世代予約は実行せず最新 DB で再登録)
-  2. 実行台帳 ``schedule.dispatch`` の claim + 席取り (二重発火 dedup)
+  2. 実行記録 (execution_ledger) ``schedule.dispatch`` の claim + 実行枠確保 (二重発火 dedup)
   3. メタプレイブックを PulseController に投げ、型付き outcome を得る (D4)
   4. 精算: executed/accepted/settled_skip は「schedule 状態前進 + mark_applied」を
      単一 commit で行い、次回発火を再 register。failed は backoff 再試行 (D5)。
-     unknown は台帳に刻むだけ (LLM 自動再実行禁止、intent §2.5)
+     unknown は execution_ledger に記録するだけ (LLM 自動再実行禁止、intent §2.5)
 """
 import json
 import logging
@@ -44,14 +44,14 @@ if TYPE_CHECKING:
 LOGGER = logging.getLogger(__name__)
 
 #: アラーム (PersonaSchedule) が発火したときに動かす既定の Playbook。
-#: どの Playbook で動くかはユーザーにもペルソナにも選ばせない (2026-09-01 裁定) —
+#: どの Playbook で動くかはユーザーにもペルソナにも選ばせない (2026-09-01 設計決定) —
 #: 判断点の Playbook はコードが決定論的に発火させ、生活リズムはライフ設定が
 #: 所有するので、アラームの作成者が選ぶ意味のある選択肢はこれ一つしかない。
 #: アラームを作る口が三つ (UI の REST 作成、ペルソナの schedule_add スペル、
 #: ライフ設定) あるので、既定値はここ一箇所に置いて各入口から参照する。
 DEFAULT_META_PLAYBOOK = "track_user_conversation"
 
-# 実行台帳の kind と冪等キー (handoff D1 + W3 Codex 第三陣):
+# 実行記録 (execution_ledger) の kind と冪等キー (handoff D1 + W3 Codex 第三陣):
 # key = f"{schedule_id}:{instance_token}:{occurrence_token}"
 SCHEDULE_DISPATCH_LEDGER_KIND = "schedule.dispatch"
 
@@ -68,7 +68,7 @@ SCHEDULE_DISPATCH_MAX_ATTEMPTS = 3
 SCHEDULE_DISPATCH_WAITING_ERROR_PREFIX = "waiting:"
 
 #: failed (副作用ゼロ確定) の理由のうち、やり直しが尽きたときに知らせを出すもの
-#: (docs/intent/no_utterance_error_notice.md 問い 1・問い 3)。値は台帳の ERROR と
+#: (docs/intent/no_utterance_error_notice.md 問い 1・問い 3)。値は execution_ledger の ERROR と
 #: ログに残る文字列で、回収経路 (autonomy_wiring の回収応対) も同じ分類を借りる。
 #: - 部屋は決まっていて、実行を始められなかった → 部屋の記録に一行
 DISPATCH_DETAIL_GATE_CLOSED = "beat gate closed"
@@ -77,9 +77,9 @@ DISPATCH_DETAIL_FLOOR_UNMET = "window floor unmet"
 DISPATCH_DETAIL_PERSONA_NOT_FOUND = "persona not found"
 DISPATCH_DETAIL_NO_LOCATION = "persona has no current_building_id"
 
-# reconciliation (handoff D6) で「次回 occurrence の再登録」をブロックする台帳
+# reconciliation (handoff D6) で「次回 occurrence の再登録」をブロックする execution_ledger の
 # status。running = 実行中 (>60s の長 Pulse) への二重登録防止 / applied・
-# completed = 既に済んだ occurrence / unknown = 裁定待ちの自動再実行禁止
+# completed = 既に済んだ occurrence / unknown = 対処判断待ちのため自動再実行禁止
 # (intent §2.5)。prepared (claim 後 crash) と failed (backoff 尽き) は再登録して
 # 自己回復する — claim_execution が prepared を再利用し、failed キーを退避する。
 _OCCURRENCE_BLOCKING_STATUSES = frozenset(
@@ -99,9 +99,9 @@ def _occurrence_token(schedule: PersonaSchedule, next_fire: datetime) -> str:
     (``LAST_EXECUTED_AT is None``) は ``_next_interval_fire`` が「現在時刻」を
     返すため、再計算のたびに epoch が変わり別の冪等キーになってしまう —
     unknown による自動再実行禁止 (intent §2.5) を reconciliation / 再起動が
-    すり抜ける穴。そこで初回 interval は安定 sentinel ``"first"`` に固定する:
+    すり抜ける仕様の抜け漏れ。そこで初回 interval は安定 sentinel ``"first"`` に固定する:
     初回が unknown で終わればキーが同一世代内でブロックされ続け、oneshot の
-    unknown と同じ「裁定待ち」挙動になる。初回成功で LAST_EXECUTED_AT が
+    unknown と同じ「対処判断待ち」挙動になる。初回成功で LAST_EXECUTED_AT が
     入れば以後は epoch ベースに戻る。
 
     設定世代はここではなく :func:`_occurrence_key` の独立成分 ``g{N}`` が
@@ -119,8 +119,9 @@ def _instance_token(schedule: PersonaSchedule) -> str:
     """行の一生に固有なトークン (W3 Codex 第三陣)。
 
     SQLite は AUTOINCREMENT 無しの INTEGER PK で削除済み最大 ID を再利用しうる
-    ため、SCHEDULE_ID だけでは「実行済み行を削除 → 新規作成」の新旧行を台帳が
-    区別できない (旧行の completed 台帳行が新行の claim を永久ブロックする)。
+    ため、SCHEDULE_ID だけでは「実行済み行を削除 → 新規作成」の新旧行を
+    execution_ledger 側で区別できない (旧行の completed 状態の execution_ledger 行が
+    新行の claim を永久ブロックする)。
     INSTANCE_TOKEN は行作成時に書き手が採番し更新では変えない — 世代
     (SYNC_GENERATION=設定の版) とは別概念の「行の同一性」。NULL (migration 前の
     DB / テストの直接 INSERT) は "legacy" として扱う (backfill 後は実質 NULL 無し)。
@@ -131,7 +132,7 @@ def _instance_token(schedule: PersonaSchedule) -> str:
 def _occurrence_key(
     schedule_id: int, instance_token: str, generation: int, occurrence_token: str
 ) -> str:
-    """台帳の冪等キー (handoff D1 + W3 Codex 第三陣・第七陣)。
+    """execution_ledger の冪等キー (handoff D1 + W3 Codex 第三陣・第七陣)。
 
     同一性の軸を全て独立成分として持つ: schedule_id + instance_token
     (どの設定**行**か — SCHEDULE_ID 再利用の新旧分離) + ``g{generation}``
@@ -156,7 +157,7 @@ class ScheduleManager:
         self._registered: Dict[int, Tuple[str, int]] = {}
         # 互換性のため属性は残すが、未使用 (旧 _schedule_loop で使われていた)
         self._stop_event = None
-        # 台帳の無い manager (旧テストスタブ) への degrade WARN を一回に抑える
+        # execution_ledger の無い manager (旧テストスタブ) への degrade WARN を一回に抑える
         self._ledger_missing_warned = False
         # やり直しが尽きて知らせ (部屋の記録の行 / 右下の知らせ) を出した
         # (occurrence の冪等キー, 理由)。reconciliation が同じ occurrence を拾い
@@ -323,7 +324,7 @@ class ScheduleManager:
     # ------------------------------------------------------------------
 
     def _reconcile_schedules(self) -> Dict[str, int]:
-        """DB (宣言的正典) と EventScheduler 予約の同期を照合・修復する (A12 の核)。
+        """DB (宣言的な基準 [正]) と EventScheduler 予約の同期を照合・修復する (A12 の核)。
 
         回復 tick (:mod:`saiverse.execution_ledger_wiring` の 60 秒周期) から
         呼ばれる。LLM を直接起動しない — やるのは予約の登録・除去だけで、
@@ -331,15 +332,15 @@ class ScheduleManager:
         予約 drop) を再起動なしに自己回復させる。
 
         - **復元**: ENABLED 全件について「予約が無い」または「登録世代 ≠ DB
-          世代」なら再登録候補。ただし計算した次回 occurrence が台帳で
+          世代」なら再登録候補。ただし計算した次回 occurrence が execution_ledger で
           ブロックされている (:data:`_OCCURRENCE_BLOCKING_STATUSES`) 間は
-          登録しない — 実行中への二重登録と unknown 裁定待ち oneshot の
-          自動再実行をここで塞ぐ。台帳の無い manager (テストスタブ) では
+          登録しない — 実行中への二重登録と unknown で対処判断待ちの oneshot の
+          自動再実行をここで塞ぐ。execution_ledger の無い manager (テストスタブ) では
           確認を飛ばして登録する (発火側の degrade と同じ流儀)。
         - **除去**: 登録 map にあるが DB に無い / disabled の予約は cancel
           (delete / disable 時の unregister 失敗の回復)。
         - 手動モード persona も特別扱いしない (handoff D6-3): 予約の復元は
-          宣言的正典の同期であって発火ではない。発火時ゲートは W9 の所掌。
+          宣言的な基準 (正) の同期であって発火ではない。発火時ゲートは W9 の所掌。
 
         Returns:
             ``{"registered": int, "cancelled": int}`` (ログ用の集計)。
@@ -375,7 +376,7 @@ class ScheduleManager:
                     if next_fire is None:
                         # 完了済み oneshot / 設定不備 — 登録すべき予約が無い。
                         # 更新 (periodic → 日時未指定 oneshot 等) 後に register
-                        # 側が失敗すると旧時刻の予約が heap に残る — DB 正典に
+                        # 側が失敗すると旧時刻の予約が heap に残る — DB (正) に
                         # 無い予約なのでここで回収する (2026-07-20 Codex W3
                         # 第二陣 P2)。cancel は予約が無ければ False を返すだけ
                         # なので無条件でよい — 有った場合のみ集計する。
@@ -658,12 +659,12 @@ class ScheduleManager:
         generation: int,
         attempt: int = 0,
     ) -> None:
-        """EventScheduler から呼ばれる発火 callback (W3 D3: 台帳化)。
+        """EventScheduler から呼ばれる発火 callback (W3 D3: execution_ledger による記録化)。
 
         closure が運ぶのは (schedule_id, instance_token, occurrence_token,
         generation, attempt) だけで、発火時に最新の DB 状態を読み直して実行する。
         全体を try/except で包む — EventScheduler の「callback 例外 = WARN + 予約
-        drop」に台帳化後の例外を渡すと、schedule の再登録経路ごと消えるため。
+        drop」に execution_ledger 記録後の例外を渡すと、schedule の再登録経路ごと消えるため。
         """
         try:
             self._handle_fire_inner(
@@ -732,7 +733,7 @@ class ScheduleManager:
                 self._do_register(schedule, session)
                 return
 
-            # --- 台帳 claim (W3 D1/D3): 同一 occurrence の二重発火を dedup ---
+            # --- execution_ledger claim (W3 D1/D3): 同一 occurrence の二重発火を dedup ---
             ledger = getattr(self.manager, "execution_ledger", None)
             exec_id: Optional[str] = None
             if ledger is None:
@@ -767,7 +768,7 @@ class ScheduleManager:
                 )
                 if not runnable:
                     # 二重発火 dedup。hot loop 防止: 次 occurrence がこの blocked
-                    # key と同一 (oneshot 未完了 / interval 未前進 / unknown 裁定
+                    # key と同一 (oneshot 未完了 / interval 未前進 / unknown 対処判断
                     # 待ち) なら再登録しない — 再登録すると即発火 → claim 却下 →
                     # 再登録の空回りになる。勝者側の settle が次を register する。
                     next_fire = self._compute_next_fire_at(schedule, session)
@@ -787,7 +788,7 @@ class ScheduleManager:
                         )
                     return
 
-                # --- 席取り: prepared→running の CAS。敗者は台帳に書かず離脱 ---
+                # --- 実行枠確保: prepared→running の CAS。敗者は execution_ledger に書かず離脱 ---
                 if not ledger.try_mark_running(exec_id):
                     LOGGER.info(
                         "[ScheduleManager] _handle_fire: lost the running seat for "
@@ -801,12 +802,12 @@ class ScheduleManager:
             # --- 精算 (W3 D3) ---
             if outcome_class in ("executed", "accepted", "settled_skip"):
                 # 単一 tx: schedule 状態前進 + mark_applied を同じ session で行い
-                # commit は 1 回だけ (全 or 無 — 前進だけ残って台帳が残らない、
-                # あるいはその逆の分裂を作らない)。
+                # commit は 1 回だけ (全 or 無 — 状態前進だけ残って execution_ledger の記録が
+                # 残らない、あるいはその逆の分裂を作らない)。
                 # 状態前進は (行, 世代) 条件付き UPDATE (Codex W3 第七陣 —
                 # LLM 実行中にユーザーが行を更新していたら、旧発火の精算が
                 # 新世代の COMPLETED / LAST_EXECUTED_AT を書き換えてはならない。
-                # 実行そのものは起きたので台帳 applied は記録し、result に
+                # 実行そのものは起きたので execution_ledger の applied は記録し、result に
                 # superseded を残す)。
                 advanced = self._update_schedule_after_execution(
                     schedule, session, instance_token, generation,
@@ -844,7 +845,7 @@ class ScheduleManager:
                 # indeterminate) は実処理の失敗ではないので attempt を消費しない
                 # — 通常の上限で待機を打ち切ると、勝者が長時間 running のまま
                 # attempt が尽き、勝者 failed 後の当日 occurrence を失う
-                # (Codex 三巡目 high2)。待機の終端は台帳の running 期限監視
+                # (Codex 三巡目 high2)。待機の終端は execution_ledger の running 期限監視
                 # (1 時間で unknown 化 → duplicate:unknown → unknown 終端)。
                 if ledger is not None:
                     # waiting は ERROR に接頭辞を刻む — crash 後の failed 回収が
@@ -896,8 +897,8 @@ class ScheduleManager:
             consume_attempt: False = waiting (勝者の judgment の終端待ち)。
                 実処理の失敗ではないので attempt を据え置く — 上限は失敗の
                 打ち切り用で、待機に適用すると勝者が長い running のあいだに
-                occurrence を放棄してしまう。待機ループの終端は台帳の running
-                期限監視 (1 時間で unknown 化) が保証する。
+                occurrence を放棄してしまう。待機ループの終端は execution_ledger の
+                running 期限監視 (1 時間で unknown 化) が保証する。
         """
         from saiverse import clock
 
@@ -949,7 +950,7 @@ class ScheduleManager:
 
         docs/intent/no_utterance_error_notice.md の問い 1・問い 3:
 
-        - 実行を始められなかった (関所閉鎖 / 最終防衛ライン未達) — 部屋は
+        - 実行を始められなかった (チェックポイント閉鎖 / 最終防衛ライン未達) — 部屋は
           ペルソナの今の現在地。その部屋の記録へ「(エラーにより、…は発言
           できませんでした)」を一行置く (部屋の全員に届く)。
         - ペルソナが居ない / 現在地が無い — 書く部屋が決まらないので、画面
@@ -1107,9 +1108,9 @@ class ScheduleManager:
 スケジュールの説明: {schedule.DESCRIPTION or "（説明なし）"}"""
         return prompt
 
-    # 判断点経路の submitted=False reason のうち「意図して実行しない」と裁定済みの
+    # 判断点経路の submitted=False reason のうち「意図して実行しない」と決定済みの
     # ゲート系 (handoff D4)。settled_skip = occurrence を前進させ、再試行しない。
-    # 判断点の実体回復は W1 の judgment.* 台帳 + watchdog が持つ。
+    # 判断点の実体回復は W1 の judgment.* の execution_ledger 記録 + watchdog が持つ。
     _JUDGMENT_GATE_REASONS = frozenset({
         "precondition not met",
         "persona autonomy disabled",
@@ -1135,7 +1136,7 @@ class ScheduleManager:
             # まだ終わっていない — settled_skip で前進させると、勝者が後で
             # failed になったとき当営業日分が回収不能になるため、waiting
             # (attempt を消費しない backoff 再試行) で勝者の終端を待つ。
-            # 待機の終端は台帳の running 期限監視 (回復 tick が 1 時間で
+            # 待機の終端は execution_ledger の running 期限監視 (回復 tick が 1 時間で
             # unknown 化) が保証する — running は永続しない。
             status = reason.split(":", 1)[1]
             if status == "running":
@@ -1145,7 +1146,7 @@ class ScheduleManager:
                 return "unknown", reason
             return "settled_skip", reason
         # indeterminate = 判断の席を放棄できなかった (別 claimant が同じ判断を
-        # LLM 実行中 / 台帳が応答しない)。この dispatch 自身は副作用ゼロだが、
+        # LLM 実行中 / execution_ledger が応答しない)。この dispatch 自身は副作用ゼロだが、
         # 実処理の失敗ではないので waiting — 再試行の claim が上の duplicate
         # 分類で勝者の終端を照合する。settled_skip (前進) にしてはならない。
         from saiverse.judgment_points import OUTCOME_INDETERMINATE, OUTCOME_RAN
@@ -1186,14 +1187,14 @@ class ScheduleManager:
         if action == "queued" or runtime_outcome == "cancelled":
             return "accepted", detail
         if runtime_outcome == "gate_closed":
-            # Beat 関所閉鎖 = 副作用ゼロ確定 → 再試行安全
+            # Beat チェックポイント閉鎖 = 副作用ゼロ確定 → 再試行安全
             return "failed", DISPATCH_DETAIL_GATE_CLOSED
         if runtime_outcome == "floor_unmet":
             # 最終防衛ライン未達 (arasuji_levels.md §15-5) = Playbook 未起動・
             # 副作用ゼロ確定 → 再試行安全。occurrence は消費しない。
             return "failed", DISPATCH_DETAIL_FLOOR_UNMET
         if action in ("unavailable", "error_before_submit", "skipped"):
-            # 受付裁定前 / 受付されず — LLM は動いていない → 再試行安全
+            # 受付判定前 / 受付されず — LLM は動いていない → 再試行安全
             return "failed", detail
         if runtime_outcome == "error":
             # 実行中の例外 (submit 例外含む) — LLM が動いたか不明
@@ -1214,7 +1215,7 @@ class ScheduleManager:
         Returns:
             ``(outcome_class, detail)``。outcome_class は
             "executed" (実行完走) / "accepted" (queue 受付済みで消えない) /
-            "settled_skip" (実行しないと裁定済み) /
+            "settled_skip" (実行しないと決定済み) /
             "failed" (副作用ゼロ確定 — 再試行安全) /
             "waiting" (副作用ゼロだが勝者の judgment の終端待ち — attempt を
             消費しない backoff 再試行) /
@@ -1345,7 +1346,7 @@ class ScheduleManager:
         """スケジュール実行後の状態前進を session に書く (commit しない)。
 
         commit は呼び出し元 (_handle_fire の精算 tx) が mark_applied と同梱で
-        1 回だけ行う (W3 D3: 状態前進と台帳 applied の全 or 無)。
+        1 回だけ行う (W3 D3: 状態前進と execution_ledger の applied 記録の全 or 無)。
 
         前進は **(行, 世代) 条件付き UPDATE** (Codex W3 第七陣): dispatch 前の
         世代照合から LLM 実行完了までの間にユーザーが同じ行を更新 (世代 bump)
@@ -1356,7 +1357,7 @@ class ScheduleManager:
         Returns:
             True = 前進を書いた (periodic は前進すべき状態が無いため、no-op
             UPDATE によるフェンス照合の成立)。False = 行・世代が閉包の値と
-            一致せず、前進 (照合) を見送った。
+            一致せず、前進 (照合) をスキップした。
         """
         schedule_id = schedule.SCHEDULE_ID
         schedule_type = schedule.SCHEDULE_TYPE
@@ -1372,7 +1373,7 @@ class ScheduleManager:
             # 照合は SELECT でなく **no-op 条件付き UPDATE** (第九陣): SELECT は
             # 精算 commit と原子でなく、count 後・commit 前の世代 bump を見逃す。
             # 無変更 UPDATE でも書き込みロックを取るため、並行する bump と精算が
-            # 直列化され「照合した世代のまま commit される」ことが保証される。
+            # 排他制御 (直列実行) され「照合した世代のまま commit される」ことが保証される。
             values = {PersonaSchedule.SYNC_GENERATION: PersonaSchedule.SYNC_GENERATION}
 
         updated = (

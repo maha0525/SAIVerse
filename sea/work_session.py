@@ -18,7 +18,7 @@ act→observe ループを、ラウンド予算付きで運転する。実体は
   - ダイジェストは本モジュールでは**生成しない** (W1 Chunk C / D9,
     judgment_points.md §6 改定 2026-07-18)。セッション終了判断 (post_session)
     が原本 (origin_episode で引ける生ログ) を見て digest 欄に書き、
-    judgment_finalize → 実行台帳の配送 handler (``saimemory.append_digest``)
+    judgment_finalize → execution_ledger の配送 handler (``saimemory.append_digest``)
     が committed (main_line, :data:`DIGEST_TAG`) で SAIMemory に届ける。
     出来事 (Episode) は ``digest_ref=None`` で閉じ、配送成功時に handler が
     ``episodes.set_digest_ref`` で再訪の鍵を後段確定する。
@@ -62,7 +62,7 @@ WORK_SESSION_PLAYBOOK_NAME = "work_session"
 RAW_LOG_TAG = "work_session"
 
 #: committed されるダイジェスト 1 件の意味分類タグ。生成は post_session 判断
-#: (builtin_data/tools/judgment_finalize.py)、配送は台帳 handler
+#: (builtin_data/tools/judgment_finalize.py)、配送は execution_ledger handler
 #: (saiverse/execution_ledger_wiring.py の ``saimemory.append_digest``)。
 #: 読み手 (day_close の収集 / 一日新聞) はこのタグ定数を参照し続ける。
 DIGEST_TAG = "session_digest"
@@ -170,7 +170,7 @@ def run_work_session(
         budget_rounds: ラウンド予算 (spell 実行→結果確認の往復の上限)。
         task_ref: 対象タスクの参照 (例 ``task:3``)。結果とダイジェスト
             metadata に透過するだけで、本モジュールはタスク操作をしない
-            (タスクの裁定はセッション終了判断の責務。また WORKER アスペクト
+            (タスクの判定はセッション終了判断の責務。また WORKER アスペクト
             では task 操作スペル自体がモードゲートで拒否される)。
         metadata: ダイジェストの SAIMemory metadata に添える追加情報。
         manager: SAIVerseManager。省略時は ``tools.context.get_active_manager()``
@@ -183,7 +183,7 @@ def run_work_session(
         title: セッションの短い表題 (コマの title / タスク題)。出来事
             (Episode) の ``meta.title`` に透過する (meta 書式契約
             life_concept_map.md §14)。省略可。
-        close_hook: セッション終了直後 (Beat ロック内・prefix cache が熱い
+        close_hook: セッション終了直後 (Beat ロック内・prefix cache が有効な
             まま) に一度だけ呼ばれる締めの一手 (:class:`SessionCloseContext`
             を受ける)。コマ締めの帰属判定 + 経験値ノート (T4) の注入点。
             フックの失敗はセッションの結果を壊さない (WARNING + スキップ)。
@@ -197,7 +197,7 @@ def run_work_session(
     Returns:
         WorkSessionResult。例外は握り潰さず LOGGER に記録した上で
         ``ended_reason='error'`` の結果として返す (呼び出し側の判断点が
-        セッション失敗も含めて裁定できるようにするため raise しない)。
+        セッション失敗も含めて判定できるようにするため raise しない)。
     """
     started_at = clock.now()
     usage_accumulator: Dict[str, Any] = {
@@ -257,7 +257,7 @@ def run_work_session(
         # コマ外 (直接呼び出し) では task_ref を出自として残す。出来事は記録
         # 専用でセッションの運転には影響しない — 失敗は WARN のみ。
         # 暮らしプロファイルは開かない: コマ発火が開いた kind='presence' が
-        # 実行区間の記録を既に持ち、二重の出来事は経験台帳の読みを濁す。
+        # 実行区間の記録を既に持ち、二重の出来事は経験記録テーブルの参照を濁す。
         if profile == "work":
             episode_ref = _open_ws_episode(
                 manager, persona_id, building_id, task_ref=task_ref, title=title,
@@ -274,7 +274,7 @@ def run_work_session(
         # 返事の始まりに、このセッションで使うモデルと接続を決める
         # (docs/intent/persona_model_selection.md 決まったこと 10)。途中でモデルの
         # 設定が変わっても、このセッションは始めたときのもので最後まで走る。
-        # WORKER は軽量モデルの段 — その設定ファイルが無ければ、読み戻しや頭の
+        # WORKER は軽量モデルの段 — その設定ファイルが無ければ、履歴の復元 (window_refill) や head の
         # 処理より前にここで止める (代わりのモデルでは動かさない)。
         from saiverse.persona_model_selection import (
             TIER_LIGHTWEIGHT,
@@ -301,9 +301,9 @@ def run_work_session(
         # boundary が周ごとにロックを手放すため、会話 Beat は周の合間に挟まれる
         # (「作業中に話しかけたら応答」の土台)。締めの生ログ保存〜成果物収集も
         # 最後の Beat の記録として同じ hold 内で行う (記録はロック下で、の
-        # 不変条件)。関所 fail-closed (BeatGateClosedError) は外側の except
-        # Exception が拾い ended_reason='error' になる (関所が初回 LLM 課金より
-        # 先に来るので、閉じた関所の陰で課金だけ発生することもない)。manager に
+        # 不変条件)。検証処理 (beat_gate) の fail-closed (BeatGateClosedError) は外側の except
+        # Exception が拾い ended_reason='error' になる (検証処理が初回 LLM 課金より
+        # 先に来るので、閉じた状態で課金だけ発生することもない)。manager に
         # beat_gate が無いテスト環境では no-op。
         from sea.beat_gate import hold_beat
         from llm_clients.output_phases import OUTPUT_PHASES_METADATA_KEY
@@ -315,21 +315,21 @@ def run_work_session(
         )
 
         with hold_beat(manager, persona_id, purpose="work_session"):
-            # ---- 応答前の読み戻し (arasuji_levels.md §15) ----
-            # 読み戻しは全種の Pulse で走らせる (2026-09-05 まはー裁定 —
+            # ---- 応答前の履歴の復元 (window_refill) (arasuji_levels.md §15) ----
+            # 履歴の復元は全種の Pulse で走らせる (2026-09-05 まはーによる設計決定 —
             # 会話かどうかで可否を変えない)。作業セッションは run_meta_user を
             # 通らず自分で _prepare_context を組む Pulse root なので、ここに
             # 配線しないと走らない。2026-07-23 以降セッションはメインの会話
-            # 履歴を文脈に含む (下の persona_voiced=True) ため、窓の会話文が
+            # 履歴を文脈に含む (下の persona_voiced=True) ため、ウィンドウの会話文が
             # 残す量を下回ったまま走ると薄い記憶のまま作業することになる。
             # 位置も run_meta_user と同じ「いかなる永続化よりも前」= MCP
             # 取得・知覚の消費・head 組成より先。model は上で解決済みの実行
-            # model — WORKER は軽量 tier なので、読み戻す窓と実際に喋る窓を
-            # 同じ model に揃える。書くのは帳簿 (session_anchor 行) だけで
+            # model — WORKER は軽量 tier なので、復元対象のウィンドウと実際に喋るウィンドウを
+            # 同じ model に揃える。書くのは DB 記録 (session_anchor 行) だけで
             # 冪等なので、失敗は記録して続行する。最終防衛ライン
-            # (ensure_window_floor = 床未達の Pulse を見送る関門) はここには
-            # 配線しない — 発話しない作業セッションに発話見送りの経路は
-            # 作らない (未達時の扱いは別途まはーの裁定待ち)。
+            # (ensure_window_floor = 最低限残す会話量 (window_floor) 未達の Pulse をスキップするガード処理) はここには
+            # 配線しない — 発話しない作業セッションに発話スキップの経路は
+            # 作らない (未達時の扱いは別途まはーの設計決定待ち)。
             try:
                 runtime.session_lifecycle.maybe_run_window_refill(
                     persona, building_id, model_key=execution_context.model_key,
@@ -553,7 +553,7 @@ def run_work_session(
                 # 締めの本文を作ったのは最終周の呼び出し (周が無ければ初回)。
                 # その思考をこの記録に添える — 中間の周はループが自分で添えて
                 # いるので、ここが欠けると「中間だけ思考付き」のちぐはぐな
-                # 生ログになる (敵対レビュー 3 巡目)。空ならキーを入れない。
+                # 生ログになる (厳密レビュー 3 巡目)。空ならキーを入れない。
                 _closing_metadata: Dict[str, Any] = {}
                 if _spell_result.closing_reasoning_text:
                     _closing_metadata["reasoning"] = _spell_result.closing_reasoning_text
@@ -858,7 +858,7 @@ def _record_llm_usage(
     try:
         # anchor は call-local (§3.2)。2026-07-23 以降 prefix は main-line 履歴を
         # 含むため、通常は実 anchor が載る。呼び出し面は hold_beat の内側
-        # (Codex 5巡目 2026-07-30) — Beat 内 touch は前進と直列化済みで CAS 不要。
+        # (Codex 5巡目 2026-07-30) — Beat 内 touch は前進と排他制御（直列実行）済みで CAS 不要。
         runtime.session_lifecycle.touch_anchor_after_llm_call(
             persona, usage, anchor_id=state.get("_prefix_anchor_id"),
         )

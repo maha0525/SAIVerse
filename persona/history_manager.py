@@ -575,7 +575,7 @@ class HistoryManager:
     ) -> List[Dict[str, str]]:
         """anchor より前のメッセージを、合計 max_chars 分まで遡って返す (時系列昇順)。
 
-        読み戻し (arasuji_levels.md §15) の anchor 引き戻し用。
+        履歴の復元 (window_refill, arasuji_levels.md §15) のアンカーの巻き戻し (run_tail_rewind) 用。
         :meth:`get_history_from_anchor` の対。``raise_on_error=True`` は
         SAIMemory の読み失敗を例外で伝える (既定は空へ縮退) —
         最終防衛ラインは「読めなかった」を「古い会話が無い」と読まない。
@@ -849,7 +849,7 @@ class HistoryManager:
 
         recent = self.messages[-check_messages:] if len(self.messages) > check_messages else self.messages
 
-        # ID の形の変換規則 (この門に閉じる — 2026-09-06 時点で共有の変換ヘルパは
+        # ID の形の変換規則 (このガード処理に閉じる — 2026-09-06 時点で共有の変換ヘルパは
         # リポジトリに無く、"user_" 接頭辞は各所が f-string で付けている):
         # 接頭辞つきの形が実在するのは audience.users だけ (add_message が
         # f"user_{USERID}" で書く)。入室ラベルの occupant_id・metadata.with・
@@ -1066,10 +1066,10 @@ class HistoryManager:
             )
 
             # 同名の people ページが既にあり、まだ誰にも紐づいていなければ
-            # 新規作成せず**そのページを採用**して persona_id を刻む。
+            # 新規作成せず**そのページを採用**して persona_id を設定する。
             # entity_extractor が会話から先にページを作っているのが常態で、
             # ここで別ページを作ると「まはー」と「まはー (1)」のような恒久
-            # 重複が生まれる (2026-07-11 実データで確認、編纂の類似検知が発見)。
+            # 重複が生まれる (2026-07-11 実データで確認、Chronicle 生成時の類似検知が発見)。
             # 同名ページが既に**別の** persona_id に紐づいている場合のみ
             # 同名別人としてサフィックス付き新規作成にフォールバックする。
             if existing_title_page is not None:

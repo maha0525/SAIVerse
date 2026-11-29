@@ -351,10 +351,10 @@ def _history_text(manager: Any, persona: Any, building_id: str, message: Dict[st
 
 
 def _merge_turns(pairs: Iterable[tuple]) -> List[Dict[str, Any]]:
-    """``(role, text)`` の並びを Content dict に畳む (同じ role は 1 ターンに結合)。
+    """``(role, text)`` の並びを Content dict にまとめる (同じ role は 1 ターンに結合)。
 
     Live API に渡す prefix は user / model が交互になっている方が素直なので、
-    連続する同 role は改行で束ねる。
+    連続する同 role は改行で連結する。
 
     Live API の client content は user / model の役しか持てず、head (合言葉の
     説明を持つプロンプト先頭部) も組まないので、``system`` の行 (機構の通知) は
@@ -429,7 +429,7 @@ def _now_iso() -> str:
 
 
 class CallTranscript:
-    """入力 (ユーザー) と出力 (ペルソナ) の文字起こしと音声を発話単位に束ねる。
+    """入力 (ユーザー) と出力 (ペルソナ) の文字起こしと音声を発話単位にまとめる。
 
     Live API の文字起こしも音声も細切れで届くので、turn の境界
     (``turn_complete`` / ``interrupted``) で 1 件に確定させる。文字起こしと
@@ -1002,7 +1002,7 @@ class VoiceCallSession:
             )
         self.persona = persona
 
-        # 建物はサーバー側の真実で決める。クライアントの申告は**使わない** —
+        # 建物はサーバー側の真実で決める。クライアント側の指定は**使わない** —
         # メニューを開いてから通話を始めるまでの間にペルソナが移動していると、
         # 本人のいない部屋に本人名義の行が立つ。
         resolved = getattr(persona, "current_building_id", None)

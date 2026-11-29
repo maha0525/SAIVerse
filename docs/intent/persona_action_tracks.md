@@ -1065,10 +1065,10 @@ ALTER TABLE AI ADD COLUMN SLEEP_ON_CACHE_EXPIRE BOOLEAN NOT NULL DEFAULT TRUE;
 Note システムが未完成のため、v0.3.0 では既存の `recall_conversation_with()` を呼ぶ繋ぎ実装で出荷する:
 
 - **トリガー**: Pulse の頭 (`sea/runtime.py` の `run_meta_user`、建物発言の取り込みの後・知覚の消費の前) が `integration.py:inject_copresence_recall()` を呼び、**その部屋にいま同席している相手** (`manager.occupants` から自分を除いた顔ぶれ) を対象にする。2026-09-07 までは `BuildingOccupantsSection.diff_to_notifications()` の `occupant_entered` ラベル（= 移動の瞬間）が目印だったが、積んだ想起が読まれるのは次の Pulse なので、その間にさらに移動すると「もう居ない相手との再会」が届いた（`docs/issues/perception_state_pushed_at_event_time.md`）
-- **同席の間の再発火の抑止**: 状態 (同席している) を条件にすると同席中ずっと門が開きうるので、プロセス内に「不在から同席へ変わった相手を、その同席の間に試み済みか」の記憶を持ち、**一回だけ**試みる。門で抑制された回・想起が空だった回・push が失敗した回も試み済み。相手が退室すると再武装され、プロセス再起動では忘れる (再起動後の最初の Pulse で一回出る)
-- **門**: `integration.py:_should_recall_on_enter()` が `HistoryManager.should_recall_persona()` を呼び、直近 20 メッセージに相手（発言または audience）が居るなら想起しない。2026-09-05 (v0.3.9) に配線。それまで門は呼ばれておらず、ずっと会話している相手にも移動のたびに全文が積まれていた（`docs/issues/archive/persona_recall_perception_unbounded.md`）
-- **処理**: 門を通った相手ごとに `recall_conversation_with(target, current_thread_only=False, display_name=...)` を呼び、過去会話（最大 6 件）+ Memopedia ページ内容を知覚バッファ（kind=`persona_recall`）へ push する。見出しの相手の名前は `persona.id_to_name_map` で表示名へ解決してから渡す（解決できないときだけ ID のまま）
-- **対象**: ペルソナとユーザーの両方（ユーザーもまはー裁定 2026-07-11 で対象に入った）。同席者の ID が `manager.all_personas` に居ればペルソナ、居なければユーザーと判定する
+- **同席の間の再発火の抑止**: 状態 (同席している) を条件にすると同席中ずっと事前チェック（ガード処理）を通過して発動しうるので、プロセス内に「不在から同席へ変わった相手を、その同席の間に試み済みか」の記憶を持ち、**一回だけ**試みる。事前チェックで抑制された回・想起が空だった回・push が失敗した回も試み済み。相手が退室すると試行済み状態がリセットされ、プロセス再起動では忘れる (再起動後の最初の Pulse で一回出る)
+- **事前チェック（ガード処理）**: `integration.py:_should_recall_on_enter()` が `HistoryManager.should_recall_persona()` を呼び、直近 20 メッセージに相手（発言または audience）が居るなら想起しない。2026-09-05 (v0.3.9) に配線。それまでこのガード処理は呼ばれておらず、ずっと会話している相手にも移動のたびに全文が積まれていた（`docs/issues/archive/persona_recall_perception_unbounded.md`）
+- **処理**: 事前チェックを通過した相手ごとに `recall_conversation_with(target, current_thread_only=False, display_name=...)` を呼び、過去会話（最大 6 件）+ Memopedia ページ内容を知覚バッファ（kind=`persona_recall`）へ push する。見出しの相手の名前は `persona.id_to_name_map` で表示名へ解決してから渡す（解決できないときだけ ID のまま）
+- **対象**: ペルソナとユーザーの両方（ユーザーもまはーの設計決定 2026-07-11 で対象に入った）。同席者の ID が `manager.all_personas` に居ればペルソナ、居なければユーザーと判定する
 
 この繋ぎは Note 完成時に `inject_copresence_recall` を差し替えることで移行する。
 
@@ -1180,7 +1180,7 @@ pending Track:
 
 ## ~~内部 alert ポーラ機構 （v0.7 で新規）~~ — 撤去済み
 
-> **2026-08-11 撤去**（[track_retirement](track_retirement.md) §5-B 裁定②③）。実装された姿は `saiverse/internal_alert_poller.py`（60 秒周期で `metadata.parameters` と `metadata.thresholds` を突き合わせて `set_alert` を撃つ）＋ Handler の `tick()` を探す枠組みだった。全数調査の結果、**閾値を書き込む側がコードに一箇所も無く一度も発火できない空砲**で、`tick` はどの Handler にも定義がない空の拡張点だった。両方まとめてファイルごと撤去。身体的欲求・知覚モニタリングは、必要になった時点で Track の状態を経由しない独立サブシステムとして設計する。以下は当時の設計の記録。
+> **2026-08-11 撤去**（[track_retirement](track_retirement.md) §5-B 設計決定②③）。実装された姿は `saiverse/internal_alert_poller.py`（60 秒周期で `metadata.parameters` と `metadata.thresholds` を突き合わせて `set_alert` を撃つ）＋ Handler の `tick()` を探す枠組みだった。全数調査の結果、**閾値を書き込む側がコードに一箇所も無く一度も発火できない空砲**で、`tick` はどの Handler にも定義がない空の拡張点だった。両方まとめてファイルごと撤去。身体的欲求・知覚モニタリングは、必要になった時点で Track の状態を経由しない独立サブシステムとして設計する。以下は当時の設計の記録。
 
 Track 自身が条件超過で `set_alert` を発火する仕組み。
 

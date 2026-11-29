@@ -45,7 +45,7 @@
 
 shared scope の MCP サーバー（カメラ等）でも、attachment / handle_id は **呼び出しペルソナの context に帰属**する。ペルソナ間で handle が漏れたり混ざったりしてはならない。
 
-### 4. 揮発バッファの寿命は pulse 単位
+### 4. 揮発バッファの有効期限 (TTL) は pulse 単位
 
 `MediaBuffer` は pulse_id 単位で管理し、pulse 終了時に自動破棄する。promote されなかった handle は確実に消える。これによって「LLM が忘れた = 履歴にも残らない」という認知モデルの一貫性を保つ。
 

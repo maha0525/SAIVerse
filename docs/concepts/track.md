@@ -7,24 +7,24 @@
 
 **「ペルソナがいまやっていること」を全部入れる器**として v1 で生まれた概念。作業も、ユーザーとの会話も、関心事も、他ペルソナとの交流も、ひとつのテーブル（`action_track`）の行として表され、その行の状態（`running` / `pending` / `alert` …）がペルソナの現在を表現していた。
 
-**なぜ消したか**: 一枚岩に見えて、実際には別々の概念が固まった合金だったから（[`life_concept_map.md`](../intent/persona_cognition/life_concept_map.md) §10）。「いま何をしているか」「今日の予定」「何に興味があるか」「誰と話しているか」は、それぞれ寿命も持ち主も違う。一つの器に押し込んだ結果、**一回きりの用事が常設の走路になり、尽きたら新しい走路の創発まで強いる**という v1 最大の病理を生んだ（v3 §2）。
+**なぜ消したか**: 一枚岩に見えて、実際には別々の概念が固まった合金だったから（[`life_concept_map.md`](../intent/persona_cognition/life_concept_map.md) §10）。「いま何をしているか」「今日の予定」「何に興味があるか」「誰と話しているか」は、それぞれ有効期限も持ち主も違う。一つの器に押し込んだ結果、**一回きりの用事が常設の走路になり、尽きたら新しい走路の創発まで強いる**という v1 最大の病理を生んだ（v3 §2）。
 
 ## 仕事の行き先
 
 | Track が担っていたもの | いまの持ち主 |
 |---|---|
-| いまユーザーと会話中か | `saiverse/user_conversation.py`（プロセス内の会話状態だけが持つ。始まり／終わりはどこにも記録しない — 2026-08-23 裁定） |
+| いまユーザーと会話中か | `saiverse/user_conversation.py`（プロセス内の会話状態だけが持つ。始まり／終わりはどこにも記録しない — 2026-08-23 設計決定） |
 | 会話の終わり（応答待ちのタイムアウト） | 同上の沈黙タイマー |
 | 今日の予定 | 時間割（`saiverse/day_plan.py`）→ v0.4 でティックへ世代交代（v3 §5） |
 | 関心・やりたいこと | **手帳のアクティビティ**（`sai_memory/memory/pocketbook.py`。v3 §13.1） |
 | 約束・依頼・期限のある仕事 | **タスク帳**（`saiverse/task_book.py`。v3 §4.1） |
 | 割り込み（alert 状態機械） | イベント到着判断（on_event）への直結 |
 | Track 操作スペル（`track_*`）と v1 メタ判断 | 退役（2026-08-14 / 2026-08-21） |
-| ゲーム参加中かの帳簿 | `region.state`（`is_participating`） |
+| ゲーム参加中かの記録テーブル | `region.state`（`is_participating`） |
 
 ## 旧データを読むときに知っておくこと
 
-**データは消していない。** v3 §9-8 の裁定「旧データは残置して壊さない。削除はいつでもできる」に従い、以下はそのまま残っている:
+**データは消していない。** v3 §9-8 の設計決定「旧データは残置して壊さない。削除はいつでもできる」に従い、以下はそのまま残っている:
 
 | 残っているもの | 状態 |
 |---|---|
@@ -44,13 +44,13 @@
 | Track 種別ごとの Handler 三種と `on_track_activated` hook | 2026-08-21（束 6 第三便） |
 | ユーザーとの会話の器 | 2026-08-21（束 6 第三便） |
 | メッセージへの Track 刻印（`origin_track_id`）の書き手 | 2026-08-21（束 6 第三便） |
-| ゲーム参加の帳簿 | 2026-08-21（束 6 第三便） |
+| ゲーム参加の記録テーブル | 2026-08-21（束 6 第三便） |
 | **`TrackManager` 本体（`saiverse/track_manager.py`）と最後の読み手 8 箇所** | **2026-08-22（束 6c）— これで概念として消えた** |
 
 テーブルと既存データの掃除（migration）は撤去順序⑦で、**まだやっていない**。
 
 ## 関連
 
-- intent: [`track_retirement.md`](../intent/track_retirement.md)（撤廃計画と住人台帳）/ [`persona_action_tracks.md`](../intent/persona_action_tracks.md)（当時の設計。**現状とは一致しない歴史文書**）
-- 後継: [`autonomous_behavior_v3.md`](../intent/autonomous_behavior_v3.md) §4.1（台帳三つ）/ §13.1（手帳とアクティビティ）
+- intent: [`track_retirement.md`](../intent/track_retirement.md)（撤廃計画と住人の記録テーブル）/ [`persona_action_tracks.md`](../intent/persona_action_tracks.md)（当時の設計。**現状とは一致しない歴史文書**）
+- 後継: [`autonomous_behavior_v3.md`](../intent/autonomous_behavior_v3.md) §4.1（3つの記録テーブル）/ §13.1（手帳とアクティビティ）
 - 地図: [`landscape.md`](../overview/landscape.md) §9（死んだ概念）

@@ -1,8 +1,8 @@
-"""タスク帳 (task_book) の操作モジュール — 相手のある一件の台帳。
+"""タスク帳 (task_book) の操作モジュール — 相手のある一件の記録テーブル。
 
 autonomous_behavior_v3.md §4.1-2「タスク帳」の永続化レイヤー。中央 DB の
 ``task_book`` テーブル (database/models.py の :class:`TaskBookEntry`) を CRUD
-する。生 SQL や直接の ORM 書き込みで台帳を触らず、必ずこのモジュールを通す。
+する。生 SQL や直接の ORM 書き込みで記録テーブルを直接触らず、必ずこのモジュールを通す。
 
 設計上の約束 (intent §4.1 / §4.2 / §9-5):
 
@@ -215,7 +215,7 @@ def _reload_dict(db, persona_id: str, task_id: str) -> Dict[str, Any]:
         )
         .first()
     )
-    if entry is None:  # 遷移直後の消失は起きない想定 (物理削除しない台帳)
+    if entry is None:  # 遷移直後の消失は起きない想定 (物理削除しない記録テーブル)
         raise TaskBookError(
             f"task disappeared after transition: {task_id!r} (persona {persona_id!r})"
         )
@@ -297,8 +297,8 @@ def add_entry(
         origin_ref: 出どころへの参照 (メッセージ ID 等)。不透明に保持する。
         meta: 任意の付帯情報 (JSON 化して保存)。
         idem_key: 冪等キー。与えると (persona_id, idem_key) で get-or-create に
-            なり、スルースの再試行で同じ約束が別 TASK_ID として増えるのを防ぐ。
-            キーは呼び手 (スルース実行 ID + 操作番号) が採番する。
+            なり、Sluice (記憶抽出) の再試行で同じ約束が別 TASK_ID として増えるのを防ぐ。
+            キーは呼び手 (Sluice 実行 ID + 操作番号) が採番する。
     """
     _validate_id("persona_id", persona_id)
     content_norm = _require_str("content", content)
@@ -389,7 +389,7 @@ def update_entry(
 
     ``expected_revision`` を与えると、行の読み直しではなく**その値**を楽観ロック
     (:func:`_guarded_transition` の WHERE) に使う — スナップショット時点の
-    revision で CAS する口 (スルースがプロンプト同梱一覧の時点の姿に対して
+    revision で CAS する口 (記憶抽出 Sluice がプロンプト同梱一覧の時点の姿に対して
     判断した更新を、実行中のユーザー編集へ黙って上書きしないため)。スナップ
     ショット以降に他所の更新が確定していれば revision mismatch の
     TaskBookError になる。省略 (None) は従来どおり読み直した現在値で CAS する
@@ -519,7 +519,7 @@ def withdraw_entry(
 def purge_persona_entries(db, persona_id: str) -> int:
     """ペルソナ削除の後始末 — 当該ペルソナの行を状態を問わず物理削除する。
 
-    「閉じた行は物理削除しない」(§4.2) はペルソナが生きている間の台帳の話で、
+    「閉じた行は物理削除しない」(§4.2) はペルソナが生きている間の記録テーブルの話で、
     本人ごと消えるペルソナ削除は唯一の例外。PERSONA_ID の FK (ai.AIID) は
     宣言のみで DB は強制しない (アプリ層検査の方針) ため、ここで消さないと
     存在しないペルソナ名義の孤児行が残る。

@@ -11,10 +11,10 @@ on_event 判断点への直結 (``autonomy_wiring.handle_user_utterance_conflict
 
 残る責務は判断系が共有する基盤のみ:
 
-- **per-persona Lock** (``_get_lock``): 判断 Pulse の直列化。判断点の起動
+- **per-persona Lock** (``_get_lock``): 判断 Pulse の排他制御（直列実行）。判断点の起動
   (``autonomy_wiring._judgment_lock``) が共有する
 - **判断設定** (``_load_judgment_config``): AI.META_JUDGMENT_CONFIG の読み出しと
-  既定値の穴埋め。autonomy_manager (watchdog 間隔) / session_lifecycle
+  既定値の補完。autonomy_manager (watchdog 間隔) / session_lifecycle
   (cache keepalive) も参照する
 - **判断ログ** (``_record_judgment_log``): ``meta_judgment_log`` テーブルへの
   書き込み。判断 Pulse の flush (``sea/runtime_graph.py``) から呼ばれる
@@ -42,9 +42,9 @@ class MetaLayer:
         """
         self.manager = manager
 
-        # ペルソナごとの直列化 Lock (Intent A v0.9 不変条件 11: 判断 Pulse は
+        # ペルソナごとの排他制御（直列実行）用 Lock (Intent A v0.9 不変条件 11: 判断 Pulse は
         # ペルソナの「思考の流れ」1 本)。判断点 (autonomy_wiring._judgment_lock)
-        # がこの Lock を共有し、同一ペルソナの判断 Pulse を直列化する。
+        # がこの Lock を共有し、同一ペルソナの判断 Pulse を排他制御（直列実行）する。
         # 競合時は wait が正しい (skip すると判断機会を取りこぼす)。
         # `_persona_locks` の dict 自体への並行アクセスは `_locks_guard` で保護する。
         self._persona_locks: Dict[str, threading.Lock] = {}
@@ -85,11 +85,11 @@ class MetaLayer:
     }
 
     def _load_judgment_config(self, persona: Any) -> Dict[str, Any]:
-        """ペルソナの META_JUDGMENT_CONFIG を読み、既定値で穴埋めして返す。
+        """ペルソナの META_JUDGMENT_CONFIG を読み、既定値で補完して返す。
 
         AI.META_JUDGMENT_CONFIG (Text/JSON) を毎回 DB から読み出し、
         ``_DEFAULT_JUDGMENT_CONFIG`` にマージする。NULL / 不正 JSON / 型不一致
-        は警告ログを残しつつ既定値で穴埋めする。
+        は警告ログを残しつつ既定値で補完する。
 
         UI 編集を即時反映させたいため、結果のキャッシュは行わない (参照頻度が
         低いので影響は軽微)。

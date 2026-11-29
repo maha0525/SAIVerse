@@ -86,7 +86,7 @@ def city_fixture_ids(db: Session, city_id: int):
 def delete_fixture_dependent_rows(db: Session, fixture_id: str) -> List[str]:
     """設置物 1 つにぶら下がる行を、渡されたセッションの中で消す (設置物の行自体は消さない)。
 
-    道連れの対象 (fixture.FIXTURE_ID を参照する全テーブル):
+    連動削除の対象 (fixture.FIXTURE_ID を参照する全テーブル):
     - observer_config (同じ FIXTURE_ID) と、その子の observer_metrics
       (OBSERVER_ID で紐づく)
     - feed_subscription (同じ FIXTURE_ID) と、その子の feed_item /
@@ -241,12 +241,12 @@ def update_fixture_state_keys(
 
     Args:
         db: 呼び出し側の session。**commit はしない** — 同一 transaction に
-            他の書き込み (メトリクス行等) を相乗りさせられるように、commit は
+            他の書き込み (メトリクス行等) も同時に実行できるように、commit は
             呼び出し側の責任。
         criteria: 対象行を特定する filter 条件の並び (FIXTURE_ID 一致 +
             必要なら City 境界)。
         updates: ``{キー名: JSON 化可能な値}``。キー名は STATE_KEY_PATTERN を
-            満たすこと — 満たさなければ ValueError (json_set パス注入の関所。
+            満たすこと — 満たさなければ ValueError (json_set パス注入を防ぐ検証処理。
             外部由来の名前は呼び出し側が先に検証して落とす)。
         context: ValueError に載せる呼び出し元の説明。
 
@@ -466,13 +466,13 @@ class ObserverManager:
             db.close()
 
     def delete_fixture(self, fixture_id: str) -> bool:
-        """設置物を削除する。その設置物に属する行もすべて道連れにする。
+        """設置物を削除する。その設置物に属する行もすべて連動削除する。
 
-        道連れの対象と消し方は :func:`delete_fixture_dependent_rows` (建物の
+        連動削除の対象と消し方は :func:`delete_fixture_dependent_rows` (建物の
         削除と共有する一つの実装)。
 
         City 所有権境界の条件は本体 (fixture 行) の DELETE 文自身が運ぶ。
-        道連れは本体の DELETE が行を消せた場合だけ、同一 transaction 内で
+        連動削除は本体の DELETE が行を消せた場合だけ、同一 transaction 内で
         行う — 先に子を消すと、本体が 0 行 (別 City / 不在) だったとき所有して
         いない設置物の子だけが消える (feed_manager.remove_subscription と
         同じ順序の理由)。本体を子より先に消しても、この DB は
@@ -594,7 +594,7 @@ class ObserverManager:
         if recorded_at is None:
             recorded_at = datetime.now(timezone.utc)
 
-        # metric 名の関所: metric 名は STATE_JSON のトップレベルキー = json_set
+        # metric 名の検証処理: metric 名は STATE_JSON のトップレベルキー = json_set
         # の JSON パスになるため、(1) 予約キー (feed_stand 等 — 他の書き手の
         # 領域。RESERVED_STATE_KEYS のコメント参照) と (2) パスに安全に埋め
         # 込めない形 (英数字・_・- 以外を含む) は WARNING + skip で拒否する。
@@ -691,7 +691,7 @@ class ObserverManager:
                     # 書くと親の無い observer_metrics 行が残るので、この
                     # transaction ごと捨てる。この UPDATE は書き込み
                     # transaction の中で走るため、削除の commit と前後
-                    # どちらに並んでも判定が正しい (後なら削除側が道連れで
+                    # どちらに並んでも判定が正しい (後なら削除側が連動削除で
                     # 消す)。
                     db.rollback()
                     LOGGER.warning(

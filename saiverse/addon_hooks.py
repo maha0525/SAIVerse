@@ -81,12 +81,12 @@ _executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="addon-hook")
 _handlers: Dict[str, List[Callable[..., Any]]] = {}
 _lock = threading.Lock()
 
-# 同一 ``order_key`` の dispatch を FIFO で直列化するための「次に走らせる
+# 同一 ``order_key`` の dispatch を FIFO で直列実行するための「次に走らせる
 # べきタスクが待ってる Future」 を (event, order_key, handler) ごとに記憶する。
 # 新しい dispatch が来た時、 ここから 「直前タスクの Future」 を取って、
 # それを待ってから自分のハンドラ呼び出しを走らせる Future を新規 submit
 # する。 これにより同 key 内の登録順 = 実行順が保証される。 ハンドラ間は
-# 独立に直列化され、 異なる key も独立に並列。
+# 独立に直列実行され、 異なる key も独立に並列。
 #
 # leak 抑制: 古いエントリは新しい Future で上書きされるので、 アクティブな
 # key 数だけ常に dict サイズが保たれる。 message_id が大量に増え続ける状況
@@ -160,7 +160,7 @@ def dispatch_hook(
 
     ``order_key`` が指定された場合、 同じ ``order_key`` の以前の dispatch が
     そのハンドラに対して完了するまで待ってから自身のハンドラ呼び出しを走らせる
-    (= ハンドラごとに FIFO 直列化)。 異なる ``order_key`` の dispatch は独立
+    (= ハンドラごとに FIFO 直列実行)。 異なる ``order_key`` の dispatch は独立
     に並列。 ``order_key=None`` なら従来の並列挙動。
 
     Pipeline Streaming の sub_seq 順序保証 (= 同 message_id への sub-speak

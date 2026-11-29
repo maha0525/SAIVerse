@@ -19,9 +19,9 @@
 - **描き方**: アイテム 1 件は部屋と同じ ``_render_item_entry`` を通す
   (``builtin_data/tools/get_visual_context.read_self_view``)。二つ目の描画
   ロジックを作らない。
-- **撮り直し**: 他の Section と同じ (Metabolism / anchor TTL 切れ / 欠損補完)。
-  移動では撮り直さない (持ち物は移動で変わらない)。凍結中の変化は
-  ``diff_to_notifications`` の末尾通知で届き、次の撮り直しで本体へ取り込まれる。
+- **head の再取得**: 他の Section と同じ (Metabolism / anchor TTL 切れ / 欠損補完)。
+  移動では再取得しない (持ち物は移動で変わらない)。凍結中の変化は
+  ``diff_to_notifications`` の末尾通知で届き、次の再取得で本体へ取り込まれる。
 - **required にしない**: 失敗しても head から欠けるだけ (人格の同一性を担う
   Section ではない)。
 

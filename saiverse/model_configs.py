@@ -63,7 +63,7 @@ def _merge_reflex_judgment(resolved: Dict, provider: Mapping[str, Any]) -> None:
     他の継承フィールドと違い、この欄は「モデルが何か書いたら provider の宣言は全部
     無効」にしてはいけない。モデル側に ``"reflex_judgment": {}`` や ``{"path": ...}``
     のような部分的な宣言が書かれただけで provider の path・応答の欄の名前が消え、
-    ``saiverse/reflex_judgment.py`` が未宣言として TypeSafe 正典の既定へ落ちる —
+    ``saiverse/reflex_judgment.py`` が未宣言として TypeSafe 基準仕様の既定へ落ちる —
     OpenRouter 系の宛先では、誰も気づかないまま間違った URL を呼ぶことになる。
 
     合成はキー単位 (浅い合成)。モデルが書いたキーだけがそのキーを上書きし、書かれて
@@ -240,8 +240,8 @@ def reload_configs() -> "ReapplyResult":
         MODEL_CONFIGS = load_configs()
         LOGGER.info("Model configurations reloaded: %d models", len(MODEL_CONFIGS))
 
-        # 冷えたウィンドウの見張りは「前回と同じ状態なら結果も同じ」で素通しするが、
-        # その前提はモデルの定義が変わらないことに依っている。書き換えの入口は複数
+        # キャッシュ期限切れウィンドウの定期監視ワーカー (cold_sweep) は「前回と同じ状態なら結果も同じ」と判定して
+        # 素通しするが、その前提はモデルの定義が変わらないことに依っている。書き換えの入口は複数
         # ある (作成・更新・削除・複製・chat から保存・reload-models ルート) が、
         # 全部この読み直しを通るので、記録を捨てる呼び出しはここに一本だけ置く。
         invalidate_cold_sweep_fingerprints()
@@ -249,7 +249,7 @@ def reload_configs() -> "ReapplyResult":
         # モデルの定義が変わったら、動いているペルソナの話すモデルをその場で決め直し、
         # 作ってあった接続を捨てる (docs/intent/persona_model_selection.md 決まったこと
         # 11)。削除されたモデルを選んでいたペルソナは止まり、追加し直せば話せる。
-        # 書いている途中の返事は、始めたときに控えた定義と接続で最後まで書く。
+        # 書いている途中の返事は、始めたときに保持した定義と接続で最後まで書く。
         # 入口がここに集まっているので、呼び出しもここに一本だけ置く。
         return reapply_after_config_reload()
 
@@ -295,15 +295,15 @@ def get_context_length(model: str) -> int:
 #:
 #: 差分の意味: high - target = 一回で削る量。
 #:
-#: 2026-07-30 に high 12万 → 20万・target 6万 → 10万 (まはー裁定)。12万では実運用の
+#: 2026-07-30 に high 12万 → 20万・target 6万 → 10万 (まはーによる設計決定)。12万では実運用の
 #: 会話が早々に頭打ちになっていた。一回で削る量は 6万 → 10万字。
-#: 2026-09-04 に target 10万 → 4万・high 20万 → 12万 (まはー裁定)。残す量の主語が
+#: 2026-09-04 に target 10万 → 4万・high 20万 → 12万 (まはーによる設計決定)。残す量の主語が
 #: 会話の行だけになった (知覚ブロックを数えない) ため、旧既定は大きすぎた。
 #:
-#: 2026-09-09 に target 4万 → 2万・high 12万 → 6万 (まはー裁定、docs/intent/
+#: 2026-09-09 に target 4万 → 2万・high 12万 → 6万 (まはーによる設計決定、docs/intent/
 #: presented_context_reduction.md 「まはーが決めること」1)。旧既定はユーザーの
 #: 反応から**既定としては大きすぎた**ので、その組はプリセット「多い」へ降格した。
-#: 2万字は日本語の会話で数十往復ほど。差 4万は、畳みの発火を「たまに・まとめて」に
+#: 2万字は日本語の会話で数十往復ほど。差 4万は、圧縮の発火を「たまに・まとめて」に
 #: 保てる幅 (幅が狭いほど整理の LLM 呼び出しとキャッシュの読み直しが増える)。
 #:
 #: 廃止したキーは黙って無視される (エラーにしない) — 旧 DB / 旧モデル JSON との
@@ -313,8 +313,8 @@ def get_context_length(model: str) -> int:
 #:   「anchor 未確立時の初期読み込み量」だけに縮んでおり、発話直前の最終防衛ライン
 #:   (arasuji_levels.md §15-5) が窓を残す量まで埋め直すため効く場面が無かった。
 #: - ``perception_target_chars`` / ``perception_high_chars`` (知覚の提示上限の
-#:   二水位、2026-09-05 導入 → 2026-09-09 廃止): 「会話を畳んでも減らせない大物」
-#:   だった操作通知と現在地でない部屋の様子が、Metabolism の瞬間の縮み
+#:   二水位、2026-09-05 導入 → 2026-09-09 廃止): 「会話を圧縮しても減らせない項目」
+#:   だった操作通知と現在地でない部屋の様子が、Metabolism 実行時の知覚データの短縮
 #:   (sai_memory/presented_reduction.py) で減るようになったため、専用のしきい値を
 #:   持つ理由が消えた。しきい値は「残す量 / 上限」の一系統だけになった。
 BUILTIN_METABOLISM_TARGET_CHARS = 20_000
@@ -329,7 +329,7 @@ BUILTIN_METABOLISM_DEFAULTS: dict[str, int] = {
     "metabolism_high_chars": BUILTIN_METABOLISM_HIGH_CHARS,
 }
 
-#: 全体設定の画面が出す水位のプリセット (2026-09-09 まはー裁定、数字まで確定 —
+#: 全体設定の画面が出す水位のプリセット (2026-09-09 まはーによる設計決定、数字まで確定 —
 #: docs/intent/presented_context_reduction.md 「まはーが決めること」1)。
 #:
 #: 「デフォルト」の段は組み込み既定そのものを参照するので、ここと

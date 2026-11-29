@@ -60,7 +60,7 @@ class SystemNoticeSection:
     # 読み方の説明無しで届く。capture / render / 永続化に失敗したら LLM を
     # 実行しない (types.HeadSection の required、W6 fail-closed)。
     required = True
-    # 文言は定数なので、Section の撮り直しを促す世界の出来事は無い。
+    # 文言は定数なので、Section の再取得を促す世界の出来事は無い。
     refresh_on_events = frozenset()
 
     def capture(self, ctx: LineHeadInput) -> SystemNoticeSnapshot:

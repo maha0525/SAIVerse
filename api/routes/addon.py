@@ -461,7 +461,7 @@ def set_addon_enabled(addon_name: str, body: SetEnabledRequest, manager=Depends(
     # their refcount / lifecycle updated (start on enable, shutdown on
     # disable). See docs/intent/mcp_addon_integration.md §3.
     #
-    # 無効化のときだけ完了を待つ。 畳むのは速く、かつ待たないと「切ったのに
+    # 無効化のときだけ完了を待つ。 停止は速く、かつ待たないと「切ったのに
     # サーバーの行が残っている」状態で画面が一覧を取り直してしまう。 有効化は
     # global サーバーの subprocess 起動 (spawn + 初期化で数十秒) を含むので、
     # 待つと画面が固まる — そちらは起動中の行が見えるので待たなくてよい。

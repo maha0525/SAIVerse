@@ -194,7 +194,7 @@ VesselAvatar
 
 ### `Building.PHYSICAL_VESSEL_ID` からの移行
 
-既存の `PHYSICAL_VESSEL_ID` は Vessel テーブルの `bound_building_id` に吸収される。
+既存の `PHYSICAL_VESSEL_ID` は Vessel テーブルの `bound_building_id` に統合される。
 
 移行:
 1. Vessel テーブルを新設する
@@ -212,7 +212,7 @@ VesselAvatar
 3. **Vessel 種別はアドオンが自由に名乗る**。コアは既知の種別リストを持たない。新しい Vessel 種別（例: 将来のロボットアーム、ドローン等）の追加にコア変更は不要
 4. **アバターアセットの実データはアドオンが管理する**。コアはポインタだけを持ち、データ形式を知らない。アドオンのアンインストールでアセットが消えてもコアは壊れない（ポインタが宙に浮くだけ）
 5. **既存の OccupancyManager を置き換えない**。ペルソナの Building 入退室は引き続き OccupancyManager の責務。Vessel レジストリは入退室イベントを購読して Vessel 状態を更新する従属関係
-6. **`embodied_expression` の `/emote` 機構との関係は変わらない**。Vessel 種別ごとの `/emote` ディスパッチは引き続き `embodied_expression.md` が正典。本設計はディスパッチの前段（そもそもこのペルソナにこの Vessel 種別の身体があるか）を担う
+6. **`embodied_expression` の `/emote` 機構との関係は変わらない**。Vessel 種別ごとの `/emote` ディスパッチは引き続き `embodied_expression.md` が基準仕様 (正)。本設計はディスパッチの前段（そもそもこのペルソナにこの Vessel 種別の身体があるか）を担う
 7. **ペルソナは複数の Vessel を同時に持てる**。コアはマルチ Vessel を許可し、制限はユーザー設定またはアドオン側で行う。コアが排他制御を強制しない
 8. **Body Spell のデフォルトディスパッチは broadcast**。全アクティブ Vessel に届き、capability が無い Vessel は自動的に無視する。知覚系のみ明示 Vessel 指定を要求する
 
@@ -220,7 +220,7 @@ VesselAvatar
 
 ### 解決済み: Vessel インスタンスの粒度 (旧 Q1)
 
-コア設計はアドオンが `register_vessel` / `unregister_vessel` をいつ呼ぶかに中立。都度生成でも永続+activate でも同じように動く。VRM・表情プロファイル・Motion Style 等の永続データは Avatar Asset レジストリの責務であり、Vessel インスタンスの寿命とは独立。アドオンの裁量に委ねる。
+コア設計はアドオンが `register_vessel` / `unregister_vessel` をいつ呼ぶかに中立。都度生成でも永続+activate でも同じように動く。VRM・表情プロファイル・Motion Style 等の永続データは Avatar Asset レジストリの責務であり、Vessel インスタンスの生存期間とは独立。アドオンの裁量に委ねる。
 
 ### 解決済み: マルチ Vessel 同時保有 (旧 Q2)
 

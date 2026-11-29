@@ -10,8 +10,8 @@ Phase 4-e で **EventScheduler 駆動の薄いラッパー** に再構成され�
   定期メタ判断 (状況分類ディスパッチ) は判断点 5 種が後継となり、tick は
   ``PulseDispatcher.dispatch_autonomy_tick`` →
   ``saiverse.autonomy_wiring.watchdog_tick`` — 「Active・起床時間帯・今日の
-  day_plan が無い or コマ予約が途絶」のときだけ火を入れ直す保守的な見張りで、
-  正常時は何もしない (LLM も呼ばない)
+  day_plan が無い or コマ予約が途絶」のときだけ再発火する保守的な定期監視
+  ワーカー (watchdog) で、正常時は何もしない (LLM も呼ばない)
 
 API 互換性 (``start`` / ``stop`` / ``set_interval`` / ``get_status`` / ``set_models``)
 は維持する。``/people/{id}/autonomy`` API ルートと既存テストはそのまま動く。
@@ -72,7 +72,7 @@ class AutonomyManager:
     """ペルソナの自律稼働 watchdog タイマー (EventScheduler 駆動)。
 
     自律行動 v2 で tick の中身は watchdog (autonomy_wiring.watchdog_tick) に
-    縮退した — 正常時は何もしない見張り。start/stop は従来どおり
+    縮退した — 正常時は何もしない定期監視ワーカー。start/stop は従来どおり
     AUTONOMY_ENABLED 同期 (ensure_autonomy_for) が握る。
     """
 

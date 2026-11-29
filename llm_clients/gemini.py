@@ -690,7 +690,7 @@ class GeminiClient(LLMClient):
     def auto_cache_create_ttl(cls) -> int:
         """caches.create に渡す TTL 秒数。
 
-        保持秒数が 0 のときは「delete が失敗したときの孤児キャッシュの寿命上限」
+        保持秒数が 0 のときは「delete が失敗したときの孤児キャッシュの有効期限 (TTL) 上限」
         としての保険 TTL、1 以上のときは保持秒数そのものが TTL になる。
         """
         keep = cls.auto_cache_keep_seconds()
@@ -755,7 +755,7 @@ class GeminiClient(LLMClient):
         if not cache_name:
             return
         from llm_clients.gemini_cache import get_gemini_cache_controller
-        # NOTE: 継続キャッシュと同じ穴が残っている — 作成時に TTL の全額を計上して
+        # NOTE: 継続キャッシュと同じ仕様の抜け漏れが残っている — 作成時に TTL の全額を計上して
         # いるのに、ここで早く消しても残りを返金していない (この経路はどのペルソナの
         # 要求かを知らない)。docs/issues/gemini_auto_cache_storage_accounting_gaps.md
         get_gemini_cache_controller().delete(self.client, cache_name)
@@ -800,11 +800,11 @@ class GeminiClient(LLMClient):
         return f"{code} {status or '-'}: {message[:160]}" if message else f"{code} {status or '-'}"
 
     def _drop_unusable_cache(self, cache_name: str, reason: str, held: List[str]) -> None:
-        """使えなかったキャッシュを、二度と選ばれないように台帳から外す。
+        """使えなかったキャッシュを、二度と選ばれないように管理テーブルから外す。
 
         - 継続キャッシュ (この要求が参照を ``held`` に持っている): 参照を 1 つ返し
           ながら retired にする (参照が 0 になったら削除、成功すれば残りを返金)。
-        - 自動キャッシュ / explicit cache: 再利用の台帳 (``_entries``) から外す。
+        - 自動キャッシュ / explicit cache: 再利用の管理テーブル (``_entries``) から外す。
           自動キャッシュの「応答後に消す」予約がこの name なら、作り直しの要求の
           使用量の記録 (無関係な後続の要求のこともある) を待たずに、ここで消す。
         """
@@ -822,7 +822,7 @@ class GeminiClient(LLMClient):
     def _uncached_retry_config(
         self, cfg_kwargs: Dict[str, Any], sys_msg: str, reason: str, held: List[str],
     ) -> Dict[str, Any]:
-        """キャッシュを外した送り直し用の cfg を返す (台帳からの除去とログも行う)。"""
+        """キャッシュを外した送り直し用の cfg を返す (管理テーブルからの除去とログも行う)。"""
         cache_name = cfg_kwargs.get("cached_content")
         logging.warning(
             "[gemini] cached_content=%s unusable (%s) -> retrying once without cache",
@@ -1022,7 +1022,7 @@ class GeminiClient(LLMClient):
                     building_id=building_id,
                 )
                 if result and result.created:
-                    # 裏での作成はどの呼び出しの usage レコードにも相乗りできない
+                    # 裏での作成はどの呼び出しの usage レコードにも便乗できない
                     # (完了が応答の前か後か決まらない) ので、同じ区分で単独に計上する。
                     self._record_continuous_cache_storage(
                         account_model, result.cached_tokens, result.ttl_seconds,
@@ -1617,7 +1617,7 @@ class GeminiClient(LLMClient):
         )
         # リアルタイム情報と自動想起を残すモデルの列では上限を使わない
         # (llm_clients/utils.ATTACHMENT_LIMIT_OFF_KEY)。env を明示しない限り
-        # 枚数の上限は無い (None)。どちらでもバイトの非常弁は効く。
+        # 枚数の上限は無い (None)。どちらでもバイト上限のフォールバックは効く。
         max_image_embeds = (
             None if attachment_limit_is_off(msgs) else parse_attachment_limit("GEMINI")
         )
@@ -1632,7 +1632,7 @@ class GeminiClient(LLMClient):
         # Track messages that are exempt from attachment limits (visual context)
         exempt_message_indices: Set[int] = set()
         # 画像を実際に埋め込むメッセージ (下の変換と同じ判定: 画像対応のモデルで、
-        # system・tool・tool_calls 以外)。バイトの非常弁はこの画像だけを数える。
+        # system・tool・tool_calls 以外)。バイト上限のフォールバックはこの画像だけを数える。
         embeddable_message_indices: Set[int] = set()
         # Track messages where summary generation should be skipped per media type
         # (e.g. summary generation requests themselves, to prevent infinite recursion)
@@ -1795,7 +1795,7 @@ class GeminiClient(LLMClient):
                 skip_summary = idx in skip_summary_indices
 
                 def _summary_for(attachment: Dict[str, Any]) -> Optional[str]:
-                    # 要約は文字で送る画像 (枚数の上限・非常弁の外、読めない画像)
+                    # 要約は文字で送る画像 (枚数の上限・サイズ上限フォールバックの対象外、読めない画像)
                     # にだけ作る。埋め込む画像にまで作ると、画像ごとに要約の生成
                     # (軽量モデルの課金呼び出し) が走る。
                     if skip_summary:
@@ -3327,7 +3327,7 @@ class GeminiClient(LLMClient):
         google-genai のストリームは最初の chunk を読むときに要求を送るので、
         キャッシュの失敗もそこで出る。送り直してよいのは、呼び出し元がまだ利用者へ
         何も yield していないとき (``stream_state["emitted"]`` が立っていない) だけ。
-        既に出していたら従来どおり例外を上げる (キャッシュは台帳から外す)。
+        既に出していたら従来どおり例外を上げる (キャッシュは管理テーブルから外す)。
         """
         try:
             for chunk in stream:

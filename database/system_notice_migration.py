@@ -136,7 +136,7 @@ def marker_rules_version(value: Optional[str]) -> Optional[int]:
     """完了の印の値が表す規則の版。印が無ければ None。
 
     版を書いていない値 (完了時刻だけ — 版 1 の形) と、読めない値は版 1 として
-    扱う — 古い側に倒せば、走査し直しは変換済みの行を素通りするだけで済む。
+    扱う — 古い側に倒せば、走査し直しは変換済みの行をそのまま通過するだけで済む。
     """
     if value is None:
         return None
@@ -185,7 +185,7 @@ def strip_system_tags(text: str, *, pairs: Union[int, Tuple[int, ...]] = 1) -> O
     二つ並べた行は、文字の並びでは区別できない — 期待と違う数の組に見える行は
     決め打ちで剥がさず、曖昧としてレポートへ回す。
 
-    - messages・paired_action_text・実行台帳・送信トレイ・building_messages は
+    - messages・paired_action_text・実行記録テーブル (execution_ledger)・送信トレイ・building_messages は
       一つの通知を一つの包みで保存していたので ``pairs=1``。
     - ``perception_batches`` の ``rendered_text`` (kind=realtime_and_recall) は
       リアルタイム情報と想起の組を ``\\n`` で繋いだ旧形式で、旧
@@ -211,7 +211,7 @@ def strip_system_tags(text: str, *, pairs: Union[int, Tuple[int, ...]] = 1) -> O
     - 剥がした結果がまだ ``<system>`` で始まる (``<system><system>A</system></system>``)。
       二重の包みか、本文の先頭の引用かを決められない。加えて、剥がした結果が
       また変換の条件 (``<system>`` で始まる) を満たすと、次の走査でもう一度
-      剥がされる — 完了の印を持たない本体 DB と、印を見送ったペルソナの記憶 DB
+      剥がされる — 完了の印を持たない本体 DB と、印をスキップしたペルソナの記憶 DB
       (:func:`migrate_persona_db`) は毎起動で走査し直すので、変換の結果が変換の
       条件から外れることが冪等の前提になる。
     """
@@ -864,7 +864,7 @@ CUTOVER_FILE_NAME = "cutover.json"
 #:
 #: - 規則 3 の材料 (実在する Playbook 名) を完全に読めなかった (:func:`known_playbook_names`)
 MARKER_HELD_PLAYBOOK_NAMES = "playbook_names_incomplete"
-#: - 本体 DB の移行が失敗した。本体 DB の送信トレイ・台帳には、これから記憶へ
+#: - 本体 DB の移行が失敗した。本体 DB の送信トレイ・実行記録テーブル (execution_ledger) には、これから記憶へ
 #:   書かれる旧形式の本文が残りうる (:func:`scan_main_conn`)
 MARKER_HELD_MAIN_DB_FAILED = "main_db_failed"
 #: - 前の起動の、この DB の仮の結果の JSON の採否がまだ決まっていない。印を書き換える
@@ -1142,7 +1142,7 @@ def _created_after_cutover(created_at: Any, cutover: Optional[int]) -> bool:
       保存先ごとに時刻の精度が違い (本体 DB の ``created_at`` は秒まで)、同じ秒の中の
       前後を決められないので、確認待ちの側に倒す。
     - 作成時刻の無い行 (NULL・列の無い古いスキーマ) は前に数える。今の書き手
-      (記憶の ``add_message``・建物の履歴・実行台帳・送信トレイ・知覚のまとめ) は
+      (記憶の ``add_message``・建物の履歴・実行記録テーブル (execution_ledger)・送信トレイ・知覚のまとめ) は
       必ず作成時刻を書くので、無い行は古いスキーマか外部からの取り込みの行。
     - 読めない値 (形の崩れた文字列など) は後に数える — 自動では変換せず確認待ちに倒す。
     """
@@ -1806,7 +1806,7 @@ def scan_persona_conn(
     (:func:`_scan_persona_messages`)。paired_action_text と perception_batches の
     規則は版 1 から変わっていないが、前の版の完了の後に増えた行 (取り込み・合流
     など) もありうるので走査し直しでも当てる (剥がした値はタグで始まらないので、
-    前の版が剥がした行は素通りする)。旧 MEMORIZE の結果の候補は数えるだけの一覧で、
+    前の版が剥がした行はそのまま通過する)。旧 MEMORIZE の結果の候補は数えるだけの一覧で、
     前の版のレポートに載っているので数え直さない。
 
     所有者が確定した行 (``SYSTEM_NOTICE_REVIEWED_KEY`` を持つ行) は、どの列も
@@ -1880,7 +1880,7 @@ def _scan_persona_messages(
     meta_col = _col_or_null(cols, "metadata")
     created_col = _col_or_null(cols, "created_at")
     # 確認待ちの印も変換も metadata の列に書く。列の無い古いスキーマでは書けないので、
-    # 印を付けるべき行があれば ``review_marks_deferred`` を立てる — 完了の印を見送り、
+    # 印を付けるべき行があれば ``review_marks_deferred`` を立てる — 完了の印の付与をスキップし、
     # 通常の初期化 (init_db) が列を足した後の起動で走査し直して印を付ける
     # (走査し直しでも同じ)。
     can_mark = "metadata" in cols
@@ -1936,7 +1936,7 @@ def _scan_persona_messages(
             # するのは系統の印を足すことだけで、名義も本文も書き換えない (本文を剥がす
             # 規則は role=user / assistant の行にだけ当たる)。記憶ブラウザで所有者が
             # 足した role=system の行に印が付くことはありうるが、名義と本文は所有者が
-            # 書いたまま残るので受け入れる (2026-10-30 まはー裁定)。v0.3.27 の後も印の
+            # 書いたまま残るので受け入れる (2026-10-30 まはーによる設計決定)。v0.3.27 の後も印の
             # 無いまま書いていた Stelis の開始の行などを、所有者に委ねずに片づけるため
             result.skipped.append(Skipped(
                 "messages", str(row_id), str(role),
@@ -2135,9 +2135,9 @@ def _write_persona_commit_record(conn: sqlite3.Connection, run_name: str) -> Non
 def _write_main_commit_record(conn: sqlite3.Connection, run_name: str) -> bool:
     """本体 DB の変換をコミットする取引の中で、その回の記録を ``execution_ledger`` に書く。
 
-    実行台帳は「実行の記録」の既存の置き場で、KIND と IDEMPOTENCY_KEY の組が一意。
+    実行記録テーブル (``execution_ledger``) は「実行の記録」の既存の置き場で、KIND と IDEMPOTENCY_KEY の組が一意。
     KIND :data:`COMMIT_LEDGER_KIND`・IDEMPOTENCY_KEY が起動のフォルダ名・STATUS
-    ``completed`` (終端) の行を一つ書く。台帳の読み手は KIND の前方一致と STATUS で
+    ``completed`` (終端) の行を一つ書く。``execution_ledger`` の読み手は KIND の前方一致と STATUS で
     絞るので、この行は回復処理の走査に入らない。表が無ければ書かずに False。
     """
     if not _table_exists(conn, "execution_ledger"):
@@ -2411,11 +2411,11 @@ def migrate_persona_db(
     ``hold_marker`` は、完了の印を立てる前提が欠けている理由 (``MARKER_HELD_*``)。
     一つでもあれば、変換と確認待ちの印だけをコミットして完了の印は書かない
     (今の印のまま — 次の起動で走査し直す)。``playbook_names`` を渡さなければ同梱の
-    Playbook のファイルから読み、欠けなく読めなければ同じく完了の印を見送る。
+    Playbook のファイルから読み、欠けなく読めなければ同じく完了の印の付与をスキップする。
 
     今の版 (:data:`MIGRATION_RULES_VERSION`) の印 (:data:`MIGRATION_MARKER_KEY`) が
     立っていれば何もしない。古い版の印なら、その後の版で足した規則だけで走査し
-    直し (``rescan_from_version`` — 変換済みの行は条件から外れているので素通りする)、
+    直し (``rescan_from_version`` — 変換済みの行は条件から外れているのでそのまま通過する)、
     印を今の版に書き換える。印が無ければ全体を走査する。どちらも
     書き込みの取引 (``BEGIN IMMEDIATE`` — 他のプロセスの書き込みを止める) を
     取り、その中で印をもう一度確かめ (別のプロセスが先に終えていれば何も
@@ -2551,10 +2551,10 @@ def migrate_persona_db(
 # 本体 DB (saiverse.db)
 # ---------------------------------------------------------------------------
 
-#: 回収で応対が送り直される判断 (on_event) の台帳の kind (saiverse/
+#: 回収で応対が送り直される判断 (on_event) の実行記録テーブル (execution_ledger) の kind (saiverse/
 #: autonomy_wiring.py の ``f"judgment.{kind}"``、判断点の on_event)。
 _ON_EVENT_LEDGER_KIND = "judgment.on_event"
-#: スルースの台帳の kind (sea/sluice.py の ``_LEDGER_KIND``)。記録済みの結果の
+#: Sluice (記憶抽出) の実行記録テーブル (execution_ledger) の kind (sea/sluice.py の ``_LEDGER_KIND``)。記録済みの結果の
 #: ``prompt`` は再適用のときに記録の paired_action_text になる。
 _SLUICE_LEDGER_KIND = "sluice.pan"
 #: 記憶への追記を運ぶ送信トレイの宛先 (saiverse/execution_ledger_wiring.py)。
@@ -2592,7 +2592,7 @@ def scan_main_conn(
     ``cutover`` (新しい形式に切り替わった時刻、epoch 秒) より後に作られた行は
     変換せず、理由 :data:`AFTER_CUTOVER_REASON` でレポートへ出す (本体 DB には確認
     待ちの印の置き場が無い)。作成時刻は ``building_messages.created_at`` (本体 DB
-    に入った時刻) と、実行台帳・送信トレイの ``CREATED_AT``。ただし旧 log.json の
+    に入った時刻) と、実行記録テーブル (execution_ledger)・送信トレイの ``CREATED_AT``。ただし旧 log.json の
     取り込み (``seq`` が負 — saiverse/legacy_log_import.py) は、旧形式の過去の発言を
     後から入れたものなので、入った時刻に関わらず切り替わりの前の行として扱う。
 
@@ -2606,7 +2606,7 @@ def scan_main_conn(
       イベント通知 (:func:`legacy_notice`。書き手の世代の列で来歴を縛る —
       :func:`_written_by_old_writer`) も同じ形にする。
     - execution_ledger: on_event の prepared 行の ``dispatch_envelope.user_input``
-      (回収で応対の入力として送り直される) と、スルースの applied / completed
+      (回収で応対の入力として送り直される) と、Sluice (記憶抽出) の applied / completed
       行の結果の ``prompt`` (再適用で記録の paired_action_text になる)。
     - execution_outbox: 未配送 (pending / dead) の記憶への追記の ``message``。
     """
@@ -2821,7 +2821,7 @@ def migrate_main_db(
     ので、同じ行のままならレポートの材料にしない。書き換えを伴う結果は
     :func:`migrate_persona_db` と同じく、コミットの前に仮の名前で書き (書けなければ
     巻き戻す)、コミットの後に正式な名前へ付け替える。本体 DB は完了の印を持た
-    ないので、変換をコミットする取引の中で、その回の記録を実行台帳に書く
+    ないので、変換をコミットする取引の中で、その回の記録を実行記録テーブル (execution_ledger) に書く
     (:func:`_write_main_commit_record`)。付け替えの前に止まった起動の仮の JSON は、
     次の起動がこの記録と突き合わせて採否を決める (:func:`_settle_staged_results`)。
     本体 DB に ``execution_ledger`` が無ければこの記録を書けないので、変換をコミット
@@ -3180,7 +3180,7 @@ CUTOVER_FROM_ATTEMPT = "unrecorded_attempt"
 
 #: ``cutover.json`` を書けなかった起動が、その起動で決めようとした境の時刻を残す本体 DB の
 #: ``execution_ledger`` の行の KIND と IDEMPOTENCY_KEY (固定で一行だけ。既にあれば、より早い
-#: 時刻のときだけ書き換える — :func:`_write_cutover_attempt`)。STATUS は ``completed`` (終端)。台帳の読み手
+#: 時刻のときだけ書き換える — :func:`_write_cutover_attempt`)。STATUS は ``completed`` (終端)。``execution_ledger`` の読み手
 #: (saiverse/execution_ledger.py・saiverse/building_id_repair.py) は STATUS (と KIND の
 #: 前方一致) で絞るので、この行は回復の処理の走査に入らない (:data:`COMMIT_LEDGER_KIND`
 #: の行と同じ)。
@@ -3831,9 +3831,9 @@ def _settle_staged_results(run_dir: Path) -> int:
 
     - 仮の JSON の ``commit_record`` (変換をコミットする取引が書いた回の記録の名前)
       が DB にあれば、その取引はコミットされている — 記憶 DB は ``embed_metadata`` の
-      :data:`COMMIT_RECORD_KEY_PREFIX` の鍵、本体 DB は実行台帳の
-      :data:`COMMIT_LEDGER_KIND` の行 (:func:`_commit_record_exists`)。完了の印を
-      見送った回と本体 DB も、これで採用できる。
+      :data:`COMMIT_RECORD_KEY_PREFIX` の鍵、本体 DB は実行記録テーブル (execution_ledger) の
+      :data:`COMMIT_LEDGER_KIND` の行 (:func:`_commit_record_exists`)。完了の印の付与を
+      スキップした回と本体 DB も、これで採用できる。
     - 記憶 DB は、完了の印が仮の JSON に書いた値 (``marker_value`` — 書いた取引で
       立てた印) と一致する場合も採用する (回の記録を書かなかった前の版の仮の JSON)。
 
@@ -3844,7 +3844,7 @@ def _settle_staged_results(run_dir: Path) -> int:
     された変換の唯一の記録を失いうるので、名前の末尾に :data:`UNVERIFIED_SUFFIX` を
     付けて残し (以後の起動では採否の対象にしない)、その起動のレポートに一行書く。
     この版が書くそういう仮の JSON は、変換をコミットしなかった回 (変換する行が無く、
-    完了の印も見送った記憶) のものだけ — 本体 DB の変換は、その回の記録を書ける
+    完了の印の付与もスキップした記憶) のものだけ — 本体 DB の変換は、その回の記録を書ける
     ときだけコミットする (:func:`migrate_main_db`)。回の記録を書く前の版 (v0.3.27) が
     本体 DB の分として書いた仮の JSON は、この欄を持たない。
     記録先の DB が見つからない・読めない (ロックなど) ときと、仮の JSON そのものが
@@ -4315,7 +4315,7 @@ def startup_alerts(
                 else "reportFailedMessage"
             ),
         ))
-    # 前提が欠けて完了の印を見送った記憶 (本体 DB の失敗による見送りは、下の
+    # 前提が欠けて完了の印の付与をスキップした記憶 (本体 DB の失敗によるスキップは、下の
     # 「移行できなかった」の知らせが伝える)
     held = [
         r for r in results if not r.error
@@ -4336,7 +4336,7 @@ def startup_alerts(
             ),
             {"held": [_alert_label(r) for r in held]},
         ))
-    # metadata を読めないので確認待ちの印を付けられない行が残る記憶 (完了の印を見送り、
+    # metadata を読めないので確認待ちの印を付けられない行が残る記憶 (完了の印の付与をスキップし、
     # 行が残る間は毎起動でここに出る)
     unreadable = [
         r for r in results if not r.error

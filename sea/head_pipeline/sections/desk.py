@@ -3,7 +3,7 @@
 concept_consolidation.md「開閉制御 — 机の物理」の head 側。ペルソナが
 ``memory_open`` で机に開いたページ (Memopedia / Chronicle) を、Metabolism を
 跨いで head に残し続ける。OpenNotesSection (旧 Note の開きっぱなし制御) の
-直系後継 — Note がテーマノードページとして Atlas に吸収され (P3c①)、
+直系後継 — Note がテーマノードページとして Atlas に統合され (P3c①)、
 open_notes 自体は退役済み。開きっぱなし制御は本セクションに一本化された。
 
 cache 安定性 (core_memory と同じ手法):

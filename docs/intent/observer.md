@@ -21,7 +21,7 @@ SGP30 はこの機構の **最初の利用者** にすぎない。SwitchBot の�
 - **ペルソナの自律行動 (pulse) ではない**。Observer は環境側の設備であり、主体 (Persona) ではない。観測と通知だけを行い、観測結果に対する判断・対応はペルソナ側 (既存の autonomous pulse / meta 判断) の仕事。
 - **Item の置き換えではない**。持ち運べる物は引き続き Item。Fixture は持ち運べない物として型で分離する (両者は配置/state/提示の実装を共有するが概念は別)。
 - **アドオン専用機構ではない**。Observer は SAIVerse 本体の概念。アドオン (stackchan 等) は Observer を **登録する** だけで、ポーリングも保存も本体が行う。
-- **新しいスケジューラではない**。実行は既存の `EventScheduler` (`saiverse/event_scheduler.py`) に相乗りする。固定間隔 sleep ループを新設しない。
+- **新しいスケジューラではない**。実行は既存の `EventScheduler` (`saiverse/event_scheduler.py`) に便乗する。固定間隔 sleep ループを新設しない。
 
 ## なぜ必要か
 
@@ -174,7 +174,7 @@ Observer はペルソナにもアドオンにも属さない。SAIVerse 本体�
 
 **含む**:
 - `fixture` / `observer_config` / `observer_metrics` テーブル (additive migration)
-- Observer の定期実行 (EventScheduler 相乗り) と時系列蓄積 (pull 型)
+- Observer の定期実行 (EventScheduler への便乗) と時系列蓄積 (pull 型)
 - Push 型の HTTP エンドポイント (`/api/observer/{id}/push` + Bearer token 認証)
 - 閾値 / 変化検知による Building 内通知 (既存パイプライン経由)
 - アドオンが Fixture / Observer を登録する経路
@@ -206,7 +206,7 @@ Observer はペルソナにもアドオンにも属さない。SAIVerse 本体�
 - `docs/intent/stackchan_vessel.md` — Vessel Building / 身体メタファー (SGP30 Observer の配置先)
 - `docs/intent/persona_cognition/` — 認知モデル (通知 → ペルソナ判断の接続先、`STATUS_ALERT` / `MetaLayer`)
 - `database/models.py` — Item / ItemLocation / Building / BuildingMessage (本書のテーブル設計の下敷き)
-- `saiverse/event_scheduler.py` — 定期実行の相乗り先
+- `saiverse/event_scheduler.py` — 定期実行の便乗先
 - `manager/items.py` — Item の配置 / pickup / system_instruction 挿入 (Fixture が流用するロジック)
 - `manager/history.py` — `add_building_event` (通知注入経路)
 - `docs/intent/building_memory_unified.md` — Building メッセージ DB 化 (通知の保存層)
@@ -290,7 +290,7 @@ Android コンパニオンアプリが Health Connect からデータを読み�
 
 - **Fixture を Item から型として分離**: 「持ち運べる物 (Item)」と「持ち運べない設置物 (Fixture)」を型レベルで差別化する。配置/state/提示の実装は共有しつつ、Fixture は `ItemLocation` の多態を使わず Building 直結。
 - **初版スコープは通知まで**: 蓄積基盤だけでなく、閾値超過 / 大変動時の Building 内通知まで初版に含める。
-- **実行主体は EventScheduler**: 新規スケジューラを作らず既存の `EventScheduler.schedule_periodic` に相乗り。`ConversationManager` (no-op 化済) には触らない。
+- **実行主体は EventScheduler**: 新規スケジューラを作らず既存の `EventScheduler.schedule_periodic` に便乗。`ConversationManager` (no-op 化済) には触らない。
 - **Observer は本体所有**: ペルソナにもアドオンにも持たせず、SAIVerse 本体の DB + scheduler が所有・実行。アドオンは登録するだけ。
 - **SGP30 を最初の利用者とする**: Observer 機構の検証ケースとして SGP30 (1Hz ポーリング → キャッシュ → ペルソナは最新値を読む) を実装する。
 

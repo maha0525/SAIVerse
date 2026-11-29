@@ -32,7 +32,7 @@ _IDLE_CHECK_INTERVAL = 30
 #: サーバーが無言にならないよう、警告をこの間隔で繰り返す
 _WARN_REPEAT_INTERVAL = 1800.0
 #: 外部管理サーバー (管理外プロセス) の /health 再確認間隔。毎リクエスト
-#: 確認するとグローバルロック越しに全リクエストが直列化するため間引く
+#: 確認するとグローバルロック越しに全リクエストが排他制御（直列実行）になるため間引く
 _EXTERNAL_RECHECK_INTERVAL = 30.0
 
 #: 世代番号の発番。プロセス内で単調増加させ、一度使った番号は二度使わない
@@ -96,7 +96,7 @@ class LlamaServerManager:
         self._inflight: Dict[_Endpoint, int] = {}
 
     def ensure_running(self, base_url: str, config: Dict[str, Any]) -> None:
-        """サーバーの存在を保証し、使用中であることを申告する。
+        """サーバーの存在を保証し、使用中であることを記録する。
 
         毎リクエスト前に呼ばれる (OpenAIClient._create_completion) ため、
         高速経路と低速経路を分ける:
@@ -209,7 +209,7 @@ class LlamaServerManager:
         """リクエストの貸出札。札が出ている間、idle checker はこのサーバーを
         停止できない。
 
-        /slots の「暇」観測だけでは、応答受信直後 (完了申告前) や KV slot
+        /slots の「暇」観測だけでは、応答受信直後 (完了記録前) や KV slot
         save (数 GB のディスク書き込みで数秒かかる) の最中と区別できない。
         リクエスト送信〜後処理完了までを札で覆い、停止判定と原子的に排他する。
         返却は try/finally なので、例外・ストリーム中断でも漏れない。
@@ -457,7 +457,7 @@ class LlamaServerManager:
                 # 貸出中のリクエストがある。/slots が暇に見えても応答直後や
                 # KV save 中でありうる — idle 停止はしない。busy_deadline の
                 # 強制停止 (上の busy 分岐) には札は効かない: ハング回収の
-                # 非常弁を札で塞がないため
+                # 強制停止機構を貸出札で塞がないため
                 return
             # state == "idle": kill 直前にロック内でもう一度 /slots を確認し、
             # 「idle 観測 → 停止」の間に始まった推論を撃つ窓を最小化する。

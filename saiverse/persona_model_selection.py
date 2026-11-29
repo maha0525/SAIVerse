@@ -335,8 +335,8 @@ def _unswitched(persona: Any, name: Optional[str] = None) -> UnswitchedPersona:
 
 
 def _invalidate_cold_sweep() -> None:
-    # 記憶の整理の見張りは「前回と同じ状態なら結果も同じ」で素通しする。モデルを
-    # 選び直しても行が動かないと再試行されないので、記録を捨てる。
+    # 記憶整理の定期監視ワーカー (cold_precompaction) は「前回と同じ状態なら結果も同じ」で素通しする。
+    # モデルを選び直しても行が動かないと再試行されないので、記録を捨てる。
     from sea.session_lifecycle import invalidate_cold_sweep_fingerprints
 
     invalidate_cold_sweep_fingerprints()
@@ -595,7 +595,7 @@ def rejected_override_message(model: str, reason: str) -> str:
     """チャット画面のモデル一時上書きに使えない名前を断るときの知らせ。
 
     一時上書きは全ペルソナの標準モデルを一度に置き換えるので、反射判断専用の宛先を
-    受け付けると全員がその場で話せなくなる。保存の関所と同じ判定で断る。
+    受け付けると全員がその場で話せなくなる。保存時の検証処理と同じ判定で断る。
     """
     if reason == SAVE_REJECT_DESTINATION:
         return (
@@ -615,8 +615,8 @@ def override_missing_message(model: str) -> str:
 def override_unusable_message(model: str, reason: str) -> str:
     """いま入っているチャット画面のモデル一時上書きが使えないときの、画面の警告。
 
-    入口の関所 (:func:`rejected_override_message`) と同じ判定
-    (:func:`save_rejection_reason`) から引く。関所ができる前に入った値や、
+    入口の検証処理 (:func:`rejected_override_message`) と同じ判定
+    (:func:`save_rejection_reason`) から引く。この検証処理ができる前に入った値や、
     前のプロセスから引き継いだ値は入口を通っていないので、ここで拾う。
     """
     if reason == SAVE_REJECT_DESTINATION:

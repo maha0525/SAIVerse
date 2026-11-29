@@ -602,7 +602,7 @@ class InputParam(BaseModel):
 class ContextRequirements(BaseModel):
     """呼び出しごとに変えてよい文脈の指定。
 
-    **head (人格・部屋・呪文一覧などの前置き) の中身はここで選べない。** head は
+    **head (人格・部屋・呪文一覧などのプロンプト先頭) の中身はここで選べない。** head は
     (persona, model) の Session ごとに一つで固定するのが prefix キャッシュ共有の
     土台であり、用途やラインで章を出し入れすると同一モデルで head が変わって
     キャッシュが壊れる (``sea/runtime_context.py`` の ``PERSONA_HEAD_SECTIONS``)。

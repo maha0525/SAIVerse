@@ -581,7 +581,7 @@ def list_system_notice_review():
 def get_system_notice_review_context(persona_id: str, message_id: str):
     """確認待ちの行の前後の文脈 (同じスレッドの前の 3 件と後ろの 3 件) を読み取り専用で返す。
 
-    確定の画面の「前後を見る」が使う。前後は記憶 DB の正典の順 (created_at, rowid)
+    確定の画面の「前後を見る」が使う。前後は記憶 DB の基準順 (created_at, rowid)
     で取り、確認待ちの行や書き手の決まっていない行も外さない。何も書き換えない
     (形は ``saiverse.system_notice_review.build_review_context``)。ペルソナは一覧と
     同じ範囲 (``known_persona_dbs``) から引き、無いペルソナ・無い行は 404。

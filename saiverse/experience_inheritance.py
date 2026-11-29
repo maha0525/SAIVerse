@@ -12,19 +12,19 @@ database/models.py) を CRUD する。
 - エッジは**層の型**を持つ: :data:`LAYER_FACT` (事実層 — スレッド継続・
   リプランティング・分岐再生成の直接の元) / :data:`LAYER_DIGEST` (咀嚼層 —
   メモリ・digest 経由で知っている非直接親)。
-- **記帳は範囲が開いた瞬間に機械的** (§11-4): 呼び出し元が「どれを前駆と
+- **記録は範囲が開いた瞬間に機械的** (§11-4): 呼び出し元が「どれを前駆と
   するか」の選択を渡せば、LLM 判断なしに決定論で行が刻まれる。選択が無ければ
   エッジ 0 本 = 直列の縮退 (既存データはこれで無害)。
 - 範囲ノードは ``episode:N`` / UUID どちらの参照でも受け、EPISODE_ID (UUID) に
   解決して格納する (saiverse/episodes.py._resolve_episode_id を再利用)。
 - 時刻刻印は必ず ``saiverse.clock.now()`` 経由 (仮想クロック尊重、Episode と同じ)。
 - DB access は ``manager.SessionLocal()`` → try/finally close の既存流儀。
-  ``open_episode`` の予約 tx に相乗りする記帳は :func:`record_edges` に
+  ``open_episode`` の予約 tx に便乗して書き込む場合は :func:`record_edges` に
   ``session=`` を渡す (episodes.py の session モードと同じ口)。
 
-W13 (体験の構造 工程(3)) のスコープは**器 + 範囲オープン時の機械的記帳**まで。
+W13 (体験の構造 工程(3)) のスコープは**テーブル構造 + 範囲オープン時の機械的記録**まで。
 継承チェーンに閉じた咀嚼生成 (§3.3 生成規律) や分岐・再生成 UI・メティス
-取り込みの配線は後続 wave。本モジュールはその前提となる記帳と探索の口を持つ。
+取り込みの配線は後続 wave。本モジュールはその前提となる記録と探索の口を持つ。
 """
 from __future__ import annotations
 
@@ -61,9 +61,9 @@ def _resolve_owned_episode_id(db: Session, persona_id: str, ref: str) -> str:
 
     :func:`saiverse.episodes._resolve_episode_id` は ``episode:N`` は persona 付きで
     照会するが、**UUID は形式検査だけで存在も所属も見ない**。継承エッジの参照先には
-    外部キーが無く、記帳の親参照は将来 (分岐再生成・並列統合・メティス取り込み) の
+    外部キーが無く、記録時の親参照は将来 (分岐再生成・並列統合・メティス取り込み) の
     呼び出し元から来る外部入力なので、別ペルソナや存在しない UUID をそのまま
-    自分の継承グラフへ焼き込む穴になる。両端をここで存在 + 所属まで検証して塞ぐ
+    自分の継承グラフへ書き込んでしまう不備 (仕様の抜け漏れ) になる。両端をここで存在 + 所属まで検証して塞ぐ
     (``episode:N`` 経路も冪等に通る二重確認)。
     """
     episode_id = _resolve_episode_id(db, persona_id, ref)
@@ -81,7 +81,7 @@ def _resolve_owned_episode_id(db: Session, persona_id: str, ref: str) -> str:
 
 
 def _to_dict(edge: EpisodeInheritance) -> Dict[str, Any]:
-    """detached な dict に直列化する (ORM オブジェクトを外に出さない)。"""
+    """detached な dict に変換する (ORM オブジェクトを外に出さない)。"""
     try:
         meta = json.loads(edge.META_JSON) if edge.META_JSON else None
     except (TypeError, ValueError):
@@ -196,7 +196,7 @@ def _insert_edges(
             )
         key = (parent_episode_id, layer)
         if key in seen_in_batch:
-            # 同一呼び出し内の重複指定は 1 本に畳む (最初を採用)。
+            # 同一呼び出し内の重複指定は 1 本にまとめる (最初を採用)。
             continue
         seen_in_batch.add(key)
 
@@ -252,7 +252,7 @@ def record_edges(
                "anchor_ref"?: ..., "origin"?: ..., "meta"?: {...}}``。
             空列なら何もせず空を返す (選択なし = 直列、エッジ 0 本)。
         session: 呼び出し元が開いている Session。指定した場合、本関数は
-            commit も close もしない (open_episode の予約 tx に相乗りする口)。
+            commit も close もしない (open_episode の予約 tx に便乗する口)。
             指定なしなら自前 Session で commit する。
 
     Returns:

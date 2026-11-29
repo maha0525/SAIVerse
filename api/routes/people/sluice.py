@@ -1,13 +1,13 @@
-"""スルースの被覆 — 通っていない範囲の読み口と、後から通す採取ジョブ。
+"""Sluice (記憶抽出) の未処理範囲 (カバレッジ) — 通っていない範囲の読み口と、後から通す抽出ジョブ。
 
-docs/intent/sluice_coverage_gaps.md 第一段 B の API 面。冷たいときに飛ばした
+docs/intent/sluice_coverage_gaps.md 第一段 B の API 面。キャッシュ期限切れ (失効状態) のときにスキップした
 範囲 (memory.db の ``sluice_skipped_spans``) を一覧し、記録された範囲を後から
-スルースへ通すジョブ (:func:`sea.sluice.run_sluice_capture`) を開始・監視する。
+Sluice (記憶抽出) へ通すジョブ (:func:`sea.sluice.run_sluice_capture`) を開始・監視する。
 第一段では UI の入口を作らない — 第二段 (期間選択 UI) がこの読み口を使う。
 
-ジョブの器は Chronicle 生成 (arasuji.py) と同じ形: プロセス内メモリの台帳、
-job_id を返してポーリング、cancel は単調フラグ。実行部の直列化 (Beat ロック)
-と中断からの再開 (範囲の記録の縮め) は実行部 (sea/sluice.py) が持つ。
+ジョブの器は Chronicle 生成 (arasuji.py) と同じ形: プロセス内メモリの記録テーブル、
+job_id を返してポーリング、cancel は単調フラグ。実行部の排他制御 (直列実行、Beat ロック)
+と中断からの再開 (範囲の記録の縮小) は実行部 (sea/sluice.py) が持つ。
 """
 from __future__ import annotations
 
@@ -118,7 +118,7 @@ def _list_spans_from_conn(conn) -> list:
 
 @router.get("/{persona_id}/sluice/skipped-spans", tags=["Sluice"])
 def list_sluice_skipped_spans_api(persona_id: str, manager=Depends(get_manager)):
-    """スルースを通っていない範囲の記録一覧 (範囲・件数・日時)。
+    """Sluice (記憶抽出) を通っていない範囲の記録一覧 (範囲・件数・日時)。
 
     ロード済み persona があれば adapter の接続 (＋ロック) で読む。無ければ
     memory.db を直接開いて読む (読み出し + 冪等なテーブル用意のみ —
@@ -157,7 +157,7 @@ def list_sluice_candidate_memos_api(
 
     候補は本人の器 (手帳) には入っていない。採用・却下の操作は第二段の UI
     (docs/intent/sluice_coverage_gaps.md 第二段) で作る。``status`` は既定
-    'open' (未裁定のみ)。'all' で全件。
+    'open' (未判定のみ)。'all' で全件。
     """
     from sai_memory.memory.storage import (
         init_sluice_candidate_memos_table,
@@ -194,11 +194,11 @@ def list_sluice_candidate_memos_api(
 
 
 # -----------------------------------------------------------------------------
-# 後から通す採取ジョブ
+# 後から通す抽出ジョブ
 # -----------------------------------------------------------------------------
 
 class SluiceCaptureRequest(BaseModel):
-    """後から通す採取の開始リクエスト。
+    """後から通す抽出の開始リクエスト。
 
     ``dry=True`` はジョブを開始せず、見積もり (対象メッセージ件数と予測
     チャンク数) だけを返す。見積もりも ``model`` と ``mode`` を使う — チャンクの
@@ -206,7 +206,7 @@ class SluiceCaptureRequest(BaseModel):
     モデル。第二段 UI の軽量モデル選択がここに乗る)。``mode`` は判断の主体
     (docs/intent/sluice_coverage_gaps.md B 節): 'mechanism' (既定 — 機構が
     候補を拾って置くだけ。本人の器には書かない) / 'persona' (現在の本人が
-    読み返す。コア記憶・手帳・約束を定常のスルースと同じ経路で操作する)。
+    読み返す。コア記憶・手帳・約束を定常の Sluice (記憶抽出) と同じ経路で操作する)。
     """
     dry: bool = False
     model: Optional[str] = None
@@ -217,7 +217,7 @@ def _run_capture_job(
     job_id: str, persona, lifecycle, model_name: Optional[str],
     mode: str = "mechanism",
 ):
-    """後から通す採取のジョブ本体 (背景タスク)。"""
+    """後から通す抽出のジョブ本体 (背景タスク)。"""
     from sea.cancellation import CancellationToken
     from sea.sluice import (
         SluiceCaptureSpanUnreadableError,
@@ -362,7 +362,7 @@ def _run_capture_job(
         )
     except SluiceInputTooLargeError as exc:
         # 刻みはモデルに入る量に合わせてあるので、ここに来るのは 1 通だけで
-        # 入らないメッセージを含む範囲か、会話以外の部分 (本人モードの前置きと
+        # 入らないメッセージを含む範囲か、会話以外の部分 (本人モードのプロンプト先頭 (head) と
         # 指示文に載るコア記憶・手帳の一覧) だけで入る量を使い切っているとき
         # (docs/issues/sluice_skip_ignores_model_context.md)。文面はどちらにも
         # 当てはまる言い方にする。そのチャンクの LLM は呼ばれていない。処理済みの
@@ -393,7 +393,7 @@ async def start_sluice_capture(
     background_tasks: BackgroundTasks,
     manager=Depends(get_manager),
 ):
-    """後から通す採取を開始する (``dry=True`` なら見積もりだけを返す)。
+    """後から通す Sluice (記憶抽出) を開始する (``dry=True`` なら見積もりだけを返す)。
 
     Returns:
         dry: ``plan_sluice_capture`` の見積もり (対象メッセージ件数・予測
@@ -413,7 +413,7 @@ async def start_sluice_capture(
         from sea.sluice import plan_sluice_capture
         # 実行と同じモードとモデルで刻み、lifecycle を渡して実行と同じ規則で構造化
         # 出力の都合で差し替わった後のモデルで見積もる (接続は作らない)。数は
-        # 見積もった時点の状態での数 — 本人モードでは採取で指示文が伸びると、また
+        # 見積もった時点の状態での数 — 本人モードでは Sluice 抽出で指示文が伸びると、また
         # 応答の枠を 4,096 で数える見積もりより大きい応答の上限を送るクライアント
         # では、実行側の刻みが細かくなりうる。
         return plan_sluice_capture(
@@ -446,11 +446,11 @@ async def start_sluice_capture(
 
 @router.post("/{persona_id}/sluice/capture/{job_id}/cancel", tags=["Sluice"])
 async def cancel_sluice_capture(persona_id: str, job_id: str):
-    """走行中の採取ジョブに中止を要求する (チャンクの切れ目で止まる)。
+    """走行中の Sluice 抽出ジョブに中止を要求する (チャンクの切れ目で止まる)。
 
     状態確認と cancel_requested の設定は同一クリティカルセクションで行い、
-    フラグは単調 (arasuji.py の cancel と同じ規律)。確定済みチャンクは範囲の
-    縮めまで済んでいるので、中止後の再実行は続きから進む。
+    フラグは単調 (arasuji.py の cancel と同じ規律)。確定済みチャンクは未処理範囲の
+    更新まで済んでいるので、中止後の再実行は続きから進む。
     """
     with _jobs_lock:
         job = _capture_jobs.get(job_id)
@@ -471,7 +471,7 @@ async def cancel_sluice_capture(persona_id: str, job_id: str):
     tags=["Sluice"],
 )
 async def get_sluice_capture_status(persona_id: str, job_id: str):
-    """採取ジョブの進み具合・完了/失敗を返す (ポーリング用)。"""
+    """Sluice 抽出ジョブの進み具合・完了/失敗を返す (ポーリング用)。"""
     job = _get_job(job_id)
     if not job or job.get("persona_id") != persona_id:
         raise HTTPException(status_code=404, detail=f"Job {job_id} not found")

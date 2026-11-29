@@ -1,8 +1,8 @@
-"""Chunk planning for Chronicle generation (arasuji_levels.md §4 — レベル0 の畳み).
+"""Chunk planning for Chronicle generation (arasuji_levels.md §4 — レベル0 の圧縮).
 
 docs/intent/arasuji_levels.md の実装。旧「episode 整列 + 恒等圧縮 + 転写」
 (experience_structure.md §4 の圧縮七原則ベース) は 2026-07-28 に世代交代した —
-エピソードに畳みを止める権利は無く、恒等圧縮 (identity) と digest 転写
+エピソード境界で圧縮を止める制約は無く、恒等圧縮 (identity) と digest 転写
 (episode) のチャンク種別は廃止 (すべて LLM バッチ)。
 
 このモジュールは**純関数のみ** — LLM 呼び出しも DB 書き込みもしない。
@@ -11,14 +11,14 @@ docs/intent/arasuji_levels.md の実装。旧「episode 整列 + 恒等圧縮 + 
 
 規則:
 
-- 渡された編纂対象を、約 ``target_chars`` (U) ずつのチャンクに刻む。
-- 編纂済み (processed) メッセージを跨いだ束ねをしない (run 分割)。呼び出し側が
-  退場範囲を ``run_groups`` で群に分けて渡した場合は、群をまたぐ束ねもしない
-  (離れた範囲を一つのあらすじに束ねる「偽の隣接」の禁止)。
-- run 末尾の U に届かない端数は直前のチャンクに吸収する。吸収先が無い
+- 渡された Chronicle 生成対象を、約 ``target_chars`` (U) ずつのチャンクに刻む。
+- Chronicle 生成済み (processed) メッセージを跨いで統合しない (run 分割)。呼び出し側が
+  古い会話の圧縮 (eviction) 範囲を ``run_groups`` で群に分けて渡した場合は、群をまたぐ統合もしない
+  (離れた範囲を一つのあらすじにまとめる「偽の隣接」の禁止)。
+- run 末尾の U に届かない端数は直前のチャンクへ統合 (absorption) する。統合先が無い
   (run 全体が U 未満の) 場合はそのまま小さなチャンクとして LLM 圧縮する —
-  **小さくても要約する** (生ログを生のまま一次あらすじの席に置く恒等圧縮は
-  廃止。豆粒が列を分断する問題の根だった)。
+  **小さくても要約する** (生ログを生のまま一次あらすじの位置に置く恒等圧縮は
+  廃止。小さな断片が列を分断する問題の根だった)。
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ LOGGER = logging.getLogger(__name__)
 # 全チャンクが LLM バッチ — 旧語彙 (identity / episode) は既存データにだけ残る。
 CHUNK_LLM_BATCH = "batch"
 
-#: 一次あらすじの標準被覆字数 U。
+#: 一次あらすじの標準要約対象字数 U。
 DEFAULT_TARGET_CHARS = 10_000
 
 
@@ -59,7 +59,7 @@ def _env_int(name: str, default: int, *, minimum: int = 1) -> int:
 
 
 def chronicle_band_budget() -> int:
-    """一次あらすじの標準被覆字数 U (env ``SAIVERSE_CHRONICLE_BAND_BUDGET``)。"""
+    """一次あらすじの標準要約対象字数 U (env ``SAIVERSE_CHRONICLE_BAND_BUDGET``)。"""
     return _env_int("SAIVERSE_CHRONICLE_BAND_BUDGET", DEFAULT_TARGET_CHARS)
 
 
@@ -83,12 +83,12 @@ def message_episode_ref(msg: Message) -> Optional[str]:
 
 
 def coverage_chars(messages: Sequence[Message]) -> int:
-    """被覆材料字数 (あらすじ→被覆元の錨・統計。digest 自身の長さではない)。
+    """要約対象の材料字数 (あらすじ→要約元への紐づけ・統計。digest 自身の長さではない)。
 
-    行の勘定は**材料としての字数** (generator.material_chars) — 機構名義の行
+    行の計上は**材料としての字数** (generator.material_chars) — 機構名義の行
     (handy_tool / spell / event_message タグ) で閾値超えのものは、材料を組む時に
-    決定論の一行へ縮むので、その圧縮後サイズで数える (2026-08-29 裁定)。
-    勘定と材料の実体がズレると U (チャンク発火閾値) が狂うため。
+    決定論の一行へ短縮されるため、その圧縮後サイズで数える (2026-08-29 設計決定)。
+    計上値と材料の実体がズレると U (チャンク発火閾値) が狂うため。
     """
     return sum(material_chars(m) for m in messages)
 
@@ -98,10 +98,10 @@ class PlannedChunk:
     """整列計画の 1 チャンク = 生成される一次あらすじ 1 個。
 
     ``group_key``: このチャンクが属する fold 群 (``run_groups`` 由来の所属キー。
-    群なし = None)。退場付記 (executor) が「付記スパンの敷き詰めは同一群の中
-    だけ」(perception_buffer.md §10.4) を守るために運ぶ — 群と群の間には生きた
+    群なし = None)。古い会話の圧縮 (eviction) 時の付記処理 (executor) が「付記スパンの敷き詰めは同一群の中
+    だけ」(perception_buffer.md §10.4) を守るために運ぶ — 群と群の間には有効な
     提示中の範囲が挟まりうるので、群を跨いで期間を敷き詰めると提示中の知覚を
-    先取りで digest へ畳んでしまう。
+    先取りで digest へ圧縮してしまう。
     """
 
     kind: str  # 常に CHUNK_LLM_BATCH
@@ -120,7 +120,7 @@ class AlignmentPlan:
     """plan_alignment の出力 — 生成経路と見積もりの共通語彙。"""
 
     chunks: List[PlannedChunk]
-    total_unprocessed: int  # 未編纂メッセージ総数 (全 run 合計)
+    total_unprocessed: int  # Chronicle 未生成メッセージ総数 (全 run 合計)
 
     @property
     def llm_calls(self) -> int:
@@ -129,7 +129,7 @@ class AlignmentPlan:
 
     @property
     def summary(self) -> Dict[str, int]:
-        """台帳 RESULT_JSON 用の要約。"""
+        """記録テーブル RESULT_JSON 用の要約。"""
         return {
             "chunks_total": len(self.chunks),
             "chunks_llm": len(self.chunks),
@@ -144,19 +144,19 @@ def plan_alignment(
     target_chars: int = DEFAULT_TARGET_CHARS,
     run_groups: Optional[Sequence[Sequence[str]]] = None,
 ) -> AlignmentPlan:
-    """未編纂メッセージ列をチャンク列に計画する。
+    """Chronicle 未生成メッセージ列をチャンク列に計画する。
 
     Args:
-        messages: 編纂対象候補 (created_at 昇順。除外フィルタ・退場範囲の絞り込みは
+        messages: Chronicle 生成対象候補 (created_at 昇順。除外フィルタ・古い会話の圧縮 (eviction) 範囲の絞り込みは
             呼び出し側で適用済み)。
         processed_ids: 既に一次あらすじの source になっている message id 集合。
-        target_chars: 一次あらすじ チャンクの標準被覆 (U)。
-        run_groups: 編纂範囲の群 (呼び出し側の退場 fold ごとの message id 列)。
-            **別の群に属するメッセージ同士は束ねない**。切れ目は各メッセージ
+        target_chars: 一次あらすじチャンクの標準要約対象字数 (U)。
+        run_groups: Chronicle 生成範囲の群 (呼び出し側の圧縮 (eviction) fold ごとの message id 列)。
+            **別の群に属するメッセージ同士は統合しない**。切れ目は各メッセージ
             **自身の所属**で判定するので、群の先頭が Chronicle 除外対象
             (除外タグ / line_role / Stelis スレッド) で ``messages`` に居なくても
             境界は立つ。契約は「``messages`` の各 id がちょうど一つの群に属する」
-            で、破れた入力は束ねない側へ倒して WARNING を出す (詳細は
+            で、破れた入力は統合しない側へ寄せて WARNING を出す (詳細は
             :func:`_run_group_keys`)。None なら processed 挟みだけで run が切れる。
 
     Returns:
@@ -165,19 +165,19 @@ def plan_alignment(
     スペルの群 (``spell_origin_id`` の印) を割らない責任は run の**内側**だけに
     ある (:func:`_plan_run`)。ここの run 分割 (processed 挟み / 群の所属変化 /
     thread 変化) が群を割る入力は、呼び出し側の絞り込みか既存データの形が
-    そうなっているということで、整列側では救えない — 束ねない側へ倒す不変条件
+    そうなっているということで、整列側では救えない — 統合しない側へ寄せる不変条件
     (偽の隣接の禁止) の方が優先する。
     """
-    # 1. 連続 run 化: processed を跨ぐ束ねはしない。呼び出し側が指定した
+    # 1. 連続 run 化: processed を跨ぐ統合はしない。呼び出し側が指定した
     #    範囲の群 (run_groups) が変わるところでも切る。
     #    群は「境界になる id」ではなく **所属**で持つ — 群の先頭 id を境界に
     #    使う形は、その先頭が Chronicle 除外対象で messages に居ないと境界が
     #    一度も立たず、離れた範囲が黙って一つのあらすじに混ざる
     #    (docs/issues/archive/chronicle_run_boundary_lost_by_excluded_tag.md)。
     #    さらに **thread 境界でも必ず切る** — created_at 一列化で並走スレッドの
-    #    発話が交互に並んでいても、別スレッドの発話を一つのあらすじに束ねない
+    #    発話が交互に並んでいても、別スレッドの発話を一つのあらすじに統合しない
     #    (docs/issues/chronicle_cross_thread_mixing.md の下限。時系列の嘘 =
-    #    「γ の後に δ をやった」という偽の隣接を生成物へ焼き込まないための
+    #    「γ の後に δ をやった」という偽の隣接を生成物へ書き込まないための
     #    安全装置で、どの上位設計 — thread 単位取得 / episode 単位ソート —
     #    を採っても成立し続ける不変条件)。
     group_keys = _run_group_keys(messages, run_groups)
@@ -223,20 +223,20 @@ def _run_group_keys(
     ``run_groups`` が None なら空 dict — 全メッセージが同じ「群なし」に
     なり、群による分割は起きない (全量整理の従来経路)。
 
-    群を渡す側の契約は「編纂対象の各 id がちょうど一つの群に属する」
+    群を渡す側の契約は「Chronicle 生成対象の各 id がちょうど一つの群に属する」
     (``EvictionPlan.folds`` は時系列順・非重複、呼び出し側は群の和集合で
-    編纂対象を絞る)。契約が破れた id は**所属が決まらない** — そこで
-    どちらの群に寄せても、寄せた先の隣と束ねる根拠が無い。だから
-    **1 件ずつ孤立させ、前後のどちらとも束ねない**:
+    生成対象を絞る)。契約が破れた id は**所属が決まらない** — そこで
+    どちらの群に寄せても、寄せた先の隣と統合する根拠が無い。だから
+    **1 件ずつ孤立させ、前後のどちらとも統合しない**:
 
     - 複数の群に現れた id (所属が二つ以上ある)
     - どの群にも属さない id (所属が無い)
 
     どちらも呼び出し側の欠陥なので WARNING で必ず可視化する。
 
-    倒す向きの根拠: 編纂ごと止めない (壊れた計画が出続ける限り anchor が
-    永久に進まない)。孤立片も小さなチャンクとして必ず編纂されるので、
-    「退場したものは必ず編纂されている」下限は保たれる。偽の隣接 (時系列の嘘)
+    フォールバック方向の根拠: Chronicle 生成全体を止めない (壊れた計画が出続ける限り anchor が
+    永久に進まない)。孤立片も小さなチャンクとして必ず Chronicle 生成されるので、
+    「古い会話の圧縮 (eviction) 対象となったものは必ず Chronicle 生成されている」下限は保たれる。偽の隣接 (時系列の嘘)
     だけは出さない。
     """
     if run_groups is None:
@@ -309,15 +309,15 @@ def _plan_run(
 ) -> List[PlannedChunk]:
     """1 つの連続 run をチャンク列にする。
 
-    被覆 ``target_chars`` (U) に達したところでチャンクを閉じる。末尾の端数は
-    直前のチャンクに吸収する (無ければ小さなチャンクのまま — 小さくても
+    要約対象字数 ``target_chars`` (U) に達したところでチャンクを閉じる。末尾の端数は
+    直前のチャンクへ統合 (absorption) する (無ければ小さなチャンクのまま — 小さくても
     要約する)。
 
     ただし**スペルの群の内側では閉じない** — 「唱え → 結果 → 結果を読んだ発話」
     のひとまとまり (``spell_origin_id`` の印) は、群の最後のメンバーまで含めて
-    から閉じる。ここのチャンクの切れ目は「冷えた anchor の前進」
-    (arasuji_levels.md §14-2) 経由で退場の境目になるので、群の途中で閉じると
-    anchor の前進先が群の内側に落ち、唱えを失った結果だけが窓に残る。
+    から閉じる。ここのチャンクの切れ目は「期限切れ (失効状態) アンカーの前進」
+    (arasuji_levels.md §14-2) 経由で古い会話の圧縮 (eviction) の境目になるので、群の途中で閉じると
+    アンカーの前進先が群の内側に落ち、唱えを失った結果だけが窓に残る。
     """
     # 群の内側 (最初のメンバー .. 最後のメンバーの 1 つ手前) では閉じない。
     # 群の最後のメンバーの位置では閉じてよい。
@@ -345,7 +345,7 @@ def _plan_run(
             pending = []
     if pending:
         if out:
-            # 端数吸収: 直前のチャンクへ足す。
+            # 短チャンクの統合 (absorption): 端数を直前のチャンクへ足す。
             prev = out.pop()
             out.append(_make(prev.messages + pending))
         else:
@@ -354,7 +354,7 @@ def _plan_run(
 
 
 def _distinct_refs(msgs: List[Message]) -> List[str]:
-    """チャンクが被覆する episode_ref の一覧 (出現順・重複なし)。"""
+    """チャンクが対象とする episode_ref の一覧 (出現順・重複なし)。"""
     seen: Set[str] = set()
     refs: List[str] = []
     for msg in msgs:

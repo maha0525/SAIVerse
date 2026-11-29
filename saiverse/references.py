@@ -12,14 +12,14 @@
 - I2 短縮参照と URI は相互変換でき、解決結果が一致する。
 - **A1 入口は広く、出口は一本** (2026-07-15 追加。intent doc の Q4 を上書きする):
   旧 prefix (``m:`` / ``ch:`` / ``p:`` / ``c:``) は ``RefKind.aliases`` として
-  **受理だけ**する。``to_short_ref`` / ``to_uri`` が出すのは常に正典単語なので、
-  世界に流れる新しい文字列は一種類に保たれる。
+  **受理だけ**する。``to_short_ref`` / ``to_uri`` が出すのは常に基準仕様 (正) の
+  単語なので、世界に流れる新しい文字列は一種類に保たれる。
 
-  Q4 は当初「旧記法の受理は残さない (中間状態を作らない)」と裁定していた。これは
-  **全ての生産者を切替側が制御できる**という前提の上に立っていた裁定で、その前提は
-  破れた — ペルソナ自身の記憶 (memory.db のメッセージ本文) に旧 prefix が焼き付いて
-  おり、これは移行できない「データ」であって、ペルソナは自分の過去ログを読んで
-  旧記法を再生産し続ける。制御できない生産者が存在する以上、受理を閉じると
+  Q4 は当初「旧記法の受理は残さない (中間状態を作らない)」と設計決定していた。
+  これは**全ての生産者を切替側が制御できる**という前提の上に立っていた決定で、
+  その前提は破れた — ペルソナ自身の記憶 (memory.db のメッセージ本文) に旧 prefix が
+  焼き付いており、これは移行できない「データ」であって、ペルソナは自分の過去ログを
+  読んで旧記法を再生産し続ける。制御できない生産者が存在する以上、受理を閉じると
   「正しく書いたのに蹴られる」住人が出る (2026-07-15、``memopedia:45`` を撃った
   ペルソナが Atlas に蹴られた件が発端)。Q4 の判断が誤りだったのではなく、
   適用範囲の外の事態が起きた。詳細は docs/intent/reference_addressing.md の Q4 追記。
@@ -41,14 +41,14 @@ SELF = "self"
 class RefKind:
     """1 つの参照種別の書式上の性質。"""
 
-    word: str            # 正典の名前空間単語 ("track", "item", …)
+    word: str            # 基準仕様 (正) の名前空間単語 ("track", "item", …)
     persona_scoped: bool  # True: URI にペルソナ (self / city/name) を含む
     numeric_key: bool     # True: short_id (整数)、False: uuid / filename / id (不透明)
     aliases: Tuple[str, ...] = ()  # 受理のみする旧 prefix ("m" → memopedia 等)。
                                    # 出力は必ず word 側 (下記 A1 を参照)
 
 
-# 正典の kind 一覧。ペルソナ依存 (persona_scoped) の kind は short_id が
+# 基準仕様 (正) の kind 一覧。ペルソナ依存 (persona_scoped) の kind は short_id が
 # per-persona なので URI にペルソナを含めないと一意にならない (I1)。item は
 # world スコープ (saiverse.db に世界で1つ) なのでグローバル。
 _KIND_LIST = [
@@ -62,7 +62,7 @@ _KIND_LIST = [
     RefKind("chronicle", True, True, aliases=("ch",)),
     # Memory Atlas のクリップ (sai_memory/clips.py) とコア記憶
     # (sai_memory/core_memory.py)。2026-07-15 に Atlas 独自の軽量 prefix 系列を
-    # 本レジストリへ吸収した際に登記 (下記 A1)。コア記憶の key は per-persona で
+    # 本レジストリへ統合した際に登録 (下記 A1)。コア記憶の key は per-persona で
     # never-reuse な core_id (int)。素の ``core`` (全件) は kind:key 形ではない
     # ので参照ではなく、Atlas 側の特殊ページ扱いのまま。
     RefKind("clip", True, True, aliases=("p",)),
@@ -75,7 +75,7 @@ _KIND_LIST = [
 ]
 KINDS = {k.word: k for k in _KIND_LIST}
 
-#: 別名 → 正典単語。受理側だけが引く (出力は常に正典単語 = A1)。
+#: 別名 → 基準仕様 (正) の単語。受理側だけが引く (出力は常に基準仕様の単語 = A1)。
 _ALIAS_TO_WORD = {
     alias: k.word for k in _KIND_LIST for alias in k.aliases
 }
@@ -130,7 +130,7 @@ def to_uri(kind: str, key, *, persona: Optional[str] = None, subpath: Tuple = ()
 
 
 def normalize_short_ref(text: str) -> str:
-    """参照を正典の短縮形へ寄せる (``m:45`` → ``memopedia:45``)。
+    """参照を基準仕様 (正) の短縮形へ寄せる (``m:45`` → ``memopedia:45``)。
 
     永続化された ref (机の主キー・クリップの ``pasted_to`` 等) を新表記へ揃える
     backfill 用。**解釈できない文字列はそのまま返す** — 正規化ループが未知の値を
@@ -160,7 +160,7 @@ def parse_ref(text: str) -> ParsedRef:
 
 
 def _canonical_word(word: str) -> str:
-    """別名 (``m`` / ``ch`` / ``p`` / ``c``) を正典単語へ寄せる。未知の語はそのまま。"""
+    """別名 (``m`` / ``ch`` / ``p`` / ``c``) を基準仕様 (正) の単語へ寄せる。未知の語はそのまま。"""
     return _ALIAS_TO_WORD.get(word, word)
 
 

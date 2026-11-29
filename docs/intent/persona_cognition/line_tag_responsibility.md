@@ -327,7 +327,7 @@ v0.1 (§2, §4-C) は「Playbook ノード単位で `line_role` / `scope` を明
 **実装メモ**:
 - 後方互換: `aspect=None` の legacy frame では `role` 直指定 / `scope` 未導出 (committed 既定) で従来動作。明示 `scope`/`line_role` 引数は引き続きアスペクト導出より優先 (meta_judgment_finalize の committed/discardable 判定等)。
 - サブライン WORKER frame の push で `run_playbook` の `_line_stack` 深さ制限 (`_MAX_LINE_STACK_DEPTH=4`) が実効化された (従来は frame が積まれず未機能だった)。
-- `track_autonomous` / `schedule_management` の個別バグ修正は本移行に吸収 (両 Playbook も field 削除済み、アスペクトから導出)。
+- `track_autonomous` / `schedule_management` の個別バグ修正は本移行に統合 (両 Playbook も field 削除済み、アスペクトから導出)。
 - **落とし穴 (修正済)**: field 剥がしで memorize が `{line_role, scope}` のみだったノード (tags なし) は `memorize: true` になる。`LLMNodeDef.memorize` の Pydantic 型が v0.1 では `Optional[Dict]` で bool 非対応だったため、`track_user_conversation` 等が DB ロードに失敗 → `basic_chat` フォールバック → 無発言のリグレッションを起こした。`memorize: Optional[Union[bool, Dict]]` に修正 (ランタイムは元々 True/dict 両対応)。回帰テスト `tests/test_aspect_derivation.py::TestMemorizeBoolAcceptance`。
 
 ---

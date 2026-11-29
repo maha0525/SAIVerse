@@ -61,7 +61,7 @@
 
 ### ハマりどころ
 
-- **`include_internal` フラグ**: `runtime_context.py:377` で現役。これを引き剥がすと一部 Playbook (autonomy 系) が壊れる。**段階 4-C で Playbook 側の `memorize.tags` を整理するまでは、暫定的に `include_internal` の挙動を line_role='sub_line' のフォールバックで吸収する**のが安全。完全削除は段階 4-D。
+- **`include_internal` フラグ**: `runtime_context.py:377` で現役。これを外すと一部 Playbook (autonomy 系) が壊れる。**段階 4-C で Playbook 側の `memorize.tags` を整理するまでは、暫定的に `include_internal` の挙動を line_role='sub_line' のフォールバックで対応する**のが安全。完全削除は段階 4-D。
 - **`pulse_id` カラム + 旧タグ併行記録** (`storage.py:1292-1295`): Phase 2.5 で pulse_id カラム化済みだが、`"pulse:{uuid}"` タグも併行記録している。読み出しは pulse_id カラム経由に統一して OK。タグ書き込みは段階 4-D で削除。
 - **メタ判断 Pulse の context**: `meta_judgment_log` の動的注入 (Phase 2 で実装済) は line_role='meta_judgment' に依存している。ここの挙動は変えない。
 

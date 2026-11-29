@@ -1,7 +1,7 @@
 # Intent: Track Chronicle (Track 内必要情報の維持機構)
 
 **親 Intent**: [README.md](README.md)
-**ステータス**: **廃止 (2026-07-21、W4)** — 独立生成キューとしての Track Chronicle は [体験の構造](../experience_structure.md) §11-10 の裁定 (2026-07-19) に基づき生成を停止した (`generate_track_chronicle` 撤去)。既存データの読み込みは残る。本機構が解こうとしていた再訪問題 (「この前は何やったんだっけ」) は [track_episode_continuity](../../issues/track_episode_continuity.md) が引き継ぐ。以下は歴史的記録。
+**ステータス**: **廃止 (2026-07-21、W4)** — 独立生成キューとしての Track Chronicle は [体験の構造](../experience_structure.md) §11-10 の設計決定 (2026-07-19) に基づき生成を停止した (`generate_track_chronicle` 撤去)。既存データの読み込みは残る。本機構が解こうとしていた再訪問題 (「この前は何やったんだっけ」) は [track_episode_continuity](../../issues/track_episode_continuity.md) が引き継ぐ。以下は歴史的記録。
 **位置付け**: ~~Phase 3 残件 (中断・再開機構の本体)~~ 廃止済み
 **関連**: [revisions.md](revisions.md) v0.31〜v0.32, [phase_3_lines_playbooks.md](phases/phase_3_lines_playbooks.md), [phase_5_autonomy.md](phases/phase_5_autonomy.md), [`docs/issues/general_chronicle_metabolism_trigger.md`](../../issues/general_chronicle_metabolism_trigger.md), [`docs/issues/general_chronicle_user_pulse_only.md`](../../issues/general_chronicle_user_pulse_only.md)
 
@@ -339,7 +339,7 @@ Track Chronicle 本体の実装は **Phase 3** に乗せる (中断・再開機�
 | 9. 他者との会話は重量級モデル | (関係なし) |
 | 10. Metabolism 機構を活用 | Track Chronicle 生成 trigger は Metabolism 発火と一体 |
 | 11. メタ判断はペルソナの自分の思考 | (関係なし) |
-| 12. 親-子ラインの寿命関係 | (関係なし、Chronicle は Track スコープなのでラインスコープより長寿命) |
+| 12. 親-子ラインの生存期間の関係 | (関係なし、Chronicle は Track スコープなのでラインスコープより生存期間が長い) |
 
 特に**不変条件 7 はキャッシュ挙動の具体例 (§6) で詳細に確認している**。Track 切り替えごとに head を変えない設計は、この不変条件の具体的な実装表現にあたる。
 
@@ -353,7 +353,7 @@ Track Chronicle はあくまで「中断・再開時に呼び戻すための圧�
 
 - 抽出プロンプトが「計画 / 完了 / 進行中 / 結論」型なので、対ユーザー会話の温度感や対話のニュアンスが失われる
 - General Chronicle と二重保存になる (LLM コスト + 容量)
-- 自律稼働でメッセージが完全に押し出された後、ユーザー会話に戻ってきても **生メッセージが 1 件もコンテキストに無い** 状況が発生し得る → ペルソナの人格・対話温度が崩れる懸念
+- 自律稼働でメッセージが完全に押し出された後、ユーザー会話に戻ってきても **生メッセージが 1 件もコンテキストに無い** 状況が発生し得る → ペルソナの人格・対話の温度感が崩れる懸念
 
 これは SAIVerse の中心需要 (人格の安定性) に対して致命的。
 

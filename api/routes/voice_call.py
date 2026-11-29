@@ -20,7 +20,7 @@
 (``components.VoiceCallModal.error_<code>``)。``message`` は開発者向けで、
 内部例外の文字列をそのまま載せない。
 
-認証と Origin: WebSocket は ``BaseHTTPMiddleware`` を素通りする
+認証と Origin: WebSocket は ``BaseHTTPMiddleware`` を通過する
 (``scope["type"] == "websocket"``) ので、HTTP 側の ``OwnerAuthMiddleware`` は
 この経路に効かない。同じ検証をルート側で明示的に呼ぶ (:func:`authorize_connection`)。
 """

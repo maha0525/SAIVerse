@@ -14,7 +14,7 @@ docs/intent/rss_feed_intake.md の配置層 + 提示層。
 - 配送は「その Building に現在いるペルソナ」の知覚バッファへ、ペルソナごとの
   既読カーソル (feed_read_cursor) より新しいものを最大 N 件 (不変条件 3)
 - Fixture.STATE_JSON にはペルソナに見せてよい表示情報 (タイトル類) だけを書く。
-  購読 URL / ETag / カーソル等の内部帳簿は載せない — STATE_JSON は
+  購読 URL / ETag / カーソル等の内部の管理記録は載せない — STATE_JSON は
   get_visual_context 経由でそのままペルソナのプロンプトに載るため
 """
 from __future__ import annotations
@@ -53,8 +53,8 @@ if TYPE_CHECKING:
 LOGGER = logging.getLogger(__name__)
 
 # スタンドの既定の取得間隔 (秒)。2026-09-29 に 1800 → 10800 (3 時間)。
-# 多産フィード (1 時間に何本も出すもの) の 1 日あたりの天井を 144 → 24 件へ
-# 下げる (docs/issues/feed_blocks_never_leave_presented_context.md の裁定)。
+# 多産フィード (1 時間に何本も出すもの) の 1 日あたりの上限を 144 → 24 件へ
+# 下げる (docs/issues/feed_blocks_never_leave_presented_context.md の設計決定)。
 # 解決順はスタンドの設定値 > env (SAIVERSE_FEED_FETCH_INTERVAL_SEC) > これ。
 DEFAULT_FETCH_INTERVAL_SEC = 10800
 # 取得ワーカーの刻み (秒、固定)。ワーカーはこの周期で起き、所属スタンドの
@@ -217,12 +217,12 @@ class FeedManager:
         # (saiverse_manager.py の構築/起動分離の不変条件)。
         self.manager = manager
         # ライフサイクル状態は "new" → "started" → "stopped" の一方向。
-        # FeedManager は SAIVerseManager と同寿命で、stop 後に再 start する
+        # FeedManager は SAIVerseManager と同じ生存期間で、stop 後に再 start する
         # 正当な用途は無い — stopped からの start() は no-op (WARNING のみ)。
         # 再 start を許すと、stop() の join 待ち中に割り込んだ start() が
         # _stop_event を clear し、中断要求を失った旧 worker が続行する。
         self._state = "new"
-        # ライフサイクル状態 (start/stop/worker 起動) の直列化点。stop() の
+        # ライフサイクル状態 (start/stop/worker 起動) の排他制御（直列実行）ポイント。stop() の
         # 中断要求確認と worker の登録が非原子だと、stop 直後の tick が
         # 追跡外の worker を起動しうる。
         self._lifecycle_lock = threading.Lock()
@@ -240,7 +240,7 @@ class FeedManager:
         # 永続化に値する状態ではない)。書き込みは取得サイクル worker のみ
         # (同時 1 本 — _start_worker が保証) なので lock 不要。
         self._cycle_first_sub_id: Optional[str] = None
-        # 配送の直列化点 (ペルソナ単位)。配送の書き手は定期サイクル worker
+        # 配送の排他制御（直列実行）ポイント (ペルソナ単位)。配送の書き手は定期サイクル worker
         # だけではなくなった — 入室配送 (deliver_unread_on_entry) が移動した
         # スレッドから同じペルソナへ走る。既読カーソルの「読み → commit →
         # 知覚投入」は原子ではないので、並走すると両者が同じカーソル値を
@@ -574,7 +574,7 @@ class FeedManager:
         タイムアウト + WARNING 続行は意図的な設計: 完全なバリア (無期限 join)
         は shutdown を最悪 HTTP タイムアウト分 (60 秒級) 塞ぐ方が害が大きい。
         残留 worker の書き込みは commit 前の停止確認 (_fetch_one /
-        _fetch_cycle_worker) によりデータ表へ到達しない (2026-08-02 裁定)。
+        _fetch_cycle_worker) によりデータ表へ到達しない (2026-08-02 設計決定)。
         """
         with self._lifecycle_lock:
             self._stop_event.set()
@@ -783,7 +783,7 @@ class FeedManager:
                 self._fetch_one(subscription_id)
             except Exception:
                 # 階層防御: 既知の取得失敗は fetch_feed が FeedFetchError に
-                # 写像し _fetch_one が記録して返す。ここは想定外の例外の関所 —
+                # 写像し _fetch_one が記録して返す。ここは想定外の例外を受け止めるチェックポイント —
                 # 悪性フィード 1 本 (解析クラッシュ等) がサイクル全体を殺し、
                 # 残りの購読の取得まで止めることを防ぐ。失敗は購読行に正直に
                 # 記録し (不変条件 2)、次の購読へ続行する。
@@ -850,7 +850,7 @@ class FeedManager:
             result = fetch_feed(feed_url, etag=etag, last_modified=last_modified)
         except FeedFetchError as exc:
             if self._stop_event.is_set():
-                # 停止中の残留 worker はデータ表に書かない (stop() の裁定
+                # 停止中の残留 worker はデータ表に書かない (stop() の設計決定
                 # コメント参照)。失敗記録は次回サイクルの取得で付き直る。
                 LOGGER.info(
                     "[feed] fetch failure for %s not recorded (stopping)",
@@ -867,7 +867,7 @@ class FeedManager:
 
         # --- 3. 結果の書き込み (新 session) ---
         # commit 前の停止確認: stop() 後の残留 worker は、取得が済んでいても
-        # 購読状態・記事をデータ表に書かない (stop() の裁定コメント参照)。
+        # 購読状態・記事をデータ表に書かない (stop() の設計決定コメント参照)。
         # 捨てた分は次回サイクルで再取得される (欠落しない)。
         if self._stop_event.is_set():
             LOGGER.info(
@@ -1200,7 +1200,7 @@ class FeedManager:
         }
 
     def _delivery_lock_for(self, persona_id: str) -> threading.Lock:
-        """このペルソナへの配送を直列化するロック (無ければ作る)。"""
+        """このペルソナへの配送を排他制御（直列実行）するロック (無ければ作る)。"""
         with self._delivery_locks_guard:
             lock = self._delivery_locks.get(persona_id)
             if lock is None:
@@ -1223,10 +1223,10 @@ class FeedManager:
         所属スタンドの実効設定から来る 1 回の件数 N・要約/見出しの上限)。
 
         定期サイクル (deliver_new_items) と入室配送 (deliver_unread_on_entry) が
-        共有する配送本体。既読カーソルが唯一の台帳なので、両者が重なっても
+        共有する配送本体。既読カーソルが唯一の DB 記録なので、両者が重なっても
         同じ記事は一度しか届かない — ただし**両者が同時に走らないこと**が
         その前提。カーソルの「読み → commit → 知覚投入」は原子ではないため、
-        ペルソナ単位のロックで配送を直列化する (__init__ の _delivery_locks)。
+        ペルソナ単位のロックで配送を排他制御（直列実行）する (__init__ の _delivery_locks)。
         待たされるのは同じペルソナへの配送だけで、他のペルソナへの配送は
         並走したまま。ロック内で外部 I/O (記事取得) はしない — DB と知覚
         バッファの書き込みだけなので、保持時間は有界。
@@ -1284,7 +1284,7 @@ class FeedManager:
         delivered = 0
         for sub in subs:
             if remaining <= 0:
-                # 予算を使い切った: 以降の購読は見送り (カーソルも
+                # 予算を使い切った: 以降の購読はスキップ (カーソルも
                 # 据え置き — 次の機会に新しいものから届く)
                 LOGGER.debug(
                     "[feed] pending budget exhausted for %s; "
@@ -1325,7 +1325,7 @@ class FeedManager:
         """入室した本人へ、その Building の購読の未読を配送する (入室配送)。
 
         on_building_entered (saiverse/dynamic_state.py) の「移動先の様子」push に
-        相乗りする呼び出し口 ([issue feed_arrival_pulse_cannot_see_articles] —
+        便乗して同時実行する呼び出し口 ([issue feed_arrival_pulse_cannot_see_articles] —
         出かけるコマ・スペル移動の到着直後、次の Beat 頭の知覚消費で読まれる)。
         定期サイクル (deliver_new_items) と同じ配送本体・同じ既読カーソルを使う
         ため、両者が重なっても同じ記事は一度しか届かない。失敗は WARN + 0
@@ -1406,14 +1406,14 @@ class FeedManager:
         skip する (occupants 取得時点の確認だけでは、そこから配送までの間の
         移動を取りこぼす)。残余: この確認から commit までの間の移動は
         なお取りこぼしうる — 完全な同期 (位置の世代管理) までは求めない
-        (F10 裁定の延長, 2026-08-02)。
+        (F10 設計決定の延長, 2026-08-02)。
 
         購読削除との並走: 購読の生存 (存在 + ENABLED + 現 City 所有) も
         カーソル commit 直前に再確認し、消えていれば commit も知覚投入もせず
         0 を返す
-        (道連れ削除済みカーソルの復活 INSERT や、削除済み購読名義の知覚
+        (連動削除済みカーソルの復活 INSERT や、削除済み購読名義の知覚
         投入を防ぐ)。残余: この確認から commit・知覚投入までの間に削除が
-        入る窓は受容する — 削除 API と配送 worker のロック結合は過剰と裁定
+        入る窓は受容する — 削除 API と配送 worker のロック結合は過剰と設計決定
         (2026-08-03)。
 
         選択: 候補 = カーソルより新しい**全件**のうち、最も新しい N 件
@@ -1629,7 +1629,7 @@ class FeedManager:
         """Fixture.STATE_JSON にペルソナに見せてよい表示情報だけを書く。
 
         STATE_JSON は get_visual_context 経由でそのままペルソナのプロンプトに
-        載るため、購読 URL・ETag・カーソル等の内部帳簿は絶対に入れない。
+        載るため、購読 URL・ETag・カーソル等の内部の管理記録は絶対に入れない。
         書くのは購読タイトル一覧 + 直近記事タイトル + 更新時刻のみ。
 
         STATE_JSON は複数の書き手のキーがトップレベルで共存する列
@@ -2097,12 +2097,12 @@ class FeedManager:
         ))
 
     def remove_subscription(self, subscription_id: str) -> bool:
-        """購読を削除する (記事・既読カーソルも道連れ)。
+        """購読を削除する (記事・既読カーソルも連動削除)。
 
         City 所有権境界 (「現 City のフィード施設に属する購読」) の条件は
         購読本体の DELETE 文自身が運ぶ — 「選別 SELECT → 別クエリで削除」の
         二段だと、選別と削除の間に施設の所有が別 City へ移った購読を消して
-        しまう (事前確認を認可根拠にしない — 十四巡目 S2)。道連れ (記事・
+        しまう (事前確認を認可根拠にしない — 十四巡目 S2)。連動削除対象 (記事・
         カーソル) は本体 DELETE が行を消せた場合のみ、同一 transaction 内で
         削除する (先に子を消すと、本体が 0 行だったとき所有していない購読の
         子だけが消える)。別 City の購読は「該当なし」として False。

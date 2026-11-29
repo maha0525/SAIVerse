@@ -1,4 +1,4 @@
-"""経験の台帳 API — 索引と動的合成ページ (読み取り専用)。
+"""経験記録 (experience_ledger) API — 索引と動的合成ページ (読み取り専用)。
 
 experience_ledger.md §3 の UI 側入口。組み立ての本体は
 ``sai_memory/experience_ledger.py`` (memory.db 分・決定論)。
@@ -62,7 +62,7 @@ def _collect_purpose_rows(
 ) -> List[Dict[str, Any]]:
     """生きたタスクの索引行。
 
-    供給は判断 enum と同じ関数 (judgment_points) — 台帳だけ違う集合を見せない。
+    供給は判断 enum と同じ関数 (judgment_points) — 経験記録 (experience_ledger) だけ違う集合を見せない。
     旧 kind の ``desire`` (欲求候補) と ``track`` (関心) は、欲求プールと Track
     操作の退役で供給源ごと消えた (autonomous_behavior_v3.md §8 /
     track_retirement.md §7.2 ④群)。main DB が引けない環境 (テストの薄い manager
@@ -98,7 +98,7 @@ def _collect_purpose_rows(
 
 @router.get("/{persona_id}/experience-ledger")
 def get_experience_ledger_index(persona_id: str, manager=Depends(get_manager)):
-    """台帳の索引 — カテゴリごとにグループ化した棚の一覧 (統計付き)。"""
+    """経験記録 (experience_ledger) の索引 — カテゴリごとにグループ化した棚の一覧 (統計付き)。"""
     with get_adapter(persona_id, manager) as adapter:
         try:
             with adapter._db_lock:

@@ -308,8 +308,8 @@ _GEMINI_FALLBACK_ROLES = {
 #
 # 反射判断 (reflex_judgment_model) はどのプリセットにも意図的に載せない。役割への
 # 割り当てはユーザーの明示の行為に限り、プリセットを当てただけで黙って費用の発生する
-# 経路を作らない (docs/intent/reflex_judgment.md §4 の裁定)。役割を持たないプリセットは
-# 下の適用ループが model_id is None で素通りする。
+# 経路を作らない (docs/intent/reflex_judgment.md §4 の設計決定)。役割を持たないプリセットは
+# 下の適用ループが model_id is None で通過する。
 PROVIDER_PRESETS: Dict[str, Dict[str, Optional[str]]] = {
     "gemini_paid": {
         # 会話は Gemini 3.8 Flash。Gemini 3 Flash Preview は公式の料金ページで「legacy」と
@@ -375,7 +375,7 @@ PROVIDER_PRESETS: Dict[str, Dict[str, Optional[str]]] = {
     "openrouter_free": {
         "default_model": "openrouter-nemotron-3-ultra-550b-a55b-free",
         # 会話は口調が揺れないよう、決まった無料モデル (Nemotron 3 Ultra) に固定する。
-        # Nemotron (無料) は構造化出力に対応しない (判断・編纂のページ分けが止まる) ので、
+        # Nemotron (無料) は構造化出力に対応しない (判断・Chronicle 生成のページ分けが止まる) ので、
         # 決まった形の答えが要る軽量・Memory Weave と、画像要約は OpenRouter の Free Models
         # Router (openrouter/free) に振る。無料モデルの入れ替わりを OpenRouter 側が追い、
         # 定義の require_parameters で構造化出力・画像・入力の長さに対応するモデルだけが選ばれる

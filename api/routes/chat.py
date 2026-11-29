@@ -1329,7 +1329,7 @@ def send_message(req: SendMessageRequest, manager = Depends(get_manager)):
 
 # ---- やり直しと続き (ユーザーの一押しから起こす生成) ----
 #
-# 追加の推論はすべてボタンの後ろに置く (2026-08-25 まはー裁定)。どちらの口も
+# 追加の推論はすべてボタンの後ろに置く (2026-08-25 まはーの設計決定)。どちらの口も
 # 「発言はもう履歴にある」前提で応答だけを起こすので、発言を送り直さない。
 # 設計: docs/issues/user_utterance_path_failure_inventory.md
 
@@ -1362,7 +1362,7 @@ def continue_message(req: MessageActionRequest, manager = Depends(get_manager)):
 def retry_message(req: MessageActionRequest, manager = Depends(get_manager)):
     """既にあるユーザー発言に対して、応答だけをやり直す。
 
-    門番 (2026-08-29 まはー裁定): 対象の発言より後に、同じ建物の会話に
+    事前チェック (2026-08-29 まはーの設計決定): 対象の発言より後に、同じ建物の会話に
     ペルソナの発言行が既にあれば拒否する。その発言以後の assistant の発言は、
     どう見てもその発言を見た上での発言 — もう一度応答を起こすと、一つの
     発言に二つの応答が永続する。判定は問い合わせ口と同じ一比較を共有し、
@@ -1391,7 +1391,7 @@ def retry_message(req: MessageActionRequest, manager = Depends(get_manager)):
         if lookup == "unavailable":
             # 判定不能は**通さない** (fail-closed)。共有判定の docstring の
             # とおり、読めなかった回に「応答なし」と断定すると、既に答えた
-            # 発言へもう一度応答を起こす扉が開く — この門番が塞ごうとして
+            # 発言へもう一度応答を起こす扉が開く — このガード処理が防ごうとして
             # いるものそのもの。DB の一時不調で正当なやり直しが待たされる
             # 側の害は「少し待ってもう一度」で回復できるが、二重応答は
             # 永続してしまい取り消せない。
@@ -1404,7 +1404,7 @@ def retry_message(req: MessageActionRequest, manager = Depends(get_manager)):
                 },
             )
     # building_id が無い回はここでは判定できないが、直後のストリーム側が
-    # no_current_building で必ず拒む (生成は始まらない) ので、門番の穴には
+    # no_current_building で必ず拒む (生成は始まらない) ので、ガード処理の抜け漏れには
     # ならない。
 
     def gen():
@@ -1438,7 +1438,7 @@ def withdraw_message(req: MessageActionRequest, manager = Depends(get_manager)):
     """まだ誰も読んでいない自分の発言を取り下げ、本文を入力欄へ返す。
 
     取り消せるかどうかは、ペルソナがもう読んだかで決まる。読まれた後は
-    取り消せない — 消すと記憶と記録が食い違うため (2026-08-25 まはー裁定)。
+    取り消せない — 消すと記憶と記録が食い違うため (2026-08-25 まはーの設計決定)。
     """
     result = manager.withdraw_user_message(req.message_id)
     return WithdrawResponse(**result)
@@ -1455,7 +1455,7 @@ class MessageOutcomeResponse(BaseModel):
     # 残っている場合のサーバー側 message_id。「再送」の口はこの id で呼ぶ。
     message_id: Optional[str] = None
     # その発言より後に、同じ建物の会話にペルソナの発言行があるか。
-    # 判定は /chat/retry の門番と同じ一比較を共有する (2026-08-29 まはー裁定)。
+    # 判定は /chat/retry の事前チェックと同じ一比較を共有する (2026-08-29 まはーの設計決定)。
     has_reply: Optional[bool] = None
 
 
@@ -1464,7 +1464,7 @@ def get_message_outcome(client_message_id: str, manager = Depends(get_manager)):
     """発言がサーバーに残ったかを、送信時の ``client_message_id`` で尋ねる。
 
     通信が切れて顛末の分からない送信 (出口 7) の復旧用。読み取りのみで、
-    LLM は使わない — だからフロントは自動で呼んでよい (2026-08-25 裁定の
+    LLM は使わない — だからフロントは自動で呼んでよい (2026-08-25 設計決定の
     「追加の推論はボタンの後ろ」の対象外)。
     設計: docs/issues/archive/unknown_send_outcome_has_no_recovery_path.md
     """
@@ -1489,7 +1489,7 @@ class UtterRequest(BaseModel):
     から別建物へ発言したら自動入室」 という UX を backend 側で保証する。
 
     コマンドの意味論 (分離監査 P1-3 / W7 柱5 で正直化):
-    - **入室**は `move.entity` 台帳実行として原子的に確定する (W5)。
+    - **入室**は `move.entity` の DB 記録 (execution_ledger) 実行として原子的に確定する (W5)。
     - **発言**は durable insert が認知開始の前提条件 (insert 失敗 = Pulse 不起動、
       エラーイベントで返す)。
     - 「入室成功 → 発言 insert 失敗」では入室は残る (発言契機の入室は物理事実)。

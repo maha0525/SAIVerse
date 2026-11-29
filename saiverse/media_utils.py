@@ -1184,8 +1184,8 @@ def _cap_image_long_edge_for_llm(
 # under its ceiling, ~12MB per request), and the cache must hold every image of
 # a request or the overflow is re-encoded on every turn.
 _LLM_IMAGE_CAP_CACHE: "OrderedDict[Tuple[str, int, int, str], Tuple[bytes, str]]" = OrderedDict()
-#: 縮小済み画像の控えの常駐メモリの上限 (控えの bytes の合計)。弁の天井 (~12MB/要求)
-#: の数要求ぶんを賄う。
+#: 縮小済み画像キャッシュ (_LLM_IMAGE_CAP_CACHE) の常駐メモリ上限 (キャッシュ内の
+#: bytes 合計)。画像サイズ上限のフォールバックの上限 (~12MB/要求) の数要求ぶんを賄う。
 _LLM_IMAGE_CAP_CACHE_MAX_BYTES = 64 * 1024 * 1024
 _LLM_IMAGE_CAP_CACHE_LOCK = threading.Lock()
 
@@ -1208,8 +1208,8 @@ def _cap_image_long_edge_cached(
         with _LLM_IMAGE_CAP_CACHE_LOCK:
             _LLM_IMAGE_CAP_CACHE[key] = result
             _LLM_IMAGE_CAP_CACHE.move_to_end(key)
-            # 合計は挿入のたびに数え直す (控えは縮小のあと、高々数十〜数百件)。
-            # 件数を別に持たないので、テストが控えを空にしても合計がずれない。
+            # 合計は挿入のたびに数え直す (キャッシュは縮小後のため高々数十〜数百件)。
+            # 件数を別に持たないので、テストがキャッシュを空にしても合計がずれない。
             total = sum(len(item[0]) for item in _LLM_IMAGE_CAP_CACHE.values())
             while total > _LLM_IMAGE_CAP_CACHE_MAX_BYTES and _LLM_IMAGE_CAP_CACHE:
                 _old_key, (old_bytes, _old_mime) = _LLM_IMAGE_CAP_CACHE.popitem(last=False)

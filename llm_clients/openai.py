@@ -397,7 +397,7 @@ class OpenAIClient(LLMClient):
         kwargs = openai_runtime.apply_compat_options(kwargs, self._openai_compat_options)
         self.ensure_backend()
         # 貸出札を掛けて送信 — 札がある間は idle 自動停止に撃たれない。
-        # 返却 (with 脱出) が完了時刻の申告を兼ねる
+        # 返却 (with 脱出) が完了時刻の更新を兼ねる
         with self.backend_lease():
             return self.client.chat.completions.create(**kwargs)
 
@@ -1023,7 +1023,7 @@ class OpenAIClient(LLMClient):
 
         札より先に ensure — サーバーが idle 停止済みなら先に再起動しないと、
         札が「不在のサーバー」に対して空発行され、実ストリームが無防備になる。
-        札の返却 (中断時も finally で確実) が完了時刻の申告を兼ねるため、
+        札の返却 (中断時も finally で確実) が完了時刻の更新を兼ねるため、
         idle_timeout を超える長い生成の完走直後に idle 停止が発火しない
         (実装本体は _generate_stream_impl)。
         """

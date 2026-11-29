@@ -216,7 +216,7 @@ class OccupancyManager:
 
         検査の部品 (``manager.get_region``) が欠けた世界で素通しに倒さない —
         全移動が無検査で通るより、移動がエラーで止まって症状が見える方が正しい
-        (fail-closed、2026-09-26 監査のまはー裁定)。
+        (fail-closed、2026-09-26 監査のまはーによる設計決定)。
         """
         if self._topology_bypassed():
             return None
@@ -298,7 +298,7 @@ class OccupancyManager:
 
         検査の部品 (``manager.get_top_region_of_building``) が欠けた世界で
         素通しに倒さない — 入口トポロジー検査と同じ fail-closed
-        (2026-09-26 監査のまはー裁定の同族)。
+        (2026-09-26 監査のまはーによる設計決定と同様の仕様)。
         """
         region = self._manager_ref.get_top_region_of_building(to_id)
         if region is None or not region.is_game_region:
@@ -342,7 +342,7 @@ class OccupancyManager:
 
         1. 事前チェック — False を返してよいのはここまで (まだ何も起きていない)。
         2. **単一 tx**: 位置遷移 (occupancy log / User.CURRENT_BUILDINGID) +
-           leave/enter の building イベント + 台帳 applied + 後処理 outbox を
+           leave/enter の building イベント + execution_ledger への applied 記録 + 後処理 outbox を
            1 commit で確定。tx が転べば全て巻き戻り、False を正直に返せる。
         3. commit 後: in-memory occupants を確定遷移から更新し、後処理
            (dynamic state / addon hooks / game lifecycle) を outbox 配送で実行。
@@ -440,8 +440,9 @@ class OccupancyManager:
             logging.warning("move_entity aborted: unknown entity type %s", entity_type)
             return False, f"不明なエンティティタイプ: {entity_type}"
 
-        # 台帳は SAIVerseManager が無条件に持つ。台帳なしの縮退経路 (旧実装の
-        # 並行コピー) は 2026-09-26 監査で撤去した — 移動は台帳経路一本。
+        # 記録テーブル (execution_ledger) は SAIVerseManager が無条件に持つ。
+        # execution_ledger なしの縮退経路 (旧実装の並行コピー) は 2026-09-26 監査で
+        # 撤去した — 移動は execution_ledger 経路一本。
         ledger = self._manager_ref.execution_ledger
 
         persona_queue_id = entity_id if entity_type == 'ai' else None
@@ -573,8 +574,8 @@ class OccupancyManager:
                     )
                 entity_name = user.USERNAME or "ユーザー"
             # 位置遷移の書き込み (条件付き UPDATE / 自己回復 INSERT) を flush して
-            # write ロックを取る — 以降の max(seq) 読みが SQLite の単一書き手
-            # 直列化に入る (採番レース防止)
+            # write ロックを取る — 以降の max(seq) 読みが SQLite の単一書き手による
+            # 排他制御（直列実行）に入る (採番レース防止)
             db.flush()
 
             from database.building_messages import (
@@ -630,7 +631,7 @@ class OccupancyManager:
         self._sync_canonical_location(entity_id, entity_type, to_id)
 
         # 後処理 (dynamic state / addon hooks / game lifecycle) の即時配送試行。
-        # 失敗しても pending に残り、Beat 関所 / 回復 tick が引き継ぐ。
+        # 失敗しても pending に残り、Beat チェックポイント / 回復 tick が引き継ぐ。
         try:
             ledger.flush_pending_for_persona(persona_queue_id)
         except Exception:
@@ -657,13 +658,13 @@ class OccupancyManager:
         到着記録) — in-memory occupants は commit 後まで触らないため、ここでは
         無変異で導出する。
 
-        event_key は移動ごとの採番 ID (台帳 execution_id / 未指定なら uuid) を含む
-        (分離監査 P2-1: 秒精度 timestamp では同一秒の同経路移動が衝突していた)。
-        移動 tx は原子的でイベントの部分状態が残らないため、再試行時の key 再利用
-        は不要。
+        event_key は移動ごとの採番 ID (記録テーブル execution_ledger の
+        execution_id / 未指定なら uuid) を含む (分離監査 P2-1: 秒精度
+        timestamp では同一秒の同経路移動が衝突していた)。移動 tx は原子的で
+        イベントの部分状態が残らないため、再試行時の key 再利用は不要。
         """
         from_building_name = self.building_map[from_id].name if from_id in self.building_map else from_id
-        # 台帳に無い部屋 id は id をそのまま名前にする (from 側と同じ形)。
+        # building_map に無い部屋 id は id をそのまま名前にする (from 側と同じ形)。
         # 素で添字を引くと、消えた部屋への移動記録が KeyError で落ちる。
         to_building_name = self.building_map[to_id].name if to_id in self.building_map else to_id
         action_type = "AI Action" if entity_type == 'ai' else "User Action"

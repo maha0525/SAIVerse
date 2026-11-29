@@ -1291,7 +1291,7 @@ class ItemService:
             entry["slot_number"] = location.get("slot_number")
             # 入れ物の中身の描画にも「最近触られた順」の上限があるので、部屋直下と
             # 同じ軸 (置き場所の更新時刻) をここでも載せる
-            # (docs/intent/room_item_display_cap.md 設計 1、2026-09-11 第三回裁定)。
+            # (docs/intent/room_item_display_cap.md 設計 1、2026-09-11 第三回設計決定)。
             entry["location_updated_at"] = location.get("updated_at")
             item_type = (item.get("type") or "").lower()
             if item_type == "bag":

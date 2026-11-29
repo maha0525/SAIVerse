@@ -49,7 +49,7 @@ SCENE_KIND = "scene"
 class SceneMemoryNotEditable(Exception):
     """場面の記憶 (実会話の写し) を書き換えようとした。
 
-    ペルソナ側の書き込み口 (スルース / memory_write スペル) は、この例外に
+    ペルソナ側の書き込み口 (Sluice (記憶抽出) / memory_write スペル) は、この例外に
     到達する前に自分で判定して本人向けの説明を返す。ここまで来るのは
     「判定を忘れた新しい口」だけなので、黙って通さず落とす — 入口を数え切る
     設計は必ず漏れるので、結果を作る場所が最後の保証を持つ
@@ -97,7 +97,7 @@ CATEGORY_CORE = "core"
 # {"source": "gold_panning"} のまま残る) や scene の
 # {"anchor_id":..., "message_ids":..., "date_range":...}) はこれらのキーと
 # フラットにマージしてページの metadata 列へ入れる。CoreMemory.metadata へ
-# 復元する際はこの reserved keys を除いた残りを再直列化する。
+# 復元する際はこの reserved keys を除いた残りを再シリアライズする。
 _RESERVED_META_KEYS = {"core_id", "kind", "confirmed", "deleted_at"}
 
 #: 「一度きり書く」呼び出しが再実行の照合に使う metadata キー
@@ -289,8 +289,8 @@ def add_core_memory(
     """コア記憶を1件追加し、採番された id (core_id) を返す。
 
     ``kind`` / ``metadata`` は 'scene' (実会話の切り抜き) / 由来参照用。
-    ``confirmed`` は 0 で「未確認 (自動採取)」= ユーザーの確認待ち。ペルソナ自身や
-    ユーザーの手動追加は 1 (確認済み)。sluice の自動採取だけ 0 で書く。
+    ``confirmed`` は 0 で「未確認 (自動抽出)」= ユーザーの確認待ち。ペルソナ自身や
+    ユーザーの手動追加は 1 (確認済み)。sluice の自動抽出だけ 0 で書く。
     既存呼び出し (省略) は後方互換で confirmed=1 のまま動く。
     """
     from sai_memory.memopedia.storage import create_page, generate_diff, record_page_edit
@@ -475,7 +475,7 @@ def list_deleted_core_memories(conn: sqlite3.Connection) -> List[CoreMemory]:
 
 
 def confirm_core_memory(conn: sqlite3.Connection, memory_id: int) -> bool:
-    """未確認 (自動採取) のコア記憶をユーザーが確認済みにする。生存中の対象があれば True。"""
+    """未確認 (自動抽出) のコア記憶をユーザーが確認済みにする。生存中の対象があれば True。"""
     row = _fetch_core_row_by_core_id(conn, memory_id, include_deleted=False)
     if row is None:
         return False

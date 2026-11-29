@@ -253,14 +253,14 @@ def post_memorize_failed_alert(persona: Any) -> None:
 class SpeakFinalizeResult:
     """``emit_speak_finalize`` の三値の結果。
 
-    「呼んだ = 保存できた」をやめるための器 (2026-08-29 設計裁定)。呼び出し元は
+    「呼んだ = 保存できた」をやめるための器 (2026-08-29 設計決定)。呼び出し元は
     ``status`` で三つを区別する:
 
     - ``"saved"``: 建物履歴の行に本文が入った。``building_msg`` に確定後の行。
     - ``"missing"``: 更新対象の placeholder 行が見つからなかった。
     - ``"failed"``: 保存に失敗した。``error`` に例外を写す。
 
-    ``status`` は**建物履歴の行の永続化の成否だけ**で決まる (2026-08-29 裁定)。
+    ``status`` は**建物履歴の行の永続化の成否だけ**で決まる (2026-08-29 設計決定)。
     ペルソナ履歴・gateway 配信の失敗は ERROR ログに残るが saved を覆さない。
 
     例外は上へ投げない — 結果型で返し、処理は止めない。
@@ -395,7 +395,7 @@ class RuntimeEmitters:
                 dispatch_hook(
                     "persona_speak",
                     # order_key は pulse 優先 (2026-09-12): 1 Pulse が Beat ごとの
-                    # 複数 message になったため、message_id 単位の直列化では
+                    # 複数 message になったため、message_id 単位の排他制御（直列実行）では
                     # Beat N の close と Beat N+1 の最初の sub-speak が別キーに
                     # なり、並列配送で追い越しうる (2026-05-16 の並び替え事故と
                     # 同型)。pulse が無い経路は従来どおり message 単位。
@@ -529,7 +529,7 @@ class RuntimeEmitters:
                 dispatch_hook(
                     "persona_speak",
                     # order_key は pulse 優先 (2026-09-12): 1 Pulse が Beat ごとの
-                    # 複数 message になったため、message_id 単位の直列化では
+                    # 複数 message になったため、message_id 単位の排他制御（直列実行）では
                     # Beat N の close と Beat N+1 の最初の sub-speak が別キーに
                     # なり、並列配送で追い越しうる (2026-05-16 の並び替え事故と
                     # 同型)。pulse が無い経路は従来どおり message 単位。
@@ -685,7 +685,7 @@ class RuntimeEmitters:
                 return
             dispatch_hook(
                 "persona_speak",
-                # pulse 優先の直列化 (2026-09-12、emit_speak と同じ理由)。
+                # pulse 優先の排他制御（直列実行） (2026-09-12、emit_speak と同じ理由)。
                 order_key=pulse_id or message_id,
                 persona_id=persona.persona_id,
                 building_id=building_id,
@@ -777,8 +777,8 @@ class RuntimeEmitters:
         result_error: Optional[str] = None
 
         # ── 保存の本体: 建物履歴の行の確定。status はここだけで決まる ──
-        # 信号の契約は「建物履歴の行に本文が入った」(2026-08-29 まはー裁定)。
-        # 続きの生成の印降ろしも retry の門番も見るのは建物の行なので、
+        # 信号の契約は「建物履歴の行に本文が入った」(2026-08-29 まはーの設計決定)。
+        # 続きの生成の印降ろしも retry の事前チェック (ガード処理) も見るのは建物の行なので、
         # 後続の副作用 (ペルソナ履歴・gateway) の失敗で saved を覆すと、
         # 受け手の見ている場所と status の意味がずれる。
         # Codex の outbox / 状態機械案は採らない — 建物の行を唯一の判定点に
@@ -826,7 +826,7 @@ class RuntimeEmitters:
         # ── 副作用: ペルソナ履歴 + gateway 配信 ──
         # ここの失敗は ERROR ログに残すが status には触らない — 建物の行は
         # もう入っており、「保存されていない」と報告すると受け手 (続きの印 /
-        # 門番) の見る事実と食い違う。欠けた側の記録は個別に追える。
+        # 事前チェック) の見る事実と食い違う。欠けた側の記録は個別に追える。
         try:
             persona_msg: Dict[str, Any] = {
                 "role": "assistant",
@@ -882,7 +882,7 @@ class RuntimeEmitters:
                 hook_text_for_voice = strip_user_only(strip_in_heart(text))
             dispatch_hook(
                 "persona_speak",
-                # pulse 優先の直列化 (2026-09-12、emit_speak と同じ理由)。
+                # pulse 優先の排他制御（直列実行） (2026-09-12、emit_speak と同じ理由)。
                 order_key=pulse_id or message_id,
                 persona_id=persona.persona_id,
                 building_id=building_id,

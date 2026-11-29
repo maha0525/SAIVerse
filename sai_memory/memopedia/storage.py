@@ -459,7 +459,7 @@ def _seed_root_pages(conn: sqlite3.Connection) -> None:
     )
     # カテゴリルートは trunk (カテゴリコンテナ)。旧 seed が is_trunk を立てて
     # いなかったため既存 DB を冪等にバックフィルする (新しい root_core /
-    # root_theme と同じ扱いに揃える)。trunk 除外フィルタ (編纂検知・想起・
+    # root_theme と同じ扱いに揃える)。trunk 除外フィルタ (Chronicle 生成検知・想起・
     # 目次) がルートに効くための前提。updated_at は変えない — 編集来歴の
     # 窓集計 (新聞) に「編集」として現れないように。
     root_ids = [root["id"] for root in INITIAL_ROOTS]
@@ -551,7 +551,7 @@ def create_page(
     """Create a new page.
 
     ``commit=False`` は呼び出し側が複数書き込みを単一トランザクションに
-    束ねるとき用 (Chronicle のチャンク単位 tx / 親子束ね — W4 D4/D6)。
+    まとめるとき用 (Chronicle のチャンク単位 tx / 親子の同一トランザクション化 — W4 D4/D6)。
     その場合、呼び出し側が conn.commit() / rollback() の責任を持つ。
     """
     pid = page_id or str(uuid.uuid4())
@@ -629,7 +629,7 @@ def update_page(
 ) -> Optional[MemopediaPage]:
     """Update a page's fields. Only provided fields are updated.
 
-    ``commit=False`` は呼び出し側が複数書き込みを単一トランザクションに束ねる
+    ``commit=False`` は呼び出し側が複数書き込みを単一トランザクションにまとめる
     とき用 (``create_page`` と同じ流儀)。その場合、呼び出し側が
     ``conn.commit()`` / ``rollback()`` の責任を持つ。
     """
@@ -683,11 +683,11 @@ def _detach_chronicle_page(conn: sqlite3.Connection, page: "MemopediaPage") -> N
 
     1. root_chronicle の存在保証 (無い DB で親替えすると宙づり参照になる)。
     2. parent_id='root_chronicle' と **metadata.is_consolidated=0 の同時更新** —
-       統合済み (is_consolidated=1) のまま root 直下に置くと、束ね (bands) の
+       統合済み (is_consolidated=1) のまま root 直下に置くと、上位要約への統合 (consolidation / bands) の
        「未統合だけを数える」勘定から漏れ続ける半端な状態になる。
     3. 旧親 Chronicle (Lv2+) が生きていれば、その source_ids から退避した子への
        参照を外す — 残すと「source に居るのに子として繋がっていない」宙づり参照
-       が解体・再編纂の照合を混乱させる。
+       が解体・Chronicle 再生成の照合を混乱させる。
     """
     import logging
     _logger = logging.getLogger(__name__)
@@ -1218,7 +1218,7 @@ def record_page_edit(
     'create' edits the before state is empty strings (the page didn't exist).
 
     ``commit=False`` は呼び出し側が複数ページの書き込みを単一トランザクションへ
-    束ねるとき用 (``create_page`` と同じ流儀)。その場合、呼び出し側が
+    まとめるとき用 (``create_page`` と同じ流儀)。その場合、呼び出し側が
     ``conn.commit()`` / ``rollback()`` の責任を持つ。一括変換のように途中失敗で
     部分適用が残ると困る経路では必ず ``False`` にすること。
     """
@@ -1383,7 +1383,7 @@ def move_pages_to_parent(
 
         # Chronicle エントリは動かさない — 保護境界 (delete_page の chronicle
         # ガード) の外 (通常ページ配下) へ運び出す操作は可視性破壊の族
-        # (2026-08-19 Codex 第六巡 #1)。Chronicle 内部の親替え (束ね/解体) は
+        # (2026-08-19 Codex 第六巡 #1)。Chronicle 内部の親替え (上位要約への統合 (consolidation) / 解体) は
         # arasuji storage が自前の UPDATE で行い、この API を通らない。
         if page.category == "chronicle":
             import logging
@@ -1462,7 +1462,7 @@ def create_fragment(
 ) -> MemopediaFragment:
     """Create a new fragment linked to an entity page.
 
-    ``commit=False`` は呼び出し側が複数書き込みを単一トランザクションに束ねる
+    ``commit=False`` は呼び出し側が複数書き込みを単一トランザクションにまとめる
     とき用 (``create_page`` と同じ流儀)。
     """
     frag_id = str(uuid.uuid4())
@@ -1497,7 +1497,7 @@ def fragment_exists(
 ) -> bool:
     """同じ出所 (Chronicle entry) から同じ文の Fragment が既にあるか。
 
-    拾い直し (``entity_extraction_backlog``) が同じチャンクをもう一度抽出した
+    再試行キュー (``entity_extraction_backlog``) が同じチャンクをもう一度抽出した
     とき、同じ知識を新しい UUID で二重に挿さないための検査。
 
     出所を持たない抽出 (ログからの一括再構築 —— Chronicle エントリを経由しない)

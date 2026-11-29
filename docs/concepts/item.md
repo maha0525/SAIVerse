@@ -25,7 +25,7 @@
 
 ### Observer
 
-定期実行能力を持つ Fixture。EventScheduler に相乗りして定期観測 → 時系列蓄積（`observer_metrics`）→ 閾値/変化で通知（SGP30 等のステートフルセンサー）。**観測・通知だけ行い、判断はペルソナ側（[Pulse](pulse.md)）の仕事**。
+定期実行能力を持つ Fixture。既存の EventScheduler に便乗して定期観測 → 時系列蓄積（`observer_metrics`）→ 閾値/変化で通知（SGP30 等のステートフルセンサー）。**観測・通知だけ行い、判断はペルソナ側（[Pulse](pulse.md)）の仕事**。
 
 ### Vessel（物理身体）
 

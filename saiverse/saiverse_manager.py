@@ -199,7 +199,7 @@ class SAIVerseManager(
         from saiverse.event_scheduler import EventScheduler
         self.event_scheduler = EventScheduler()
 
-        # 実行台帳 (docs/intent/execution_ledger.md): 不可逆な実行と記録の分裂を
+        # DB 記録テーブル execution_ledger (docs/intent/execution_ledger.md): 不可逆な実行と記録の分裂を
         # 防ぐ世界側の共通基盤。ここでは構築 (インスタンス化 + 配送ハンドラ登録)
         # のみ — 前世代 running の回復 sweep と掃除 tick の起動は start() で行う
         # (構築 / 起動分離の不変条件)。
@@ -207,9 +207,9 @@ class SAIVerseManager(
         self.execution_ledger = build_execution_ledger(self)
         logging.info("Initialized ExecutionLedger (handlers registered; recovery starts at start()).")
 
-        # Beat ロック + 関所 (beat_execution_context.md §2.2/§3.4): persona の
-        # 記憶に書く生成処理を persona 単位で直列化し、Beat 開始時に台帳の
-        # pending flush (fail-closed) を通す。構築のみ (スレッド無し)。
+        # Beat ロック + 検証処理 (beat_execution_context.md §2.2/§3.4): persona の
+        # 記憶に書く生成処理を persona 単位で排他制御（直列実行）し、Beat 開始時に
+        # execution_ledger の pending flush (fail-closed) を通す。構築のみ (スレッド無し)。
         from sea.beat_gate import BeatGate
         self.beat_gate = BeatGate(self)
         logging.info("Initialized BeatGate (per-persona Beat lock + ledger gate).")
@@ -256,7 +256,7 @@ class SAIVerseManager(
         self._debug_manual_mode_personas: set = set()
         # NOTE: 旧 InternalAlertPoller (Track パラメータの閾値超過を 60 秒周期で
         # 判定し set_alert を撃つ機構 + Handler.tick() 拡張点) は Track 撤廃計画の
-        # 裁定 B②③ で機構ごと撤去 (docs/intent/track_retirement.md §5-B)。alert
+        # 設計決定 B②③ で機構ごと撤去 (docs/intent/track_retirement.md §5-B)。alert
         # 状態機械そのもの (set_alert + alert observer) も、最後の発火元だった
         # ユーザー発話の仲裁が on_event 判断点への直結に置き換わったため撤去済み
         # (同 §7.4)。Track 種別ごとの Handler 三種と on_track_activated hook は
@@ -426,14 +426,14 @@ class SAIVerseManager(
         self.world_items = self.item_service.world_items
         self.item_registry = self.items  # Alias for UI compatibility
 
-        # multi-city 凍結 (2026-07-16 まはー裁定): inter-city DB polling
+        # multi-city 凍結 (2026-07-16 まはーの設計決定): inter-city DB polling
         # (VisitingAI / ThinkingRequest、旧 key="db_polling") は起動しない。
         # dispatch 確定処理が未実装のまま二 City 同時 presence を作る欠陥があり
         # (docs/handoff/2026-07-15_persona_city_building_separation_audit.md)、
         # 修正ではなく機能凍結 + 入口封鎖で対応した。ポーリング関数本体
         # (manager/background.py) は残すが、EventScheduler への登録は行わない。
         # 環境変数等での再有効化の口は意図的に作らない — 復活時は上記監査の
-        # 修正方針を正典に git から再設計する。
+        # 修正方針を基準仕様 (正) として git から再設計する。
         # ``self.db_polling_stop_event`` は shutdown 経路の互換のため残す。
         self.db_polling_stop_event = threading.Event()
         logging.info(
@@ -472,7 +472,7 @@ class SAIVerseManager(
             return
         self._started = True
 
-        # 0. 実行台帳の起動時回復 (execution_ledger.md §2.4 #1/#4)。
+        # 0. execution_ledger (DB 記録テーブル) の起動時回復 (execution_ledger.md §2.4 #1/#4)。
         #    前世代 running の unknown 化と滞留 outbox の配送を、pulse を生む
         #    背景ループが 1 本も動き出す前に同期で済ませる (pending より新しい
         #    記憶を書かせない — 記憶の順序一貫性)。runtime_marker は main.py が
@@ -506,9 +506,9 @@ class SAIVerseManager(
         # Feed: フィード定期取得 (起動時にまず 1 回取得 → 以後 interval 周期)。
         self.feed_manager.start()
 
-        # 冷えたウィンドウの見張り (arasuji_levels.md §14-4): 全 anchor が
-        # 冷え切って提示ウィンドウが育っている persona を先回りで畳む。
-        # 検査は読みだけで、畳みは daemon スレッドへ逃がす。
+        # 期限切れウィンドウの定期監視ワーカー schedule_cold_window_sweep (arasuji_levels.md §14-4): 全 anchor が
+        # 期限切れになって提示ウィンドウが育っている persona を事前に圧縮する。
+        # 検査は読みだけで、圧縮は daemon スレッドへ逃がす。
         try:
             self.sea_runtime.session_lifecycle.schedule_cold_window_sweep()
         except Exception:
@@ -601,7 +601,7 @@ class SAIVerseManager(
 
         life.md §5.1 / §6.2 (Phase 3): 均等モードのライフが自分で設定した
         TTL=1h override を、ライフ終端から anchor validity 秒後の遅延解除で
-        外すために使う (即時に外すと anchor の生存評価が実キャッシュの寿命と
+        外すために使う (即時に外すと anchor の生存評価が実キャッシュの有効期限 (TTL) と
         ズレる)。ユーザーが人設定タブから明示設定した override も同じ辞書に
         入るため、呼び出し側は「自分が設定したものかどうか」を確認してから
         呼ぶこと (day_plan._clear_life_ttl_override の厳密一致チェック)。
@@ -1393,7 +1393,7 @@ class SAIVerseManager(
         標準モデルとして使えないモデルは一時上書きに使わない (ValueError、ルートは
         400) — 設定ファイルの無い名前と、型付きの質問にしか答えない反射判断専用の
         宛先。一時上書きは全ペルソナの標準モデルを一度に置き換えるので、ここを通すと
-        全員がその場で話せなくなる。判定は保存の関所と同じ一本
+        全員がその場で話せなくなる。判定は保存時の検証処理と同じもの
         (saiverse/persona_model_selection.py の save_rejection_reason)。
 
         Returns:
@@ -1518,7 +1518,7 @@ class SAIVerseManager(
 
         - 「running な autonomous Track を全 pause」— 2026-08-22（束 6c）。Track
           ランタイムが退役して running Track を作る書き手が消えたので、揃える
-          帳簿そのものが無い。
+          記録テーブルそのものが無い。
         - 「対ユーザー Track をサイレント activate（プロンプト待ちに戻す）」—
           2026-08-21。会話が Track を経由しなくなり、「プロンプト待ち」は
           *会話が開いていない状態* そのものになったため（ユーザーが話しかければ

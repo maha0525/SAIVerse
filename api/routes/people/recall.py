@@ -466,7 +466,7 @@ class UnifiedRecallRequest(BaseModel):
     search_fragments: bool = True
     search_messages: bool = True
     # 消費済み知覚バッチ (W14 §10.5 の読み口)。unified_recall 本体の既定は
-    # False (opt-in) だが、ユーザー向けの Memory タブ検索は「退場付記の集約から
+    # False (opt-in) だが、ユーザー向けの Memory タブ検索は「古い会話の圧縮 (eviction) の付記集約から
     # 全文へ到達する」入口なので既定 ON。
     search_perceptions: bool = True
 

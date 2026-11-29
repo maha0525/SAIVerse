@@ -210,9 +210,9 @@ def update_fixture_meta(
 
 @router.delete("/fixture/{fixture_id}")
 def delete_fixture(fixture_id: str, manager=Depends(get_manager)):
-    """設置物を削除する (属する行もすべて道連れ)。
+    """設置物を削除する (属する行もすべて連動削除)。
 
-    道連れは観測設定・観測履歴・フィード購読・記事・既読カーソル・スタンドの
+    連動削除の対象は観測設定・観測履歴・フィード購読・記事・既読カーソル・スタンドの
     配信設定 (ObserverManager.delete_fixture)。現 City の設置物でなければ 404。
     """
     obs_mgr = manager.observer_manager

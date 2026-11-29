@@ -1,9 +1,9 @@
-"""経験の台帳 — 再開の想起の一層目 (読み取り専用・決定論・LLM 不使用)。
+"""経験記録 (experience_ledger) — 再開の想起の一層目 (読み取り専用・決定論・LLM 不使用)。
 
-experience_ledger.md §1/§3 の「台帳 (索引)」と「ページを開く = 動的合成」の
+experience_ledger.md §1/§3 の「記録一覧 (索引)」と「ページを開く = 動的合成」の
 実装。memory.db (memopedia) の既存データだけを並べ直す読み取り層で、
 子ページ等の実データは一切作らない (§3「格納はエンティティに満たない中間
-粒度の実需が出てから」)。概要の質が足りない場合は編纂側の仕事 (§3)。
+粒度の実需が出てから」)。概要の質が足りない場合は Chronicle 生成側の仕事 (§3)。
 
 - :func:`build_ledger_index` — 索引。実体ページ (people/terms/plans/events) +
   テーマページ (theme) の各行にタイトル + カテゴリ + 概要 + **決定論の経験統計**
@@ -40,7 +40,7 @@ from sai_memory.memopedia.storage import (
     resolve_page_ref,
 )
 
-#: 台帳に載るカテゴリ (経験の棚)。core / chronicle は棚でなく別導線。
+#: experience_ledger に載るカテゴリ (経験の棚)。core / chronicle は棚でなく別導線。
 LEDGER_CATEGORIES = ("people", "terms", "plans", "events", "theme")
 
 #: 共起エンティティの上位件数 (§3「見出しと概要」— 一覧でなく上位数件)。
@@ -69,7 +69,7 @@ def _stats_dict(
 
 
 def build_ledger_index(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
-    """台帳の索引を組む (memory.db 分。決定論の一発集計)。
+    """experience_ledger の索引を組む (memory.db 分。決定論の一発集計)。
 
     LEDGER_CATEGORIES の非削除・非 trunk ページ全件に、fragment 集計を
     LEFT JOIN で付ける。fragment ゼロのページも載せる (§3 網羅性 —
@@ -128,7 +128,7 @@ def build_ledger_index(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
 def _load_ledger_page_row(
     conn: sqlite3.Connection, page_id: str
 ) -> Optional[tuple]:
-    """台帳の対象になるページ行を引く (非削除・非 trunk・台帳カテゴリのみ)。"""
+    """experience_ledger の対象になるページ行を引く (非削除・非 trunk・対象カテゴリのみ)。"""
     resolved = resolve_page_ref(conn, page_id)
     if not resolved:
         return None
@@ -162,7 +162,7 @@ def build_ledger_page(
     """ページを開く = 動的合成 (§3)。実データの子ページは作らない。
 
     ``page_id`` は UUID / ``memopedia:N`` / 素の short_id を受ける
-    (:func:`resolve_page_ref` に委譲)。台帳の対象でないページ (削除済み /
+    (:func:`resolve_page_ref` に委譲)。experience_ledger の対象でないページ (削除済み /
     trunk / core / chronicle) は None。
 
     返り値の形::

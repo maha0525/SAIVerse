@@ -17,7 +17,7 @@ Memory Atlas の全地図 (時間・意味・目的) が共用する:
 未貼り付け (pasted_to IS NULL) のクリップの集合が「土壌プール」(life_concept_map
 §5.1 潜在衝動プール) に当たる。
 
-保存先は旧 marks と同じく **memory.db 相乗り** (クリップのアンカーは SAIMemory
+保存先は旧 marks と同じく **memory.db に同居** (クリップのアンカーは SAIMemory
 メッセージなので、注釈対象と同じファイルに置く)。``init_clips_tables`` が旧世代の
 DB を一度だけ移行する (``marks`` → データ移送 / ``photos`` → 改名)。旧 path は
 残さない。
@@ -219,7 +219,7 @@ def init_clips_tables(conn: sqlite3.Connection) -> None:
 
 
 def _backfill_canonical_pasted_to(conn: sqlite3.Connection) -> int:
-    """``pasted_to`` の旧 prefix を正典形へ寄せる (冪等)。2026-07-15 の移行。
+    """``pasted_to`` の旧 prefix を正規形へ寄せる (冪等)。2026-07-15 の移行。
 
     貼り先の照合は完全一致 (``list_clips_pasted_to``)。読む側が正規形
     (``memopedia:5``) で引くようになったので、旧表記 (``m:5``) のまま残すと

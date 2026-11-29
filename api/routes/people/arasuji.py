@@ -36,7 +36,7 @@ def _create_job(persona_id: str) -> str:
             "total": 0,
             "message": "Initializing...",
             "entries_created": 0,
-            # 畳み・補修そのものは成功したが、付随する処理が完了しなかったときの
+            # 圧縮・補修そのものは成功したが、付随する処理が完了しなかったときの
             # 添え書き (完了表示に併記する。失敗扱いにはしない)。
             "warning": None,
             "error": None,
@@ -69,7 +69,7 @@ _ACTIVE_JOB_STATUSES = frozenset({"pending", "started", "running", "cancelling"}
 def has_active_generation_job(persona_id: str) -> bool:
     """このペルソナのあらすじ生成・補修ジョブが終端していなければ True。
 
-    ペルソナまるごとパックの合流 (api/routes/people/persona_pack.py) が、編纂と
+    ペルソナまるごとパックの合流 (api/routes/people/persona_pack.py) が、Chronicle 生成と
     並走しないように断る判定に使う。
     """
     with _jobs_lock:
@@ -135,7 +135,7 @@ def estimate_chronicle_cost(
     ``batch_size`` / ``consolidation_size`` クエリパラメータは廃止 — 受理して
     無視する (旧 frontend 互換)。
 
-    §16 (2026-08-31): 止め線 (温かい anchor の最古位置) より新しいメッセージは
+    §16 (2026-08-31): 上限位置 (キャッシュ有効期限内の anchor の最古位置) より新しいメッセージは
     数えない — 生成 (repair モード / generate_chronicle の全量計画) と同じ
     関数 (resolve_compile_ceiling + clip_messages_before_position) で絞る。
     unprocessed_messages はそのまま「あらすじになっていない過去」の件数になる。
@@ -148,7 +148,7 @@ def estimate_chronicle_cost(
         raise HTTPException(status_code=404, detail=f"Memory database not found for {persona_id}")
 
     try:
-        # 止め線 (§16-2)。lifecycle が無い環境 (部分構築のテスト等) は上端なし。
+        # 上限位置 (§16-2)。lifecycle が無い環境 (部分構築のテスト等) は上端なし。
         # 解決失敗は 500 で止める (fail-closed) — 「読めなかった」を「上端なし」
         # へ潰すと、表示が全域の数を言い、実走 (repair) 側の fail-closed と
         # 食い違う。
@@ -162,7 +162,7 @@ def estimate_chronicle_cost(
             )
             try:
                 # 見積もりは行を書かない (persist_advance=False)。候補は実走と
-                # 同じ (温かい記録 ∪ 現在モデルの記録) — 表示と実走が違う数を
+                # 同じ (キャッシュ有効期限内の記録 ∪ 現在モデルの記録) — 表示と実走が違う数を
                 # 言わない。
                 ceiling = resolve_compile_ceiling(
                     lifecycle, persona_id, conn,
@@ -181,9 +181,9 @@ def estimate_chronicle_cost(
         model_name = (getattr(persona, "memory_weave_model", None)
                       or resolve_global_memory_weave_model()[0])
 
-        # 生成経路 (ジョブ) と同じ fold 集合で**吸収**コールを見積もる
-        # (Codex 四巡 P1-b)。None = 照会失敗 → 生成が吸収を見送るのと同形。
-        # 束ねの見積もりはこの集合を使わない — 実行と同じく除外なし
+        # 生成経路 (ジョブ) と同じ fold 集合で**短チャンクの統合 (absorption)** コールを見積もる
+        # (Codex 四巡 P1-b)。None = 照会失敗 → 生成が短チャンクの統合をスキップするのと同形。
+        # 上位要約への統合 (consolidation) の見積もりはこの集合を使わない — 実行と同じく除外なし
         # (chronicle_consolidation_veto_removal 機構 A、2026-09-27)。
         from sea.coverage_repair import window_thread_id
         from sea.session_lifecycle import collect_folded_chronicle_entry_ids
@@ -194,10 +194,10 @@ def estimate_chronicle_cost(
             folded_entry_ids = None
 
         # Memopedia 初期化はテーブル作成の書き込みを伴うため、ロード済みなら
-        # adapter のロックで直列化する (memopedia_writers_bypass_adapter_lock)
+        # adapter のロックで排他制御 (直列実行) する (memopedia_writers_bypass_adapter_lock)
         _adapter = getattr(persona, "sai_memory", None)
 
-        # 末尾の未被覆帯の anchor 引き戻し (裁定 5 改訂) に伴う即時畳みの
+        # 末尾の要約漏れ区間のアンカー巻き戻し (設計決定 5 改訂) に伴う即時圧縮の
         # 見込み。実行 (run_tail_rewind) と同じ判定関数 (plan_tail_rewind) を
         # 通す — 表示と実走が違う数を言ってはならない。
         tail_fold_estimator = None
@@ -217,21 +217,21 @@ def estimate_chronicle_cost(
             db_lock=_adapter._db_lock if _adapter is not None else None,
             compile_before=compile_before,
             tail_fold_estimator=tail_fold_estimator,
-            # 末尾の帯の判定は生成経路と同じく、窓が読むスレッドの行だけ
+            # 末尾の未要約区間の判定は生成経路と同じく、提示ウィンドウが読むスレッドの行だけ
             window_thread_id=(
                 window_thread_id(persona) if persona is not None else None
             ),
         )
 
-        # 前回の吸収ジョブの未完了 (裁定 6): 再起動を跨いで残る印
+        # 前回の短チャンクの統合 (absorption) ジョブの未完了 (設計決定 6): 再起動を跨いで残る印
         # (arasuji_progress の repair_incomplete 行 + content_stale の残骸)
-        # を応答に載せ、frontend の帯が「再実行してください」を併記する。
+        # を応答に載せ、frontend の警告バナーが「再実行してください」を併記する。
         from sai_memory.arasuji.absorption import is_repair_incomplete
         try:
             repair_incomplete = is_repair_incomplete(conn)
         except Exception:
-            # 読めなかった = 未完了かもしれない。黙って「完了」の顔にしない —
-            # 帯の通知を維持する側へ倒す (Codex 三巡 F5。テーブル不在の縮退は
+            # 読めなかった = 未完了かもしれない。黙って「完了」扱いにしない —
+            # 警告バナーの通知を維持する側へ倒す (Codex 三巡 F5。テーブル不在の縮退は
             # is_repair_incomplete 自身が False で返す)。
             LOGGER.warning(
                 "[cost-estimate] repair-incomplete check failed; reporting "
@@ -280,7 +280,7 @@ def get_arasuji_stats(persona_id: str, manager = Depends(get_manager)):
         conn.close()
 
 def _resolve_band_budget(persona_id: str, manager) -> tuple:
-    """帯予算の実効値と、それがどの段から来たかを返す。
+    """要約グループ (band) 予算の実効値と、それがどの段から来たかを返す。
 
     解決順そのもの (ペルソナ列 > env > 既定) は実装を持っている 2 つの部品に
     委ね、ここでは**ラベルを付けるためだけ**に段を判定する — 順序を三度目に
@@ -331,7 +331,7 @@ def _resolve_band_budget(persona_id: str, manager) -> tuple:
 
 
 def _simulate_chronicle_band(conn, persona_id: str, manager) -> dict:
-    """いまコンテキストに載る Chronicle 帯を、本番と同じ組み立てで測る。
+    """いまコンテキストに載る Chronicle の要約グループ (band) を、本番と同じ組み立てで測る。
 
     容疑の切り分け用 (2026-09-01)。健全なデータなら累積質量の規則で 30 件・
     1.3 万字前後に収束するので、ここが予算 (既定 20,000 字) を大きく超えていれば
@@ -339,15 +339,15 @@ def _simulate_chronicle_band(conn, persona_id: str, manager) -> dict:
     読み取れる。
 
     ⚠️ ``exclude_entry_ids`` は**渡さない** — 本番の weave は提示ウィンドウ内で
-    digest 表示中のエントリを帯から外すが、それはサーバーの実行時状態に依存する。
+    digest 表示中のエントリを band から外すが、それはサーバーの実行時状態に依存する。
     診断を状態から独立させるため除外なしで流す。したがって
-    **実際の帯はここから「提示中の digest の分」だけ減る** (応答の
+    **実際の band はここから「提示中の digest の分」だけ減る** (応答の
     ``excludes_presented_digests`` が False なのはその意味)。
 
     予算が 0 以下 (env で予算制を切っている構成) のときは、本番と同じく
-    **件数モード**で流れる。``budget_mode`` がどちらで測ったかを申告する。
+    **件数モード**で流れる。``budget_mode`` がどちらで測ったかを示す。
 
-    可視エントリを**全件返すのは意図** (2026-09-01 裁定) — 丸めると膨張の証拠が
+    可視エントリを**全件返すのは意図** (2026-09-01 設計決定) — 丸めると膨張の証拠が
     消える。件数が多いこと自体が読みたい事実で、ここはデバッグ専用の口。走査
     コストも本番の weave 組み立てが Metabolism のたびに払っているものと同一なので、
     ここが重いなら本番が先に破綻している。
@@ -383,7 +383,7 @@ def _simulate_chronicle_band(conn, persona_id: str, manager) -> dict:
             "budget": budget,
             "budget_source": budget_source,
             # 予算 0 以下は予算制そのものが切れ、件数 (max_entries) が効く。
-            # 本番も同じ分岐なので、どちらで測ったかを申告する。
+            # 本番も同じ分岐なので、どちらで測ったかを結果に示す。
             "budget_mode": "char_budget" if budget > 0 else "count_based",
             "total_entries": len(entries),
             "content_chars": content_chars,
@@ -505,10 +505,10 @@ def get_chronicle_diagnosis(persona_id: str, manager=Depends(get_manager)):
         lv1_mismatched_entries = cur.fetchone()[0] or 0
 
         # --- レベル別の本文文字数 (2026-09-01) ---
-        # 帯 (weave の Chronicle 部分) が予算を超えて膨らむ容疑は 2 つ:
+        # 要約グループ (band: weave の Chronicle 部分) が予算を超えて膨らむ容疑は 2 つ:
         #   (1) 一件あたりのあらすじ本文が長い  → ここの avg/max が答える
         #   (2) 重複 source_ids が走査の重なり管理を壊して件数が膨らむ
-        #       → lv1_duplicate_source_ids と下の帯シミュレーションの件数が答える
+        #       → lv1_duplicate_source_ids と下の band シミュレーションの件数が答える
         # どちらかを切り分けるための材料で、判断はしない (診断は読むだけ)。
         content_chars_by_level: Dict[int, dict] = {}
         cur = conn.execute(
@@ -657,7 +657,7 @@ def get_chronicle_diagnosis(persona_id: str, manager=Depends(get_manager)):
             "stelis_stats_error": stelis_error,
             # --- レベル別の本文文字数 (2026-09-01) ---
             "content_chars_by_level": content_chars_by_level,
-            # --- 帯の実寸 (2026-09-01)。中身は _simulate_chronicle_band の docstring ---
+            # --- 要約グループ (band) の実寸 (2026-09-01)。中身は _simulate_chronicle_band の docstring ---
             "band_simulation": band,
             # --- 詳細 ---
             "level_details": level_details,
@@ -818,10 +818,10 @@ def delete_arasuji_entry(persona_id: str, entry_id: str, manager = Depends(get_m
         raise HTTPException(status_code=404, detail=f"Memory database not found for {persona_id}")
 
     try:
-        # Beat ロックで補修ジョブ / Metabolism と直列化する (Codex 六巡 J2) —
-        # 削除に伴う親帳簿の引き直し (refresh_ancestor_bookkeeping) は
-        # read-modify-write なので、錠なしだとジョブ側の帳簿更新と並走して
-        # 後勝ちで上書きし合う。保守書き込みなので関所は通さない
+        # Beat ロックで修復ジョブ / Metabolism と排他制御（直列実行）する (Codex 六巡 J2) —
+        # 削除に伴う親の記録テーブルの引き直し (refresh_ancestor_bookkeeping) は
+        # read-modify-write なので、ロックなしだとジョブ側の記録テーブル更新と並走して
+        # 後勝ちで上書きし合う。保守書き込みなのでチェックポイント (検証処理) は通さない
         # (check_gate=False — run_coverage_repair / remove_folds と同じ型。
         # remove_folds 内の hold_beat は同一スレッド RLock 再入で無害)。
         from sea.beat_gate import hold_beat
@@ -836,8 +836,8 @@ def delete_arasuji_entry(persona_id: str, entry_id: str, manager = Depends(get_m
                     detail=f"Chronicle entry {entry_id} not found",
                 )
 
-            # 圧縮区間の記録の道連れ削除: このエントリを digest として提示して
-            # いる範囲の記録を残すと、提示は生ログに倒れるのに再畳みだけが永久に
+            # 圧縮区間の記録の連動削除 (クリーンアップ): このエントリを digest として提示して
+            # いる範囲の記録を残すと、提示は生ログに倒れるのに再圧縮だけが永久に
             # 拒否される半端な状態になる (issue chronicle_eviction_applier_veto_
             # deadlock 顔その2)。エントリを消す操作が記録も同時に無効化する。
             from sea.session_lifecycle import remove_folds_referencing_entry
@@ -872,9 +872,9 @@ def update_arasuji_entry(
         raise HTTPException(status_code=404, detail=f"Memory database not found for {persona_id}")
 
     try:
-        # Beat ロックで補修ジョブ / Metabolism / 削除と直列化 (Codex 七巡 K3 —
-        # 吸収の CAS〜swap の間に編集が入ると、競合検出のどちらか一方が
-        # 黙って負ける。錠の内側なら並びが直列化されて CAS が正しく効く)。
+        # Beat ロックで修復ジョブ / Metabolism / 削除と排他制御（直列実行） (Codex 七巡 K3 —
+        # 短チャンクの統合 (absorption) の CAS〜swap の間に編集が入ると、競合検出の
+        # どちらか一方が黙って負ける。ロックの内側なら実行順が直列になり CAS が正しく効く)。
         from sea.beat_gate import hold_beat
         with hold_beat(
             manager, persona_id, purpose="arasuji_edit", check_gate=False,
@@ -901,7 +901,7 @@ def delete_all_arasuji_entries(persona_id: str, manager=Depends(get_manager)):
         raise HTTPException(status_code=404, detail=f"Memory database not found for {persona_id}")
 
     try:
-        # Beat ロックで補修ジョブ / Metabolism と直列化 (Codex 六巡 J2 —
+        # Beat ロックで修復ジョブ / Metabolism と排他制御（直列実行） (Codex 六巡 J2 —
         # 個別削除ルートと同じ型)。
         from sea.beat_gate import hold_beat
         with hold_beat(
@@ -1057,9 +1057,9 @@ async def regenerate_arasuji_entry(
     conn = _get_arasuji_db(persona_id)
 
     try:
-        # Beat ロックで補修ジョブ / Metabolism / 削除・編集と直列化 (Codex
+        # Beat ロックで修復ジョブ / Metabolism / 削除・編集と排他制御（直列実行） (Codex
         # 七巡 K3 の同族掃討 — 再生成は generate-then-swap の書き込み)。LLM を
-        # 錠の内側で待つのは補修ジョブ (run_coverage_repair) と同じ性質。
+        # ロックの内側で待つのは修復ジョブ (run_coverage_repair) と同じ性質。
         from sea.beat_gate import hold_beat
         with hold_beat(
             manager, persona_id, purpose="arasuji_regenerate", check_gate=False,
@@ -1095,8 +1095,8 @@ async def regenerate_arasuji_entry(
 # Chronicle Generation (Async Background Job)
 # -----------------------------------------------------------------------------
 
-# head (提示コンテキストの固定部) を組み直せなかったときの添え書き。畳み自体は
-# 成功しているので completed のまま併記する — 救済 (再試行) はしない裁定
+# head (提示コンテキストの固定部) を組み直せなかったときの添え書き。圧縮自体は
+# 成功しているので completed のまま併記する — 救済 (再試行) はしない設計決定
 # (2026-09-01 まはー「無理に救済しなくていいが、失敗を知らせることは必要」)。
 _HEAD_REBUILD_WARNING = (
     "設定の反映（コンテキストの組み直し）に失敗しました。"
@@ -1125,20 +1125,20 @@ def _run_chronicle_generation(
 ):
     """Background worker for manual Chronicle generation.
 
-    arasuji_levels.md §13 裁定4 (2026-07-29): 手動生成も範囲規則を自動 (応答後
-    Metabolism) と揃える — 「発火 (予算超過) を待たずに今すぐ畳む」だけで、
-    畳む範囲は残す量より古い側。実体は :meth:`SessionLifecycle.run_manual_compaction`
+    arasuji_levels.md §13 設計決定4 (2026-07-29): 手動生成も範囲規則を自動 (応答後
+    Metabolism) と揃える — 「発火 (予算超過) を待たずに今すぐ圧縮する」だけで、
+    圧縮する範囲は残す量より古い側。実体は :meth:`SessionLifecycle.run_manual_compaction`
     への委譲。2026-09-01 に同期の organize-memory API を撤去し、ペルソナメニューの
-    「溜まった会話をあらすじにまとめる」もこの背景ジョブへ合流した (手動の畳みは
+    「溜まった会話をあらすじにまとめる」もこの背景ジョブへ合流した (手動の圧縮は
     この経路が唯一の入口)。
 
-    §16 (2026-08-31): ``mode="repair"`` は被覆補修 —
-    :meth:`SessionLifecycle.run_coverage_repair` へ委譲し、止め線より古い
-    未被覆の編纂対象を一次あらすじにする (提示窓は動かさない)。事前確認は
-    UI が GET cost-estimate (同じ止め線) で行う。
+    §16 (2026-08-31): ``mode="repair"`` は要約漏れの修復 (coverage_repair) —
+    :meth:`SessionLifecycle.run_coverage_repair` へ委譲し、上限位置より古い
+    要約漏れの Chronicle 生成対象を一次あらすじにする (提示ウィンドウは動かさない)。事前確認は
+    UI が GET cost-estimate (同じ上限位置) で行う。
 
-    旧実装 (全未編纂の一括編纂 + 進捗バー + キャンセル + max_messages / model /
-    with_memopedia 指定) は「全量編纂」という仕事ごと撤去した — 全量再編纂は
+    旧実装 (全未生成分の一括 Chronicle 生成 + 進捗バー + キャンセル + max_messages / model /
+    with_memopedia 指定) は「全量 Chronicle 生成」という仕事ごと撤去した — 全量 Chronicle 再生成は
     scripts/arasuji/build_arasuji_core.py の領分。旧リクエストフィールドは
     受理して無視する (W4 の batch_size と同じ扱い)。
     """
@@ -1154,7 +1154,7 @@ def _run_chronicle_generation(
         )
         return
 
-    # 中止ボタンを編纂のチャンク間チェックへ届ける。監視するのは status ではなく
+    # 中止ボタンを Chronicle 生成のチャンク間チェックへ届ける。監視するのは status ではなく
     # 単調フラグ cancel_requested — status は worker が pending→running→terminal と
     # 上書きするため、status 監視だと pending 中のキャンセルが running 上書きで
     # 消える (Codex 再レビュー 2026-07-29)。確定済みチャンクは冪等スキップされる
@@ -1226,11 +1226,11 @@ def _run_chronicle_generation(
                 error_code="window_claimed",
             )
         elif status == "deferred_sluice_unseen":
-            # スルース (採取) と編纂は確定済みで、退場だけが次回へ繰り越された。
+            # Sluice (記憶抽出) と Chronicle 生成は確定済みで、古い会話の圧縮 (eviction) だけが次回へ繰り越された。
             # claim 競合 (window_claimed) と混ぜると「別のあらすじ処理が処理中」という
             # 嘘になる (docs/issues/archive/metabolism_deferral_mislabeled_as_window_claim.md 従)。
-            # 読めていない範囲は末尾の新着とは限らない (冷えた起点の前進で窓の
-            # 頭側が漏れる並びもある) — 文面で「新しい会話」と断定しない。
+            # 読めていない範囲は末尾の新着とは限らない (期限切れ起点の前進で提示ウィンドウの
+            # 先頭側が漏れる並びもある) — 文面で「新しい会話」と断定しない。
             _update_job(
                 job_id, status="failed",
                 error="あらすじにまとめるのを見送りました（今回の採取で読めていない範囲があったため、畳みは次回のまとめで続きから進みます）。",
@@ -1276,7 +1276,7 @@ def _run_chronicle_generation(
 
 
 def _count_repair_targets(persona, lifecycle) -> int:
-    """repair の対象件数を、見積もり API と同じ止め線・同じ計画で数え直す。
+    """repair の対象件数を、見積もり API と同じ上限位置・同じ計画で数え直す。
 
     修正 3 (時点ずれの歯止め) 用 — 見積もり表示からユーザーが実行ボタンを
     押すまでの間に対象が増えていないかの検算。解決失敗 (CeilingResolutionError
@@ -1311,10 +1311,10 @@ def _run_coverage_repair_job(
     job_id: str, persona, lifecycle, token,
     confirmed_unprocessed: Optional[int] = None,
 ) -> None:
-    """被覆補修 (mode="repair") のジョブ本体 (arasuji_levels.md §16-2)。
+    """要約漏れの修復 (coverage_repair, mode="repair") のジョブ本体 (arasuji_levels.md §16-2)。
 
-    止め線より古い未被覆の編纂対象を一次あらすじにする。提示窓は動かさない
-    (退場なし)。事前確認 (件数・概算費用) は UI が同じ止め線の
+    上限位置より古い要約漏れの Chronicle 生成対象を一次あらすじにする。提示ウィンドウは動かさない
+    (古い会話の圧縮 (eviction) なし)。事前確認 (件数・概算費用) は UI が同じ上限位置の
     GET cost-estimate で済ませている前提なので、ここでは確認なしで実行する。
 
     ``confirmed_unprocessed`` (修正 3): UI が見積もりで見せた件数。実行直前の
@@ -1383,15 +1383,15 @@ def _run_coverage_repair_job(
                 absorbed = int(breakdown.get("absorbed_messages") or 0)
                 silent = int(breakdown.get("silent_messages") or 0)
                 folds = int(breakdown.get("consolidated_folds") or 0)
-                # 処理できなかった分 = 吸収の skip で未被覆のまま残った分 +
-                # fold 照会失敗で見送った分。どちらも再実行で再計画される。
+                # 処理できなかった分 = 短チャンクの統合 (absorption) の skip で要約漏れ (未要約) のまま残った分 +
+                # fold 照会失敗でスキップした分。どちらも再実行で再計画される。
                 unprocessed = (
                     int(breakdown.get("skipped_messages") or 0)
                     + int(breakdown.get("deferred_messages") or 0)
                 )
                 if not compiled and not absorbed and folds:
-                    # 編纂ゼロ・まとめだけの走行 — 「編纂しました」は嘘に
-                    # なるので、実際にした仕事 (まとめ) を言う。
+                    # Chronicle 生成ゼロ・まとめだけの実行 — 生成完了文言だと事実と異なる
+                    # ため、実際にした処理 (まとめ) を返す。
                     message = "あらすじを大きな流れにまとめました"
                 if compiled:
                     parts.append(f"あらすじにした {compiled} 件")
@@ -1414,8 +1414,8 @@ def _run_coverage_repair_job(
                 if parts:
                     message += "（" + " / ".join(parts) + "）"
             if mark_failures:
-                # 編纂は確定済み。印だけの失敗は completed のまま可視化する
-                # (修正 4) — 次回の補修の mark_covered_cold_windows が冪等に
+                # Chronicle 生成は確定済み。印だけの失敗は completed のまま可視化する
+                # (修正 4) — 次回の修復の mark_covered_cold_windows が冪等に
                 # 再適用する。
                 message += (
                     "（一部のモデルの窓への印は書けませんでした。"
@@ -1440,8 +1440,8 @@ def _run_coverage_repair_job(
                 error_code="chronicle_disabled",
             )
         else:  # "failed"
-            # 「編纂済みの分は保存されており、再実行で続きから進みます」は補修
-            # 経路では真 (確定済みチャンクは source_ids で冪等スキップ) なので、
+            # generic メッセージの「生成済みの分は保存されており、再実行で続きから進みます」
+            # にあたる内容は修復経路では真 (確定済みチャンクは source_ids で冪等スキップ) なので、
             # 実際の理由が取れても残す。
             generic = "あらすじの生成が完了しませんでした。編纂済みの分は保存されており、再実行で続きから進みます。"
             failure = (
@@ -1467,7 +1467,7 @@ def _run_coverage_repair_job(
     except Exception as e:
         from sea.coverage_repair import CeilingResolutionError
         if isinstance(e, CeilingResolutionError):
-            # 止め線の解決失敗 (fail-closed) — 何も編纂していない。
+            # 上限位置の解決失敗 (fail-closed) — Chronicle は何も生成していない。
             LOGGER.warning("[Chronicle Repair] ceiling unresolved: %s", e)
             _update_job(
                 job_id, status="failed",
@@ -1494,8 +1494,8 @@ async def start_arasuji_generation(
 ):
     """Start Chronicle generation as a background job.
 
-    ``mode`` (§16): "compaction" (既定 — 窓の畳み) / "repair" (被覆補修 —
-    止め線より古い未被覆の編纂対象を一次あらすじにする)。
+    ``mode`` (§16): "compaction" (既定 — 提示ウィンドウの圧縮) / "repair" (要約漏れの修復
+    (coverage_repair) — 上限位置より古い要約漏れの Chronicle 生成対象を一次あらすじにする)。
     Returns a job_id that can be used to poll for status.
     """
     if request.mode not in ("compaction", "repair"):
@@ -1514,7 +1514,7 @@ async def start_arasuji_generation(
     job_id = _create_job(persona_id)
 
     # Start background task (batch_size / consolidation_size は W4 で廃止 —
-    # チャンク分割は episode 整列 + サイズ束ねが決める。リクエストの旧
+    # チャンク分割は episode 整列 + サイズによるグループ化が決める。リクエストの旧
     # フィールドは受理して無視する)
     background_tasks.add_task(
         _run_chronicle_generation,
@@ -1561,7 +1561,7 @@ async def cancel_arasuji_generation(
 
 
 def _job_status_response(job_id: str, job: dict) -> GenerationJobStatus:
-    """ジョブ台帳の 1 行を API の応答形へ写す。"""
+    """ジョブ記録テーブル (_generation_jobs) の 1 行を API の応答形へ写す。"""
     return GenerationJobStatus(
         job_id=job_id,
         status=job.get("status", "unknown"),
@@ -1593,7 +1593,7 @@ async def get_latest_arasuji_generation(persona_id: str):
     いない」は正常な現況であって、引き当てられなかったエラーではない
     (job_id 指定の取得と違う性質)。
 
-    台帳はプロセス内メモリなので、再起動を跨ぐと ``null`` に戻る。それでよい:
+    ジョブの記録テーブル (_generation_jobs) はプロセス内メモリなので、再起動を跨ぐと ``null`` に戻る。それでよい:
     走行中だったジョブもプロセスと一緒に消えているので、「ジョブなし」が
     その時点の正しい現況になる。
 

@@ -1,7 +1,7 @@
 # Intent: Live Persona Boundary — 本番ペルソナへの無承認干渉を構造的に拒否する
 
 **ステータス**: v0.1 設計ドラフト (2026-07-17、方針合意済み・実装は後回し)
-**関連**: [実行台帳](execution_ledger.md) / [Pulse 起動経路](persona_cognition/pulse_dispatch.md) / [モード別スペル権限](persona_cognition/mode_spell_permissions.md) / [仮想身体 Godot](virtual_embodiment_godot.md) / [身体表現](embodied_expression.md) / [能動入力](embodied_active_input.md) / [MCP Addon 統合](mcp_addon_integration.md)
+**関連**: [実行記録テーブル (execution_ledger)](execution_ledger.md) / [Pulse 起動経路](persona_cognition/pulse_dispatch.md) / [モード別スペル権限](persona_cognition/mode_spell_permissions.md) / [仮想身体 Godot](virtual_embodiment_godot.md) / [身体表現](embodied_expression.md) / [能動入力](embodied_active_input.md) / [MCP Addon 統合](mcp_addon_integration.md)
 
 ---
 
@@ -34,7 +34,7 @@ SAIVerse の実在するペルソナに対する入力・認知起動・記憶�
 
 事故時の本番接触は、動作していたとしても正当な検証証拠には数えない。検証は隔離環境で再現されて初めて有効とする。
 
-## 3. 現状確認で判明した構造上の穴
+## 3. 現状確認で判明した構造上の抜け漏れ
 
 2026-07-17 時点のコードでは、次が確認されている。
 
@@ -134,7 +134,7 @@ HTTP body、`metadata`、Playbook args から dict を組み立てただけで�
 ## 7. 不変条件
 
 1. **live realm は fail-closed** — authority が無い、壊れている、期限切れ、対象不一致、検証不能のいずれも拒否する。
-2. **拒否は最初の副作用より前** — user 移動、履歴保存、台帳登録、LLM、Spell、外部送信、身体操作の前に拒否する。
+2. **拒否は最初の副作用より前** — user 移動、履歴保存、記録テーブル (`execution_ledger`) 登録、LLM、Spell、外部送信、身体操作の前に拒否する。
 3. **user role は人間または登録済み入力デバイスに由来する** — 開発機構・scheduler・agent が作った文面を user role へ変換しない。
 4. **ペルソナ本人名義は正規 Pulse に由来する** — debug script や gateway が assistant/persona 名義の記録を直接作らない。
 5. **権限は内容に束縛される** — Persona、operation、payload hash、期限、nonce、回数上限のいずれかが違えば使えない。
@@ -143,7 +143,7 @@ HTTP body、`metadata`、Playbook args から dict を組み立てただけで�
 8. **正規の自律性を壊さない** — Schedule / Autonomy / Phenomenon は、人間 utterance とは別の内部 authority で動く。
 9. **開発者向け例外は常設しない** — live test は短命 Lease、対象限定、回数・費用制限、監査付きとする。
 10. **隔離判定を環境変数一個に委ねない** — 実際に解決した home、DB、persona root、provider を照合する。
-11. **認可と実行記録を分離しない** — 許可された実行には provenance と authority ID を残し、無権限実行は台帳上も存在させない。
+11. **認可と実行記録を分離しない** — 許可された実行には provenance と authority ID を残し、無権限実行は記録テーブル (`execution_ledger`) 上も存在させない。
 12. **認可拒否を成功に変換しない** — 空配列、空文字、HTTP 200、warning のみで握り潰さず、機械判定可能な拒否として返す。
 
 ## 8. 権限モデル
@@ -250,8 +250,8 @@ API / Device ingress
 
 最低二か所で再検査する。
 
-1. **入力受理関所** — `handle_user_input[_stream]` の冒頭。user 移動・履歴保存より前。
-2. **実行関所** — `PulseController.submit()`。direct `run_sea_user()` / `submit_user()` を止める。
+1. **入力受理チェックポイント** — `handle_user_input[_stream]` の冒頭。user 移動・履歴保存より前。
+2. **実行チェックポイント** — `PulseController.submit()`。direct `run_sea_user()` / `submit_user()` を止める。
 
 Pulse 起動後は、検証済み authority receipt を `ExecutionRequest` / `PulseContext` に保持し、Spell、Tool、MCP、Gateway へ縮小継承する。
 
@@ -318,7 +318,7 @@ Lease 発行の人間確認方法は実装時に次から選ぶ。
 ### 11.2 Schedule / Autonomy / Phenomenon
 
 - HTTP request から `system_*` authority を自己申告できない。
-- server 内部の登録済み scheduler / wiring が、正典データを参照して発行する。
+- server 内部の登録済み scheduler / wiring が、基準データ (正) を参照して発行する。
 - schedule prompt や phenomenon payload は user role に偽装せず、既存の system/event provenance を保持する。
 - scheduler authority から developer authority や human authority へ昇格しない。
 
@@ -373,9 +373,9 @@ assistant/persona message は、認可済み Persona Pulse の `pulse_id` と `a
 
 本文や秘密 credential は audit log に保存しない。
 
-## 13. 実行台帳との関係
+## 13. 実行記録テーブル (execution_ledger) との関係
 
-[実行台帳](execution_ledger.md) は、**許可された不可逆実行が始まった後**の状態と記録を一致させる。本境界は、その実行を始めてよいかを決める前段である。
+[実行記録テーブル (execution_ledger)](execution_ledger.md) は、**許可された不可逆実行が始まった後**の状態と記録を一致させる。本境界は、その実行を始めてよいかを決める前段である。
 
 正しい順序:
 
@@ -509,7 +509,7 @@ saiverse/security/
 - debug Pulse API
 - Embodiment Gateway ingress
 
-route ごとの if 文へ散らさず、中央 gate と authority 型を正典にする。
+route ごとの if 文へ散らさず、中央 gate と authority 型を基準仕様 (正) にする。
 
 ## 18. 段階実装
 
@@ -637,7 +637,7 @@ route ごとの if 文へ散らさず、中央 gate と authority 型を正典�
 - 本番ペルソナへの無承認入力事故を受け、記憶上の規範だけでなくコード側のストッパーを設計する方針を合意。
 - 完全な侵入防止ではなく、規範を忘れた開発エージェントの通常操作を止め、突破には明示的な人間承認または境界改変を要求することを目的とする。
 - 解の骨格を **ペアリング済み UI/Device の Operation Permit + Persona Runtime Gate + Live Test Lease** の三層とする。
-- HTTP route だけでなく、persist 前と Pulse 実行前の二つのランタイム関所を必須とする。
+- HTTP route だけでなく、persist 前と Pulse 実行前の二つのランタイムチェックポイントを必須とする。
 - Schedule / Autonomy / Phenomenon は人間発話とは別の内部 authority で守り、ペルソナの正規の自律性を止めない。
 - Embodiment Gateway も authority の縮小継承先とし、direct command は Lease または隔離 realm に限定する。
-- 本書は設計正典の作成まで。実装時期は別途決定し、現時点では既存ランタイムの挙動を変更しない。
+- 本書は設計の基準仕様 (正) の作成まで。実装時期は別途決定し、現時点では既存ランタイムの挙動を変更しない。

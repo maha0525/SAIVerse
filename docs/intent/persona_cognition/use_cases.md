@@ -8,7 +8,7 @@
 
 ## 土台 3 ブロック
 
-ユースケースを機構に畳むと、Phase 5 の土台は 3 ブロックに集約される:
+ユースケースを機構別にまとめると、Phase 5 の土台は 3 ブロックに集約される:
 
 - **ブロック A**: Handler `tick()` + Track パラメータ機構 + 内部 alert (`SAIVERSE_HANDLER_TICK_INTERVAL_SECONDS`)
 - **ブロック B**: 時間差ツール基盤 (call_id 採番 + イベント配送 + Track Chronicle 取り込み)
