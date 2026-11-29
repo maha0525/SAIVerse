@@ -59,8 +59,8 @@ MODEL_ROLES: Dict[str, str] = {
     "audio_summary_model": "SAIVERSE_AUDIO_SUMMARY_MODEL",
     "video_summary_model": "SAIVERSE_VIDEO_SUMMARY_MODEL",
     # 反射判断 (docs/intent/reflex_judgment.md)。組み込みの既定は空 = 役割は
-    # 未割り当てで、反射判断を使う機能はどれも動かない。黙って費用が発生する
-    # 経路を作らないため、チュートリアルのプリセットもここには値を配らない。
+    # 未割り当てで、反射判断を使う機能はどれも動かない。気づかないうちに費用が
+    # 発生する経路を作らないため、チュートリアルのプリセットもここには値を配らない。
     "reflex_judgment_model": "SAIVERSE_REFLEX_JUDGMENT_MODEL",
 }
 
@@ -264,7 +264,7 @@ def _jev_only_destination(role: str, value: str) -> bool:
 #: 反射判断の役割は「その宛先で反射判断ができるか」(実行側と同じ関数を通す)、
 #: それ以外の全役割は「反射判断専用の宛先が紛れ込んでいないか」。表を役割ごとに
 #: 手で並べず ``MODEL_ROLES`` から組むのは、役割を増やしたときに検査の無い役割が
-#: 黙って生まれないようにするため。
+#: サイレントに生まれないようにするため。
 _ROLE_DESTINATION_CHECKS: Dict[str, Callable[[str, str], bool]] = {
     role: (
         _reflex_destination_mismatch
@@ -312,7 +312,7 @@ def role_model_save_rejection(role: str, value: str) -> Optional[str]:
 
     Raises:
         Exception: 定義の引き方そのものが失敗したとき。呼び出し側はこれを捕まえて
-            「保存しない」に倒す (確かめられない名前を保存したあとで「無かった」と
+            「保存しない」として扱う (確かめられない名前を保存したあとで「無かった」と
             分かっても遅い)。
     """
     if not role_model_is_defined(role, value):
@@ -572,10 +572,10 @@ def missing_model_warnings(
             check = _ROLE_DESTINATION_CHECKS.get(role)
             mismatched = bool(defined and check is not None and check(role, value))
         except Exception:
-            # 確かめられなかった値は「定義なし」と同じ扱いにして画面に出す。黙って
-            # 飛ばすと、検査そのものが壊れている間だけ警告が消え、設定が正しいのと
+            # 確かめられなかった値は「定義なし」と同じ扱いにして画面に出す。サイレントに
+            # スキップすると、検査そのものが壊れている間だけ警告が消え、設定が正しいのと
             # 見分けがつかない。保存と一時上書きの検証処理も「確かめられない値は断って
-            # 知らせる」側に倒してあるので、警告だけ逆に倒さない。
+            # 知らせる」側に寄せているので、警告だけ逆の扱いにしない。
             LOGGER.warning(
                 "Model config check failed (role=%s value=%r persona=%s); "
                 "warning about it as if it were undefined.",

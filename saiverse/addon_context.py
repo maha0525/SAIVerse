@@ -55,8 +55,8 @@ from typing import Any, Callable, Optional
 
 LOGGER = logging.getLogger(__name__)
 _providers: dict[str, Callable[..., str]] = {}
-# (persona_id, building_id, addon_name) -> 最後に成功した提供口の結果
-# (正規化済み、"" = 案内なし)。部屋を鍵に含めるのは、部屋限定の案内を別の部屋で
+# (persona_id, building_id, addon_name) -> 最後に成功した context_provider の結果
+# (正規化済み、"" = 案内なし)。部屋を辞書のキーに含めるのは、部屋限定の案内を別の部屋で
 # 失敗したときに使い回さないため (退室の瞬間の失敗で、退室先の head に元の部屋の
 # 案内が残り、「当てはまらなくなりました」も届かなくなる)。
 _last_results: dict[tuple[str, str, str], str] = {}
@@ -102,7 +102,7 @@ def collect_guidance(persona: Any, building_id: Any) -> list[tuple[str, str]]:
     persona_id: Optional[str] = getattr(persona, "persona_id", None) if persona is not None else None
     if not isinstance(persona_id, str) or not persona_id:
         persona_id = None
-    # 記録の鍵の前半。ペルソナか部屋が分からないときは記録しない。
+    # 記録用辞書のキーの前半。ペルソナか部屋が分からないときは記録しない。
     record_scope: Optional[tuple[str, str]] = (
         (persona_id, str(building_id))
         if persona_id is not None and building_id is not None else None

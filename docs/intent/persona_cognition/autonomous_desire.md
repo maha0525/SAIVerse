@@ -4,7 +4,7 @@
 
 > **ステータス**: ✅ 実装完了・実機検証済 v0.2（2026-06-27 設計確定 → 2026-06-28 §8 タスク 1〜7 実装完了・テスト緑 → 2026-07-08 実機検証済＋`LIFE_PURPOSE` 実 DB migration 適用済、まはー）
 >
-> ⚠️ **2026-08-18 (v3 §9-5 決着による上書き)**: `LIFE_PURPOSE` 列は退役が決定 — purpose の一文はコア記憶へ、interests/vocations は手帳のアクティビティへ写す ([autonomous_behavior_v3.md](../autonomous_behavior_v3.md) §9-5)。§10 の発火席 (META 判断の `life_purpose_unset`) は 2026-08-14 の Track 撤廃順序①で受け皿なしで撤去済みで、新しい席は**システムタスク第一号 (自己定義)** — 空き Beat が引く。本書の①駆動文以外の実装は v3 までの経過形。
+> ⚠️ **2026-08-18 (v3 §9-5 決着による上書き)**: `LIFE_PURPOSE` 列は退役が決定 — purpose の一文はコア記憶へ、interests/vocations は手帳のアクティビティへ写す ([autonomous_behavior_v3.md](../autonomous_behavior_v3.md) §9-5)。§10 の発火スロット (META 判断の `life_purpose_unset`) は 2026-08-14 の Track 撤廃順序①でフォールバック先なしで撤去済みで、新しい担当箇所は**システムタスク第一号 (自己定義)** — 空き Beat が引く。本書の①駆動文以外の実装は v3 までの経過形。
 > **親**: [`01_concepts.md`](01_concepts.md)（Track / Note / メタレイヤー）
 > **関連**: [`mode_spell_permissions.md`](mode_spell_permissions.md)（Track操作はMETAのみ＝本設計の構造的前提）/
 > [`unified_task_model.md`](unified_task_model.md)（③-0 で Task を一本化済み・本設計の土台）/
@@ -77,8 +77,8 @@ AI に新カラム **`LIFE_PURPOSE`（JSON）**。`{purpose, interests[], vocati
 
 「やりたいこと」は **Task そのものの形**（goal を持つ、status ライフサイクルがある）。新しい候補表現を発明せず、Task を流用する。これで候補の**粒度**（Task が単位）と**消化マーキング**（status 遷移）が自動的に解決する。
 
-- **候補 = Task**。既存の standalone Task（`persona/tasks/storage.py`、tasks.db）は **`persona_id` キーで Track 非依存**＝Track 化される前の"やることプール"として既に在る。これを候補の器にする。
-- ただし **Task 単独では head 注入機構を別途作る必要がある**。Task は**desire ノートに組み込む**（ノートが head に乗る器、Task はその中身）。
+- **候補 = Task**。既存の standalone Task（`persona/tasks/storage.py`、tasks.db）は **`persona_id` キーで Track 非依存**＝Track 化される前の"やることプール"として既に在る。これを候補の保存先にする。
+- ただし **Task 単独では head 注入機構を別途作る必要がある**。Task は**desire ノートに組み込む**（ノートが head に乗るコンテナ、Task はその中身）。
 - **新しい note_type `desire`** を追加（person / project / vocation の3種に1つ足す）。ペルソナごとに1枚の候補プールノート（恒久）。当初検討した"恒久Track"はこれに置換。
 - **AUTONOMOUS** が候補 Task を desire ノート内に追加する（**Task操作** → AUTONOMOUS 許可済み）。
 - 候補の源泉例: 直近コンテキストの引っかかり、Memopedia の薄いページ（§9）、②目的に紐づく練習・調査テーマ。
@@ -167,7 +167,7 @@ desire ノートに候補 Task をぶら下げる関連を作る（`NoteTask(not
 
 ## 10. 初回の目的設定 — META 専用状況（2026-06-28 実装、まはーの設計決定）
 
-§4 の「聞き取り」を実装に落とす。設計は 2 段階で却下を経て確定した:
+§4 の「聞き取り」を実装に落とし込む。設計は 2 段階で却下を経て確定した:
 
 1. 当初の C案「メインモード切替＋ユーザー提示＋確認＋自律停止」の対話フロー →
    **重すぎ・イレギュラー・ユーザー確認不要として却下**。
@@ -230,7 +230,7 @@ Track へ戻りがち**で、自律が続かない。
 
 ### 11.2 役割分担
 
-- **desire ノート** = 候補の置き場（器）。
+- **desire ノート** = 候補の置き場（入れ物）。
 - **候補補充 Track** = 候補を生み出す作業をする走路（生成の動線）。
 - **メタ判断** = 溜まった候補を Track 化（昇格）。
 

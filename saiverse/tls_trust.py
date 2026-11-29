@@ -32,7 +32,7 @@ openai のクライアントが構築されるより先に環境変数が立つ�
 
 いずれも同じプロセスで動くので、起動時にここを一度呼べば全部そろって直る。
 呼び出し箇所を数え上げて 1 つずつ context を渡す形にしない — 数え落とした
-経路が黙って壊れたままになるため。
+経路が気づかれずに壊れたままになるため。
 
 ``main.py`` の呼び出しは別プロセスには効かないので、setup / 更新から別プロセスで
 走る ``scripts/searxng_install.py`` (SearXNG のソースのダウンロード) と
@@ -82,7 +82,7 @@ def ensure_default_https_trust() -> Optional[str]:
         import certifi
     except ImportError:
         # requests の依存として必ず入る想定。無い場合は打つ手が無いので、
-        # 黙って進まずに理由を残す (この後の HTTPS はすべて失敗する)。
+        # エラーを出さずにそのまま進めず理由を残す (この後の HTTPS はすべて失敗する)。
         LOGGER.error(
             "OS の証明書ストアが空で、同梱の証明書束 (certifi) も見つかりません。"
             "この後の HTTPS を使う処理は失敗します"

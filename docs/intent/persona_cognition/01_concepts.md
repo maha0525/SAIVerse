@@ -61,7 +61,7 @@
 
 ### 休止 Track (Dormant Track)
 
-進行中だが現在動いていない Track。状態 (保留理由、再開条件、文脈スナップショット) を保持する。
+進行中だが現在動いていない Track。状態 (保留理由、再開条件、コンテキストスナップショット) を保持する。
 
 ### メタレイヤー (Meta Layer)
 
@@ -107,7 +107,7 @@ Track には「ペルソナの核として永続するもの」と「目的に�
 | `completed` | 完了 | **不可** (永続 Track は完了しない) |
 | `aborted` | 中止 | **不可** (永続 Track は中止しない) |
 
-「外部応答待ち」は Track の状態として持たない。時間差で結果が返る行動 (Kitchen, dispatch, X 投稿等) は時間差ツール基盤 (Phase 5) が結果到達時にイベントメッセージとして配送する。旧 `waiting` 状態の経緯は [revisions.md](revisions.md) v0.31 / [handoff_waiting_track_removal.md](handoff_waiting_track_removal.md) 参照。
+「外部応答待ち」は Track の状態として持たない。時間差で結果が返る行動 (Kitchen, dispatch, X 投稿等) は時間差ツール基盤 (Phase 5) が結果到達時にイベントメッセージとして配信する。旧 `waiting` 状態の経緯は [revisions.md](revisions.md) v0.31 / [handoff_waiting_track_removal.md](handoff_waiting_track_removal.md) 参照。
 
 直交フラグ:
 

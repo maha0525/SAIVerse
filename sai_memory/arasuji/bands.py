@@ -54,7 +54,7 @@ LOGGER = logging.getLogger(__name__)
 #: generate_chronicle はチャンク確定のたびに呼び、実行の最後は承認済み予算が
 #: 残っている限り呼び直すので、実行全体では確認ステップで承認された dry 予測
 #: 件数 (max_folds) まで統合が積み上がる (統合だけの実行も同じ — 1 回きり
-#: だとここで頭打ちになる。呼び直しは呼び出し側の責務、2026-09-09)。
+#: だとこの上限で止まる。呼び直しは呼び出し側の責務、2026-09-09)。
 DEFAULT_MAX_CONSOLIDATIONS_PER_RUN = 3
 
 #: レベル 1 以上の各並びの予算 — 上限 (これを超えたら発火)。intent §9。
@@ -129,7 +129,7 @@ def backfill_coverage(conn: sqlite3.Connection) -> int:
     - source / 子の**一部でも**引けなかった entry には ``coverage_estimated``
       マーカーを付ける (過小評価の可能性を観測可能にする)。
 
-    冪等 (coverage_chars が入っている entry はスキップ)。LLM なし。
+    再実行しても安全 (冪等: coverage_chars が入っている entry はスキップ)。LLM なし。
     戻り値 = 埋めた entry 数。
 
     metadata の read-modify-write を並走書き込み (上位要約への統合時の is_consolidated
@@ -512,12 +512,12 @@ def _reconnect_pass(conn: sqlite3.Connection) -> List[str]:
        (storage.add_to_parent_source_ids が 2・3 を一度に行う)。
 
     順序は stale が先 (fail-safe): stale が先なら、繋ぎ直しが失敗しても上位が
-    一回余分に再生成されるだけ (stale flush は冪等)。繋ぎ直しが先だと、stale の
+    一回余分に再生成されるだけ (stale flush は再実行しても安全 / 冪等)。繋ぎ直しが先だと、stale の
     失敗で子は並びから消えたのに上位が永久に古いまま残る (次回の走査は
     is_consolidated=0 しか見ない)。
 
     実行場所は統合の実行経路 (:func:`run_band_overflow` の冒頭) — _load_rows
-    (読み) の中では書かない。冪等 (孤児が無ければ何も書かない)。LLM なし。
+    (読み) の中では書かない。再実行しても安全 (冪等: 孤児が無ければ何も書かない)。LLM なし。
 
     Returns:
         繋ぎ直した entry id のリスト。
@@ -569,9 +569,9 @@ def _reconnect_pass(conn: sqlite3.Connection) -> List[str]:
         if best is None:
             continue
         parent_id = best[1]
-        # stale (refresh) を先、縁組 (add) を後 — stale が先なら、縁組が失敗
-        # しても上位が一回余分に語り直されるだけ (stale flush は冪等)。縁組が
-        # 先だと、stale の失敗で子は並びから消えたのに上位が永久に古いまま
+        # stale (refresh) を先、親への紐づけ (add) を後 — stale が先なら、紐づけが失敗
+        # しても上位が一回余分に再生成されるだけ (stale flush は再実行しても安全 / 冪等)。
+        # 紐づけが先だと、stale の失敗で子は並びから消えたのに上位が永久に古いまま
         # 残る (次回の走査は is_consolidated=0 しか見ない)。
         refresh_ancestor_bookkeeping(conn, [parent_id], mark_stale=True)
         if not add_to_parent_source_ids(conn, entry.id, parent_id):
@@ -588,8 +588,8 @@ def _reconnect_pass(conn: sqlite3.Connection) -> List[str]:
         # ない。次の stale flush を待つ間、診断や次の繋ぎ直しの内包判定が
         # 古い期間で行われるのを防ぐ。この 2 回目が失敗しても、最初の
         # refresh で stale は立っている — flush が処理するため fail-safe は
-        # 崩れない (例外は上へ抜けて reconnect の未完了の印になり、次回に
-        # 冪等にやり直す)。
+        # 崩れない (例外は上へ抜けて reconnect の未完了フラグとなり、次回に
+        # 再実行しても安全 (冪等) にやり直す)。
         refresh_ancestor_bookkeeping(conn, [parent_id], mark_stale=True)
         reconnected.append(entry.id)
         LOGGER.info(
@@ -597,12 +597,12 @@ def _reconnect_pass(conn: sqlite3.Connection) -> List[str]:
             "%s; ancestors marked stale for the next flush",
             entry.id[:8], entry.level, parent_id[:8],
         )
-        # 1 パスにつき縁組は 1 件で切り上げる (Codex 三巡目): 直前の引き直しで
+        # 1 パスにつき紐づけは 1 件で切り上げる (Codex 三巡目): 直前の繋ぎ直しで
         # 親の期間は変わりうる (実子の合算が宣言より狭ければ**縮む**)。この
-        # パスの ranges は頭のスナップショットなので、続行すると 2 件目以降が
-        # 古い期間で判定され、縮んだ親への誤縁組すら起きうる。公開側のパス
+        # パスの ranges は開始時点のスナップショットなので、続行すると 2 件目以降が
+        # 古い期間で判定され、縮んだ親への誤った紐づけすら起きうる。公開側のパス
         # ループが読み直して続きを処理する — 孤児は普段ゼロ〜数件なので
-        # 1 件ごとの再読みのコストは無視できる。
+        # 1 件ごとの再読み込みのコストは無視できる。
         break
     return reconnected
 
@@ -660,7 +660,7 @@ def _plan_fold_for_level(row: Sequence[_RowItem]) -> Optional[List[_RowItem]]:
         keep += row[i].chars
         cut = i
     prefix = row[:cut]
-    # 境界 (gap_before) で連続区間に刻む。
+    # 境界 (gap_before) で連続区間に分割する。
     segments: List[List[_RowItem]] = []
     current: List[_RowItem] = []
     for item in prefix:
@@ -1187,7 +1187,7 @@ def _any_level_over_limit(conn: sqlite3.Connection) -> bool:
     どのレベルも発火しない (連鎖は圧縮が起きて初めて始まる) — 見落としは
     無く、誤って True になった回は従来どおりの完全な計画が判定する。
 
-    保守側 (発火) に倒す判断 (2026-09-08): 完全な孤児判定をここへ入れると
+    保守側 (発火側) に寄せる判断 (2026-09-08): 完全な孤児判定をここへ入れると
     全エントリ×全要約済み範囲の照合になり、1 クエリで抜ける事前チェックの意味が消える。
     代償として、孤児が字数を膨らませたまま繋ぎ直しに失敗し続ける間は
     「発火するのに圧縮対象が無い」対象なし (no-op、_load_rows の再読み込み 1 回、LLM
@@ -1230,7 +1230,7 @@ def run_band_overflow(
     この関数を呼ぶので、大量 Chronicle 生成の 1 実行では承認済みの dry 予測件数
     (``max_folds`` の累計) まで上位要約への統合 (consolidation) が積み上がる。
 
-    どこかのモデルのコンテキスト窓が digest で提示中のエントリも区別せずに数えて圧縮する
+    どこかのモデルのコンテキストウィンドウが digest で提示中のエントリも区別せずに数えて圧縮する
     (提示中であっても上位要約への統合をブロックしない — chronicle_consolidation_veto_removal
     機構 A、2026-09-27)。上位要約への統合 (consolidation) は子の本文に触れない (親の追加と統合済みフラグ
     だけ) ので、提示中の digest のバイト列は変わらない。
@@ -1273,7 +1273,7 @@ def run_band_overflow(
     # (Codex 二巡採用 1)。共有すると、次回の run_absorption が仕事なし
     # (no_work) の回に「完了」としてフラグを外し、reconnect の残処理が残ったまま
     # 画面の警告バナーの促しだけが消える。再試行の経路は run_band_overflow の発火に依存した
-    # ままでよい — reconnect は毎回冪等に走り、修復 (repair) ジョブは必ず
+    # ままでよい — reconnect は再実行しても安全 (冪等) に走り、修復 (repair) ジョブは必ず
     # run_band_overflow を通るので、フラグがある限り画面の警告バナーの「再実行してください」
     # から再試行できる。
     with (db_lock or nullcontext()):
@@ -1283,10 +1283,10 @@ def run_band_overflow(
             LOGGER.exception(
                 "[bands] orphan reconnection failed; continuing with folds",
             )
-            # 失敗を握り潰したまま完了扱いにしない (2026-09-08): 未完了フラグを
+            # 失敗を無視したまま完了扱いにしない (2026-09-08): 未完了フラグを
             # 立てて、Chronicle タブの警告バナーの「前回の処理が完了していません。
             # 再実行してください」に表示する。再実行時にこの保守ステップを
-            # 冪等にやり直す。統合処理自体は続行してよい — フラグのみ記録。
+            # 再実行しても安全 (冪等) にやり直す。統合処理自体は続行してよい — フラグのみ記録。
             try:
                 from sai_memory.arasuji.absorption import (
                     set_repair_incomplete,

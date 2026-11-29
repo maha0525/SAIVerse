@@ -6,27 +6,26 @@ docs/intent/system_notice_delivery.md「追補 (2026-10-29)」の「確認待ち
 から集めてペルソナごと・その中の role ごとに並べ (:func:`group_review_rows`)、所有者が
 選んだ操作で確定する。
 
-- 操作は 4 つ (:data:`ACTIONS`)。行ごとに、その行の作りで嘘にならない操作だけを
+- 操作は 4 つ (:data:`ACTIONS`)。行ごとに、その行の構成と矛盾しない操作だけを
   「選べる操作」として返し (:func:`allowed_actions`)、選べない操作は書き換えずに
   拒否する。ユーザーやペルソナの行が添付 (``media`` / ``images`` / ``documents``)
   を持つときは「正式に変換」を出さない — 行ごと role=system にすると、発話者の
-  添付が機構の通知の持ち物になる。例外は移行の規則 5 の形の行
+  添付がシステム通知の添付扱いになる。例外は移行の規則 5 の形の行
   (``is_voice_split_row``): 「正式に変換」は行ごとの変換ではなく、移行と同じ
   二行分割 (通知の行と、本文の無い音声だけの role=user の行) にする
   (``voice_split_metadata`` を移行と共有。音声の行は
-  ``SAIMemoryAdapter.rewrite_message`` の ``insert_after`` で同じ取引の中で足す)。
+  ``SAIMemoryAdapter.rewrite_message`` の ``insert_after`` で同じトランザクション内で追加する)。
   音声の行を通知の直後に並べられない行 (``split_position_is_free`` が偽) には
   出さない。
 - 一覧は各行の全文・添付・ハッシュ (``version`` — :func:`row_version`) を返す。
-  確定の操作は行ごとに画面が見たハッシュを受け取り、書き込みの取引の中で今の行から
-  作ったハッシュと比べて、違えば
-  書き換えずに ``changed`` で拒否する (画面が見た内容と違う行に所有者の選択を
-  当てない)。
+  確定の操作は行ごとに画面が見たハッシュを受け取り、書き込みトランザクションの中で
+  今の行から作ったハッシュと比べて、違えば書き換えずに ``changed`` で拒否する
+  (画面が見た内容と違う行に所有者の選択を適用しない)。
 - 行ごとの前後の文脈 (同じスレッドの前後 3 件) は :func:`build_review_context` が
   読み取り専用で返す (画面の「前後を見る」)。
 - 確定した行は ``SYSTEM_NOTICE_REVIEW_KEY`` を消し、``SYSTEM_NOTICE_REVIEWED_KEY``
-  に選んだ操作を書く (削除は行ごと消えるので書かない)。移行はこの鍵を持つ行を
-  飛ばす。「通常のユーザー発話に変換」は、実会話 (storage.py の
+  に選んだ操作を書く (削除は行ごと消えるので書かない)。移行処理はこのキーを持つ行を
+  スキップする。「通常のユーザー発話に変換」は、実会話 (storage.py の
   ``_conversation_exclusion``) から外す機構のタグと line_role もその行から外し、
   外したものを :data:`REVIEW_CLEARED_KEY` に残す。
 - 削除は、建物の履歴から転記された行 (``building_msg_ref`` を持つ行) なら、消す前に
@@ -35,16 +34,16 @@ docs/intent/system_notice_delivery.md「追補 (2026-10-29)」の「確認待ち
   避けるので、照会先の行を消すと同じ発話が取り込み直されて復活する。転記の側は
   記憶へ足す直前に建物の行の ``ingested_by`` を読み直す (get_building_messages.py の
   ``_append_and_mark``) ので、転記が建物の履歴を読んだ後に削除が割り込んでも、
-  ここで付けた印を見て足さない。
+  ここで付けた印を見て追加しない。
 - 書き込みは記憶ブラウザの編集 API (api/routes/people/memory.py) と同じ
-  ``get_adapter`` 経由のアダプタの書き込みの取引に乗せる
+  ``get_adapter`` 経由のアダプタの書き込みトランザクションに乗せる
   (``SAIMemoryAdapter.rewrite_message``)。
-- 入口は状態に応じて出す: 確認待ちの行が 1 件以上あるか、記憶 DB を読めなかった
+- 導線は状態に応じて出す: 確認待ちの行が 1 件以上あるか、記憶 DB を読めなかった
   ペルソナがある間は ``manager.startup_alerts`` に :data:`REVIEW_ALERT_ID` の警告を
   置き、確定の操作のたびに数え直して、どちらも無くなったら外す
   (:func:`refresh_review_alert`)。
 
-本文が ``<system>`` の包みで始まるか・剥がせるかの判定は、移行と同じ関数
+本文が ``<system>`` タグでのラップで始まるか・剥がせるかの判定は、移行と同じ関数
 (``starts_with_system_tag`` / ``strip_system_tags``) を使う。対象は移行が
 確認待ちにした行だけで、常設の読み出し・提示の経路はこの判定を使わない。
 """
@@ -90,7 +89,7 @@ ACTIONS: Tuple[str, ...] = (ACTION_KEEP, ACTION_SYSTEM, ACTION_USER, ACTION_DELE
 #: 表す固定の一つにする。
 OWNER_CONFIRMED_KIND = "owner_confirmed"
 
-#: 「通常のユーザー発話に変換」で行から外した印の記録 (metadata の鍵)。値は
+#: 「通常のユーザー発話に変換」で行から外した印の記録 (metadata のキー)。値は
 #: ``{"tags": [外した機構のタグ], "line_role": 元の line_role}`` のうち外したものだけ。
 #: ``__`` で始まるので送り手からは書けない (api/routes/chat.py の ``_client_metadata``)。
 REVIEW_CLEARED_KEY = "__system_notice_review_cleared__"
@@ -132,10 +131,10 @@ def _is_pending(metadata: Optional[Dict[str, Any]]) -> bool:
 
 
 def _stripped_body(content: Any) -> Optional[str]:
-    """``<system>`` の包みを剥がした本文 (中身の前後の空白は移行と同じく落とす)。
+    """``<system>`` タグでのラップを外した本文 (中身の前後の空白は移行と同じく除去する)。
 
-    包みで始まらない・剥がせない行は None。「正式に変換」で使う — 移行が通知へ
-    変換した行と同じ形にそろえる。
+    ``<system>`` タグのラップで始まらない・外せない行は None。「正式に変換」で使う —
+    移行が通知へ変換した行と同じ形にそろえる。
     """
     if not starts_with_system_tag(content):
         return None
@@ -212,11 +211,11 @@ def row_version(
     """行の role・本文・metadata・created_at・line_role から作るハッシュ (一覧の ``version``)。
 
     一覧と確定の操作が同じ関数で作る — metadata は記憶 DB の JSON を辞書として
-    読んだもの (読めない行は None) を、鍵の順をそろえて直列化する。created_at は
+    読んだもの (読めない行は None) を、キーの順をそろえてシリアライズする。created_at は
     一覧が日時として表示する値、line_role は「通常のユーザー発話に変換」が読んで
-    書き換える値で、どちらも記憶 DB の列の値をそのまま (一覧の表示用の変換の前に)
-    材料にする。一覧の後に記憶ブラウザで日時や line_role だけが変わった行にも、
-    所有者の選択を当てないため。
+    書き換える値で、どちらも記憶 DB の列の値をそのまま (一覧の表示用の変換前の値で)
+    計算に含める。一覧の後に記憶ブラウザで日時や line_role だけが変わった行にも、
+    所有者の選択を適用しないため。
     """
     payload = json.dumps(
         {
@@ -416,8 +415,8 @@ class ReviewRow:
 class ReviewKind:
     """一人のペルソナの確認待ちの行のうち、同じ role の行の並び。
 
-    鍵は role だけ (:func:`group_review_rows`)。タグ・line_role・確認待ちの理由・
-    本文は鍵に入れない。行は記憶 DB の順 (created_at, rowid) に並ぶ。
+    グループ分けのキーは role だけ (:func:`group_review_rows`)。タグ・line_role・
+    確認待ちの理由・本文はキーに含めない。行は記憶 DB の順 (created_at, rowid) に並ぶ。
     """
 
     kind_id: str
@@ -563,14 +562,14 @@ def group_review_rows(rows: Iterable[ReviewRow]) -> List[ReviewPersona]:
     """確認待ちの行を、ペルソナごと・その中の role ごとに並べる。
 
     一段目はペルソナ (名前の順、同じ名前は id の順)。二段目は、そのペルソナの中の
-    role (大文字小文字は区別しない) で、鍵は ``(persona_id, role)`` だけ。role で
+    role (大文字小文字は区別しない) で、キーは ``(persona_id, role)`` だけ。role で
     分けるのは、role によって選べる操作が変わるため (「通常のユーザー発話に変換」は
     role=user の行だけ — :func:`allowed_actions`)。タグ・line_role・確認待ちの理由・
-    本文は鍵に入れない — どれも所有者の選択 (行の中身を読んで決める) に関わらない。
-    画面は並びの中の行を一件ずつ全文で並べる。
+    本文はキーに含めない — どれも所有者の選択 (行の中身を読んで決める) に関わらない。
+    画面はグループ内の行を一件ずつ全文で並べる。
 
     同じ role の中でも行ごとに選べる操作が違うことがある (添付の有無・二行分割の
-    可否)。一括の操作はその共通部分だけ (:meth:`ReviewKind.bulk_actions`)。並びは
+    可否)。一括の操作はその共通部分だけ (:meth:`ReviewKind.bulk_actions`)。並び順は
     件数の多い順で、同じ件数なら role の順。
     """
     personas: Dict[str, ReviewPersona] = {}

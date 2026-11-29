@@ -24,7 +24,7 @@
 | **長期記憶保存用** | `final_continuation` | 最終発言のみ（重複回避） |
 
 - **表示用**の Beat は [Building](building-city.md)（共有メッセージ場）に積まれてユーザーや他ペルソナに感知される
-- 同時に**自分の [Session](session.md)（短期記憶）にも積まれ**、次の Beat や [Meta-Judgment](meta-judgment.md) の文脈になる
+- 同時に**自分の [Session](session.md)（短期記憶）にも積まれ**、次の Beat や [Meta-Judgment](meta-judgment.md) のコンテキストになる
 
 ## 実装ギャップ（重要）
 

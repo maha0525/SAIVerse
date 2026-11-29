@@ -86,7 +86,7 @@ class SystemNoticeSection:
         """保存値の中身は使わず、空の snapshot を返す。
 
         出し分けをしていた時期の payload (``tagged`` / ``model_key`` を持つ形。
-        このブランチの中でだけ生まれた) も、黙って空の snapshot に読み替える。
+        このブランチの中でだけ生まれた) も、エラーを出さずに空の snapshot に読み替える。
         JSON として読めない値は、他の Section と同じく破損として store に任せる。
         """
         json.loads(data)

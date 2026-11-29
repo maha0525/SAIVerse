@@ -200,7 +200,7 @@ class SAIVerseManager(
         self.event_scheduler = EventScheduler()
 
         # DB 記録テーブル execution_ledger (docs/intent/execution_ledger.md): 不可逆な実行と記録の分裂を
-        # 防ぐ世界側の共通基盤。ここでは構築 (インスタンス化 + 配送ハンドラ登録)
+        # 防ぐ世界側の共通基盤。ここでは構築 (インスタンス化 + 送信ハンドラ登録)
         # のみ — 前世代 running の回復 sweep と掃除 tick の起動は start() で行う
         # (構築 / 起動分離の不変条件)。
         from saiverse.execution_ledger_wiring import build_execution_ledger
@@ -303,7 +303,7 @@ class SAIVerseManager(
                 if settings and settings.SELECTED_META_PLAYBOOK:
                     self.state.current_playbook = settings.SELECTED_META_PLAYBOOK
                     logging.info("Loaded saved meta playbook: %s", settings.SELECTED_META_PLAYBOOK)
-                # 水位の全体既定 (user_settings → model_configs のモジュール変数へ写す)。
+                # 閾値 (watermarks) の全体既定値 (user_settings → model_configs のモジュール変数へ写す)。
                 # 残す量と上限の一組。model_configs は DB を触らない約束なので写すのは
                 # ここと PUT /api/config/metabolism-defaults の二箇所
                 # (docs/concepts/metabolism.md)。
@@ -432,7 +432,7 @@ class SAIVerseManager(
         # (docs/handoff/2026-07-15_persona_city_building_separation_audit.md)、
         # 修正ではなく機能凍結 + 入口封鎖で対応した。ポーリング関数本体
         # (manager/background.py) は残すが、EventScheduler への登録は行わない。
-        # 環境変数等での再有効化の口は意図的に作らない — 復活時は上記監査の
+        # 環境変数等での再有効化の経路は意図的に作らない — 復活時は上記監査の
         # 修正方針を基準仕様 (正) として git から再設計する。
         # ``self.db_polling_stop_event`` は shutdown 経路の互換のため残す。
         self.db_polling_stop_event = threading.Event()
@@ -444,7 +444,7 @@ class SAIVerseManager(
         # NOTE: 自律会話マネージャ・AutonomyManager (Active ペルソナ)・server_start
         # トリガの起動はすべて start() に移設した。__init__ は構築のみで、pulse /
         # capture を生む背景ループは 1 本も起こさない (初期化完了前レース防止の不変条件)。
-        # _run_persona_post_registration() は予約の再確立等の冪等な下ごしらえだけを行い、
+        # _run_persona_post_registration() は予約の再確立等の再実行しても安全な (冪等な) 事前準備だけを行い、
         # ensure_autonomy_for は _started=False の間 no-op になる。
 
     def start(self) -> None:
@@ -473,7 +473,7 @@ class SAIVerseManager(
         self._started = True
 
         # 0. execution_ledger (DB 記録テーブル) の起動時回復 (execution_ledger.md §2.4 #1/#4)。
-        #    前世代 running の unknown 化と滞留 outbox の配送を、pulse を生む
+        #    前世代 running の unknown 化と滞留 outbox の送信を、pulse を生む
         #    背景ループが 1 本も動き出す前に同期で済ませる (pending より新しい
         #    記憶を書かせない — 記憶の順序一貫性)。runtime_marker は main.py が
         #    取得済み (同一 DB を共有する他プロセスの不在確認)。
@@ -1091,7 +1091,7 @@ class SAIVerseManager(
 
         # Stop feed manager (定期取得の解除 + 実行中 worker の join)。
         # persona 保存 / DB teardown より前に済ませる — worker が閉じかけの
-        # リソースへ配送しないようにする。
+        # リソースへ結果を反映しないようにする。
         if getattr(self, "feed_manager", None):
             try:
                 self.feed_manager.stop()
@@ -1889,7 +1889,7 @@ class SAIVerseManager(
 
         # Ruler の AIID は原則 ruler_<region_id>。ただし文字種契約 (2026-08-09)
         # より前に作られた非 ASCII Region ID では契約違反になるため、slug/連番
-        # (ruler_N) へ落とす。Ruler の参照は RULER_ID 列が持つので、この命名に
+        # (ruler_N) にフォールバックする。Ruler の参照は RULER_ID 列が持つので、この命名に
         # 依存する箇所は無い。
         ruler_stem = f"ruler_{region_id}"
         if not is_valid_identifier(ruler_stem):
@@ -1989,9 +1989,9 @@ class SAIVerseManager(
         avatar_path: Optional[str] = None,
         avatar_upload: Optional[str] = None,
         appearance_image_path: Optional[str] = None,
-        # モデル欄の既定は「送られてこなかった = 触らない」の印 (manager/admin.py の
-        # UNSET)。None を既定にすると、これらの欄を知らない入口の保存が個別モデルを
-        # 黙って NULL へ戻す。委譲なので admin 側と同じ既定を持つ。
+        # モデル欄の既定は「送られてこなかった = 変更しない」の印 (manager/admin.py の
+        # UNSET)。None を既定にすると、これらの欄を扱わない呼び出し元の保存処理が
+        # 個別モデルをサイレントに NULL へ戻してしまう。委譲なので admin 側と同じ既定を持つ。
         memory_weave_model: Any = UNSET,
         reflex_judgment_model: Any = UNSET,
         chronicle_enabled: Optional[bool] = None,

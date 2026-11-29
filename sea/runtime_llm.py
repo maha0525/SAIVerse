@@ -112,22 +112,22 @@ BEAT_BODY_UNMEMORIZED_KEY = "_beat_body_unmemorized_text"
 
 #: 「この Beat の本文を記憶へ書いた行の id」を ``_finalize_beat`` へ渡す state キー。
 #:
-#: ``_beat_memorized`` (書いたかどうか) と同じ場所で立てる (:func:`_mark_beat_memorized`)。
-#: ``_finalize_beat`` は、送る `messages`に足した返事の dict にこの id を ``"id"`` として載せる —
-#: 送る `messages`で記録の行 id を持つ dict が「記録から来た行」の印で、前駆刻印の材料の
-#: 作り直し (sea/message_stamp.py の ``sync_presented_message_ids_with_sent``) が
-#: それを数える。載せないと「親が返事 A を保存 → 子 Playbook → 親が返事 B」で
-#: B の前駆が A を飛ばして古い履歴の行を指す。LLM ノードの入り口で倒す (前の
-#: ノードの id をこのノードの返事に載せない)。
+#: ``_beat_memorized`` (保存済みかどうか) と同じ場所でセットする (:func:`_mark_beat_memorized`)。
+#: ``_finalize_beat`` は、送信する `messages`に足した返事の dict にこの id を ``"id"`` として載せる —
+#: 送信する `messages`でレコードの行 id を持つ dict が「保存済み記録に由来する行」の目印となり、
+#: スタンプ材料の再構築 (sea/message_stamp.py の ``sync_presented_message_ids_with_sent``) が
+#: それをカウントする。載せないと「親が返事 A を保存 → 子 Playbook → 親が返事 B」の順で
+#: B の参照先 (前駆) が A を飛ばして古い履歴の行を指してしまう。LLM ノードの入り口でクリアする
+#: (前のノードの id をこのノードの返事に引き継がないため)。
 BEAT_MEMORY_ID_KEY = "_beat_memory_id"
 
 
 def _mark_beat_memorized(state: Dict[str, Any], stored_message_id: Any) -> None:
-    """「この Beat の本文はもう記憶に書かれた」の印と、書いた行の id を立てる。
+    """「この Beat の本文が記憶に保存済み」のフラグと、保存した行の id をセットする。
 
-    印 (``_beat_memorized``) は二重書きを止める鍵、id は送る `messages`の返事に載せる値。
-    id として受け取るのは空でない文字列だけ (``_store_memory`` を
-    ``return_message_id`` なしで呼ぶ経路やテストの代役は ``True`` を返す)。
+    フラグ (``_beat_memorized``) は二重書き込みを防ぐためのもので、id は送信する `messages`の
+    返事に載せる値。id として受け取るのは空でない文字列のみ (``_store_memory`` を
+    ``return_message_id`` なしで呼ぶ経路やテスト用モックは ``True`` を返す)。
     """
     state["_beat_memorized"] = True
     if isinstance(stored_message_id, str) and stored_message_id:
@@ -261,24 +261,24 @@ def _withdraw_if_nothing_was_said(
     node_id: str,
     event_callback: Optional[Callable[[Dict[str, Any]], None]],
 ) -> bool:
-    """一言も生まれなかった下書き行なら取り下げる。取り下げたら ``True``。
+    """テキストが一切生成されなかった下書き行なら取り下げる。取り下げたら ``True``。
 
-    「本文ゼロ」は二つ揃って初めて言える — 回収できた部分文が空で、かつその行
-    から sub-speak が一度も飛んでいない (``sub_seq`` が 0)。片方でも欠けると
-    画面か音声には既に言葉が流れているので、取り下げるとその言葉が消える。
+    「本文ゼロ」は二つの条件が揃って初めて成立する — 回収できた部分文が空で、かつその行
+    から sub-speak が一度も送信されていない (``sub_seq`` が 0)。片方でも欠けると
+    画面か音声には既に発話が流れているため、取り下げるとその発話が消えてしまう。
 
     ``sub_seq`` は **その行の** 連番を渡すこと。Beat ごとに新しい下書き行を
-    作る経路では 2 周目以降の連番が 0 から積み直されるので、Beat を跨いで
-    持ち回った値を渡すと、一言も流れていない行が「流れた」と誤判定される。
+    作る経路では 2 周目以降の連番が 0 から積み直されるため、Beat を跨いで
+    持ち回った値を渡すと、何も流れていない行が「出力済み」と誤判定される。
 
-    ``False`` になるのは二通り — 判定に当てはまらない回と、取り下げを断られた
-    回 (誰かが既に記憶へ転記していた行は消せない)。どちらも呼び出し元は従来
-    どおりの確定へ落とす。空文字での確定は本文の無い記録を永続させるが、確定
-    しない方 (= 永久に残る孤児の下書き行) よりは掃除の当てがある。
+    ``False`` になるのは二通り — 判定条件に当てはまらない場合と、取り下げを拒否された
+    場合 (他処理が既に記憶へ転記していた行は削除できない)。どちらも呼び出し元は従来
+    どおりの確定処理へフォールバックする。空文字での確定は本文の無い記録を永続させるが、
+    確定しない場合 (= 永久に残る孤児の下書き行) よりは後からクリーンアップしやすい。
 
-    この判定を共有するのは、締めの Beat が本文を生まなかった回 (正常復帰) と
-    Beat が例外で死んだ回の後始末が、同じ「空の記録が確定して永続する」形を
-    持つため (docs/issues/pulse_beats_merge_into_single_record.md の H-1 / N-1)。
+    この判定を共有するのは、締めの Beat が本文を生成しなかった場合 (正常終了) と
+    Beat が例外で中断した場合の後始末が、同じ「空の記録が確定して永続する」パターンに
+    なるため (docs/issues/pulse_beats_merge_into_single_record.md の H-1 / N-1)。
     """
     if (partial_text or "").strip():
         return False
@@ -367,7 +367,7 @@ class BeatExecution:
     「どちらが正か分からない値」が増えるので、その時点で足す。
     """
 
-    # ── 実行文脈（Beat 開始時に決まり、以後変わらない） ──
+    # ── 実行コンテキスト（Beat 開始時に決まり、以後変わらない） ──
     persona: Any
     node_def: Any
     node_id: str
@@ -412,11 +412,11 @@ class BeatExecution:
         continuation,
         schema_consumed: bool,
     ) -> "BeatExecution":
-        """``lg_llm_node`` の閉包ローカルから Beat を組む（Phase 1 の接合点）。
+        """``lg_llm_node`` のクロージャ内のローカル変数から Beat を組み立てる（Phase 1 の接続点）。
 
-        reasoning は 4 経路がいずれも state へ書いてから確定部に来るため、
-        ここで一度だけ読み取って器に移す。Phase 2 で生成経路が本オブジェクトへ
-        直接書くようになったら、この読み取りは消える。
+        reasoning は 4 経路がいずれも state へ書き込んでから確定処理に来るため、
+        ここで一度だけ読み取ってこのオブジェクトに移す。Phase 2 で生成経路が本オブジェクトへ
+        直接書き込むようになったら、この読み取りは不要になる。
         """
         return cls(
             persona=persona,
@@ -537,8 +537,8 @@ PERSIST_REALTIME_AND_RECALL_PULSE_TYPES = frozenset({"user", "auto", "schedule"}
 #: state の印: この列でターンの最初の LLM 呼び出しをもう送ったか (リアルタイム
 #: 情報と自動想起を残すモデルの、残すパルスの列だけで立てる)。
 TURN_FIRST_SEND_DONE_KEY = "_turn_first_send_done"
-#: state の印: この列でターンの最初の送信を記録に揃えられたか
-#: (:func:`_align_first_send_with_record` が成功したときだけ立てる)。
+#: state のフラグ: この列でターンの最初の送信を記録と揃えられたか
+#: (:func:`_align_first_send_with_record` が成功したときだけセットする)。
 FIRST_SEND_ALIGNED_KEY = "_turn_first_send_aligned"
 
 
@@ -651,7 +651,7 @@ def _refresh_presented_ids_for_aligned_send(messages: List[Any], state: Any) -> 
       変化の記録) を返事は実際に見ているので、組成時点の材料では足りない
       (Codex 七巡目)。
     - 子の Playbook の中継 (sea/runtime_nodes.lg_subplay_node) は、親の
-      ``state["last"]`` に入った子の本文に親の前駆を刻まないよう材料を落とす。
+      ``state["last"]`` に入った子の本文に親の前駆を付与しないよう材料をクリアする。
       その後の親の生成は親の送る列を見ているので、その列から作り直す
       (Codex 七巡目)。
     - 保存に成功した返事とスペルの周の発言は、モデルの設定に関係なく、送る列の
@@ -746,7 +746,7 @@ def _round_message_for_next_call(
     in_pulse_message_forms_differ_from_restored_history.md)。
 
     記録に保存する元の発言は変えない (_store_memory には assistant_content を
-    そのまま渡す)。アスペクトは _store_memory が記録に刻むのと同じ出所
+    そのまま渡す)。アスペクトは _store_memory が記録に書き込むのと同じ出所
     (PulseContext の今のライン) から読む。OFF のモデルの列は変えない
     (不変条件 2)。
 
@@ -1079,12 +1079,12 @@ def _build_say_metadata(
 
 
 def _occupants_snapshot(runtime: Any, building_id: str) -> Optional[List[str]]:
-    """いまその部屋に居る面々の写し。引けなければ ``None``。
+    """いまその部屋に居る在室者の写し。取得できなければ ``None``。
 
     Beat の記録の「聞いた人」(heard_by) と「同席者」(with) は、その Beat が
     **始まった時点**の在室者で作る (契約 3)。記録を書くのが後になる経路
     (スペルループを使わない 2 経路) のために、開始時点でここで写しを取る。
-    None は「写しが無い」— 受け手は書き込み時点の在室表へ倒す。
+    None は「写しが無い」— 受け手は書き込み時点の在室表へフォールバックする。
     """
     try:
         occupants = runtime.manager.occupants.get(building_id, [])
@@ -1115,7 +1115,7 @@ def _emit_say_and_capture(
     参照できるようにするため（``state["_last_message_id"]``）。
 
     ``event_callback`` を渡すと、建物への保存が成功した回だけ保存完了
-    イベント (``speak_persisted``) が流れる (発火は emit_say 内の共通の口)。
+    イベント (``speak_persisted``) が流れる (発火は emit_say 内の共通経路)。
 
     ``occupants_snapshot``: 「聞いた人」を導く在室者の写し (Beat 開始時点)。
     None なら書き込み時点の在室表 (従来挙動)。
@@ -1150,7 +1150,7 @@ def _emit_beat_segments(
     ストリーミングを使わない 2 経路 (tool モード / 全文一括) の共通処理。
     スペルループが周ごとに割った本文を、**その周の生成が始まった部屋** へ順に
     emit する。1 件にまとめると、周の途中で移動したペルソナの発言が全部どちらか
-    片方の部屋に落ちる (docs/issues/pulse_beats_merge_into_single_record.md)。
+    片方の部屋に記録されてしまう (docs/issues/pulse_beats_merge_into_single_record.md)。
 
     メタデータの帰属 (契約 4): 中間 Beat はその周の使用量と思考、締めの Beat が
     ``final_metadata_factory`` の全部入り (activity_trace も含む)。
@@ -1288,7 +1288,7 @@ def _store_beat_memory(
 
     成功 (= 書けた message_id が truthy) したら ``state["_beat_memorized"]`` を
     立てる — 「この Beat の本文はもう記憶に書かれた」の印で、Beat の出口の補填が
-    二重に書き込むのを止める鍵。書けた行の id も ``BEAT_MEMORY_ID_KEY`` に残す
+    二重に書き込むのを防ぐためのフラグ。書けた行の id も ``BEAT_MEMORY_ID_KEY`` に残す
     (``_finalize_beat`` が送る `messages`の返事に載せる)。返り値は書けた message_id
     (失敗は falsy)。
     """
@@ -1298,7 +1298,7 @@ def _store_beat_memory(
     if reasoning_details is not None:
         metadata["reasoning_details"] = reasoning_details
     # 本文を作った呼び出しのメッセージごとの分け方。本文と結合が一致しなければ
-    # ``_store_memory`` が落とす。言い切っていない本文には付けない。
+    # ``_store_memory`` が破棄する。言い切っていない本文には付けない。
     if output_phases is not None and not interrupted:
         metadata[OUTPUT_PHASES_METADATA_KEY] = output_phases
     # 「言い切っていない」印は建物履歴とペルソナの記憶の両方に載せる。
@@ -1624,7 +1624,7 @@ def _finalize_beat(runtime, beat: BeatExecution) -> None:
             )
             if _important_stored:
                 # memorize 節 (_store_beat_memory) と同じ印 — この Beat の本文は
-                # もう記憶に書かれた。Beat の出口の補填が二重に書かないための鍵。
+                # もう記憶に書かれた。Beat の出口の補填が二重に書き込まないためのフラグ。
                 _mark_beat_memorized(state, _important_stored)
             else:
                 LOGGER.warning("[sea][llm] Important dual-write failed for node %s", node_id)
@@ -1646,7 +1646,7 @@ def _finalize_beat(runtime, beat: BeatExecution) -> None:
     # 本文が空の返事 (tool_calls だけ) にも載せる。記録には JSON 本文で書かれて
     # いて、送る `messages` の dict は本文が空。predecessor_message_id は SAIVerse が
     # 組んだ `messages` の段階で決めるので (sea/message_stamp.py)、送る先の
-    # クライアントの変換がこの dict を落とす場合 (Anthropic・xAI) も、次の LLM
+    # クライアントの変換がこの dict を除外する場合 (Anthropic・xAI) も、次の LLM
     # ノードの sync_presented_message_ids_with_sent はこの dict を数える。
     #
     # この LLM ノードが返事を記憶に保存しなかった (`_beat_memorized` が立っていない。
@@ -2232,7 +2232,7 @@ def _rescue_multiline_args(
     ``_SPELL_PATTERN`` は MULTILINE の行単位マッチ (``.`` は改行を跨がない) の
     ため、LLM が args の JSON 文字列値に **生の改行** を書くと ``group(2)`` は
     先頭行で千切れて必ず parse に失敗する (2026-07-05 実 LLM シム 異常 #2:
-    document_create の本文入り args が丸ごと握り潰された)。
+    document_create の本文入り args が丸ごと無視された)。
 
     ここでは args の開始 ``{`` から brace の対応を追い (文字列リテラル内は
     数えない)、対応する閉じ ``}`` までを取り出した上で、文字列値の中の生改行を
@@ -2278,7 +2278,7 @@ def _rescue_multiline_args(
             elif ch == "\n":
                 out.append("\\n")
             elif ch == "\r":
-                # \r\n は次の \n 側で \\n になる。単独 \r も \\n に倒す
+                # \r\n は次の \n 側で \\n になる。単独 \r も \\n に変換する
                 if i + 1 >= end_limit or text[i + 1] != "\n":
                     out.append("\\n")
             else:
@@ -2625,7 +2625,7 @@ def _build_malformed_args_error(spell_name: str, args_raw: str) -> str:
 
     unknown spell と同じく [Spell Error] としてペルソナに返し、次のラウンドで
     正しい書式で再発動できるようにする (何が悪いか + 正しい書式例)。
-    握り潰すとペルソナは失敗自体を知覚できず、書き上げた内容ごと平文として
+    エラーを無視するとペルソナは失敗自体を知覚できず、書き上げた内容ごと平文として
     消える (2026-07-05 実 LLM シム 異常 #2)。
     """
     preview = args_raw if len(args_raw) <= 120 else args_raw[:120] + "…"
@@ -2797,8 +2797,8 @@ async def _run_spell_tool_async(
     確認なしで通してよいかの根拠に使う。
 
     ``ok=False`` は機械的失敗 (実行中の例外 / レジストリ未登録) — quick_spell.md
-    §3.3 Phase 1。従来は例外が文字列に溶けて成功と区別できず、例外死が
-    ``[Spell Result]`` の顔をして注入されていた既存バグの修正を兼ねる。
+    §3.3 Phase 1。従来は例外が文字列化されて成功と区別できず、例外による失敗が
+    ``[Spell Result]`` 扱いになって注入されていた既存バグの修正を兼ねる。
 
     Tool return values are normalized via ``tools.core.parse_tool_result``,
     which accepts:
@@ -3051,7 +3051,7 @@ async def _consume_pipeline_stream(
       (Beat の出口の後始末が読む。2026-08-27 Codex 指摘 — 無いと、途中死した回の
       確定が空文字になり、final の連番が発火済みの sub-speak と衝突する)
     - ``emit_building_id``: この stream が属する下書き行の部屋。sub-speak の
-      配送先と、画面イベントに載せる ``building_id`` に使う。省略すると現在地を
+      送信先と、画面イベントに載せる ``building_id`` に使う。省略すると現在地を
       1 回だけ引いて使う (従来挙動)。Beat ごとに下書き行を切り替えるスペル
       ループは、その周の行を作った部屋を明示で渡す。
 
@@ -3214,14 +3214,14 @@ async def _consume_pipeline_stream(
 
 
 def _is_user_interruption(interrupted_by: Optional[str]) -> bool:
-    """取り消しの起点がユーザーかを、取り消しに刻まれた原因から判定する。
+    """取り消しの起点がユーザーかを、取り消しに記録された原因から判定する。
 
     値の出どころは二系統: 停止ボタン (``saiverse_manager`` の "user_stop") と、
     優先度の高い要求による割り込み (``PulseController`` が ``request.type`` を
-    そのまま刻む — "user" / "auto" / "schedule")。**例外の型では判定しない** —
+    そのまま記録する — "user" / "auto" / "schedule")。**例外の型では判定しない** —
     schedule や auto の割り込みも同じ ``ExecutionCancelledException`` で届くので、
     型だけ見ると機構起点の中断に「ユーザーの操作により」という誤った通告が
-    ペルソナの記憶に入る (2026-08-27 Codex 指摘)。原因が刻まれていない (None)
+    ペルソナの記憶に入る (2026-08-27 Codex 指摘)。原因が記録されていない (None)
     ときはユーザーと断定しない。
     """
     return interrupted_by in ("user", "user_stop")
@@ -3330,10 +3330,10 @@ def _save_cut_utterance(
         )
         if event_callback and body:
             # 流し込みの吹き出しを閉じる合図 (止まった Beat はこの先で例外を
-            # 投げるか黙って閉じるので、通常の完了の合図は届かない)。
+            # 投げるかサイレントに閉じるので、通常の完了の合図は届かない)。
             # 「言い切っていない」の印は載せない — 画面のボタンは、返事の
             # 後始末が行に印を付けた後のエラー札 / 知らせ / 履歴の突き合わせで
-            # 出る (印の無い行にボタンを出さない)。配達に失敗しても保存は崩さない。
+            # 出る (印の無い行にボタンを出さない)。送信に失敗しても保存は崩さない。
             try:
                 event_callback({
                     "type": "streaming_complete",
@@ -3696,7 +3696,7 @@ async def _run_spell_loop(
     block below.) Sequential rounds handle dependency chains (result of round
     N used in round N+1).
 
-    戻り値は :class:`SpellLoopResult` — **周ごとに 1 件** の記録に割れた本文
+    戻り値は :class:`SpellLoopResult` — **周ごとに 1 件** の記録に分かれた本文
     (:class:`BeatSegment`) の列と、締めの発言。2026-09-12 以前は全周を 1 本の
     テキストに結合して 1 件だけ保存していたため、周の途中で部屋が変わっても
     保存先の部屋を 1 つしか選べなかった
@@ -3744,7 +3744,7 @@ async def _run_spell_loop(
     **止まった周の本文**: 返事を止める例外 (取り消し・チェックポイントの閉鎖 (BeatGateClosedError)・使うモデルが
     無い回、タスクの取り消し) で周の途中から抜けるとき、まだ確定していない
     その周の本文を :func:`_compose_stopped_round` で組む。ストリーミング経路では
-    共有の器 (``pipeline_streaming_state["salvage"]``) に置いて投げ、Beat の出口の
+    共有の保存先 (``pipeline_streaming_state["salvage"]``) に置いて投げ、Beat の出口の
     保存がそれで下書き行を確定する。そうでない経路は戻り値のセグメントに積んで
     ``stop_error`` で返す。印と通告はどちらの経路でも置かない
     (docs/intent/reply_stop_exit.md — 置くのは返事の一番外側の後始末だけ)。
@@ -3777,7 +3777,7 @@ async def _run_spell_loop(
     # 取り直す — 記録を書くのがループ完了後になる経路のために要る。
     current_occupants = _occupants_snapshot(runtime, current_building_id)
     pending_llm_usage: Optional[Dict[str, Any]] = initial_llm_usage
-    # この Beat の本文を作ったコールの思考。使用量と同じ器・同じライフサイクルで運ぶ
+    # この Beat の本文を作ったコールの思考。使用量と同じデータ構造・同じライフサイクルで保持する
     # (周の頭で参照し、周の終わりの再呼び出しの直後に次の周の分へ入れ替える)。
     pending_reasoning_text: str = initial_reasoning_text or ""
     pending_reasoning_details: Any = initial_reasoning_details
@@ -3812,7 +3812,7 @@ async def _run_spell_loop(
     def _stop_open_round(exc: BaseException) -> Optional[SpellLoopResult]:
         """返事を止める例外で周の途中から抜けるときの、まだ確定していない周の保存材料。
 
-        ストリーミング経路は共有の器に置いて None を返す (呼び出し元が投げ、
+        ストリーミング経路は共有の保存先に置いて None を返す (呼び出し元が投げ、
         Beat の出口の保存がその本文で下書き行を確定する)。そうでない経路は、
         周を 1 つ以上終えていればセグメントに積んだ戻り値を返し (呼び出し元が
         建物へ書いてから投げる)、そうでなければ None (従来どおり投げる — 周が
@@ -3909,12 +3909,12 @@ async def _run_spell_loop(
         if segment.llm_usage:
             extra["llm_usage"] = segment.llm_usage
         # この Beat を生んだ呼び出しの思考。空の周はキー自体を入れない
-        # (``_build_say_metadata`` と同じ流儀 — 空を空として落とす)。
+        # (``_build_say_metadata`` と同じ流儀 — 空の値はそのまま除外する)。
         if segment.reasoning_text:
             extra["reasoning"] = segment.reasoning_text
         if segment.reasoning_details is not None:
             extra["reasoning_details"] = segment.reasoning_details
-        # 「ふと浮かんだ記憶」(自動想起) が起きるのは Pulse の文脈を組む時点、
+        # 「ふと浮かんだ記憶」(自動想起) が起きるのは Pulse のコンテキストを組む時点、
         # つまり **Beat 1 の生成が始まる前**。締めの Beat の
         # ``_build_say_metadata`` に任せると、時系列では序盤の出来事なのに
         # 最後の吹き出しに付く (2026-09-13 実機 4)。ここで pop して最初に
@@ -4158,7 +4158,7 @@ async def _run_spell_loop(
             # Beat は完了を待ち、cancel は Beat 境界で効かせる。非ストリーミング
             # 経路には従来この評価点が無く、cancel された Pulse がラウンドを
             # 走り切っていた。ExecutionCancelledException は下の包括 except で
-            # 握り潰さず re-raise される (caller = PulseController が中断記録を書く)。
+            # 捕捉して無視せず re-raise される (caller = PulseController が中断記録を書く)。
             if _beat_cancel_token is not None and _beat_cancel_token.is_cancelled():
                 raise ExecutionCancelledException(
                     message="Execution interrupted between spell rounds",
@@ -4366,7 +4366,7 @@ async def _run_spell_loop(
             # valid_results: (result_text, result_meta, executed)。executed=False は
             # ゲートでブロックされた spell (round_records で success=False になる)。
             valid_results: List[Tuple[str, Optional[Dict[str, Any]], bool]] = []
-            # 実行の途中経過を器に見せる (リストの参照ごと — 以後の append が
+            # 実行の途中経過を共有の保存先へ渡す (リストの参照ごと — 以後の append が
             # そのまま見える)。実行の途中で返事が止まったとき、受け取り済みの
             # 結果だけを行に残す材料 (``_stop_open_round``)。
             _round_progress["valid_spells"] = valid_spells
@@ -4668,7 +4668,7 @@ async def _run_spell_loop(
 
             # ---- Beat 頭の知覚消費 (perception_buffer.md §4.2 2026-08-08 改訂) ----
             # boundary のチェックポイントで知覚バッファの消費もあわせて実行する。この周のスペルが
-            # 世界を変えた帰結 (移動先の様子・入室配送など) を、次の生成が始まる
+            # 世界を変えた帰結 (移動先の様子・入室通知の反映など) を、次の生成が始まる
             # 前に SAIMemory へ書き出し、同じ内容を作業中の messages にも append
             # して「記憶に書いた内容」と「続きの生成が見る内容」を一致させる。
             # 消費は最外周の認知 Beat のみ (子ラインは親 Beat の一部。gate の
@@ -4773,10 +4773,10 @@ async def _run_spell_loop(
                             **runtime._get_cache_kwargs(getattr(persona, "persona_id", None)),
                             **_continuous_cache_kwargs(state, persona, building_id),
                         )
-                    # progress に spell 側の器そのものを渡す — retry ストリームの
+                    # progress に spell 側のコンテナそのものを渡す — retry ストリームの
                     # 途中で死んでも、発火済みの sub-speak 連番と受信済みの chunk が
-                    # 器に残る。この周の下書き行はこの retry のための新しい行なので、
-                    # 途中死した回の確定本文はこの器の chunk が正 (Beat 分割前は
+                    # コンテナに残る。この周の下書き行はこの retry のための新しい行なので、
+                    # 途中死した回の確定本文はこのコンテナの chunk が正 (Beat 分割前は
                     # round 1 の text が正で、回収してはいけなかった)。
                     _retry_text, _retry_sub_seq, _retry_spell_detected, _retry_cancelled = await _consume_pipeline_stream(
                         _retry_stream,
@@ -4828,9 +4828,9 @@ async def _run_spell_loop(
                         )
             except EmptyResponseError:
                 # スペルの後に何も言わないのは正常な終わり方。ストリーミング経路は
-                # 空の本文を例外なしで受け取って黙って終わるので、全文一括の
+                # 空の本文を例外なしで受け取ってエラーを出さずに終わるので、全文一括の
                 # クライアントが空の応答を例外にした回も同じく「続きは空」として
-                # 扱う — 受け取り方の違いで、同じ沈黙がエラーの札になったり
+                # 扱う — 受け取り方の違いで、同じ沈黙がエラー扱いになったり
                 # ならなかったりしないように。
                 retry_result = ""
             except ModelUnavailableError:
@@ -4849,14 +4849,14 @@ async def _run_spell_loop(
                 # 例外として下の except が扱う。
                 raise
             except Exception as exc:
-                # LLMError に包まれずに届いた想定外の例外 (ストリームを読んで
+                # LLMError にラップされずに届いた想定外の例外 (ストリームを読んで
                 # いる途中の接続断など)。これも続きの生成の失敗であって、
                 # スペル系の内部エラーではない — 包括 except に「スペル内部の
-                # 致命エラー」として飲ませると、注記つきで黙って閉じて画面に
-                # 何も出ない (スペル無しの同じ切断はエラー札が出るので、同じ
-                # 失敗が場面で違う顔になる)。普通の返事の失敗と同じ形
-                # (LLM ノードの一番外側の包み方) の LLMError に包んで、
-                # 続きの失敗の道に載せる。asyncio.CancelledError は
+                # 致命エラー」として捕捉させると、注記つきでサイレントに閉じて画面に
+                # 何も出ない (スペル無しの同じ切断はエラー表示が出るので、同じ
+                # 失敗が場面によって違う振る舞いになる)。普通の返事の失敗と同じ形
+                # (LLM ノードの一番外側のラップ方法) の LLMError にラップして、
+                # 続きの失敗の経路に載せる。asyncio.CancelledError は
                 # BaseException なのでここには来ない。
                 _continuation_error = LLMError(
                     f"LLM node failed: {type(exc).__name__}: {exc}",
@@ -4874,7 +4874,7 @@ async def _run_spell_loop(
             )
             pending_output_phases = _consume_output_phases(llm_client)
             # このラウンドの生成を作ったコールの三つ組 (sea/message_stamp.py)。
-            # 直後の _store_memory がラウンドの発言を刻むので、ここで更新する。
+            # 直後の _store_memory がラウンドの発言を記録するので、ここで更新する。
             record_call_tokens(state, retry_usage)
             # この retry が作るのは **次の** Beat の本文なので、使用量も次の
             # セグメントへ引き渡す (Beat ごとの帰属、契約 4)。
@@ -5074,7 +5074,7 @@ async def _run_spell_loop(
         # Beat 境界の中断 / チェックポイント (BeatGate) の fail-closed は「spell 系の内部エラー」ではなく
         # 実行制御の正規イベント。partial 保存へ降格しない
         # (caller = PulseController / run_meta_user が型別に処理する)。
-        # まだ確定していない周の本文は残す — ストリーミング経路は器に置いて
+        # まだ確定していない周の本文は残す — ストリーミング経路は共有の保存先に置いて
         # 投げ、そうでない経路は周を終えていれば書かせてから投げさせる。
         _stopped = _stop_open_round(exc)
         if _stopped is not None:
@@ -5082,7 +5082,7 @@ async def _run_spell_loop(
         raise
     except asyncio.CancelledError as exc:
         # タスクの取り消し (サーバー停止等)。下書き行を確定するのは Beat の
-        # 出口なので、ストリーミング経路の止まった周の本文だけ器に置いて投げる。
+        # 出口なので、ストリーミング経路の止まった周の本文だけ共有の保存先に置いて投げる。
         _stop_open_round(exc)
         raise
     except Exception as exc:
@@ -5174,7 +5174,7 @@ async def _decide_spell_args_via_playbook(
         "_model_binding": outer_state.get("_model_binding"),
     }
     # 呼び出し元の列のリアルタイムスペルの状態を引き継ぐ (run_playbook スペルと
-    # 同じ口 — sea/runtime_context.realtime_spell_handover)。器 (実行済みの状態と
+    # 同じ経路 — sea/runtime_context.realtime_spell_handover)。共有コンテナ (実行済みの状態と
     # 結果) は上の PulseContext に載っている。ON のモデルでは同じ Pulse の中で
     # 一度だけ実行し、OFF では今までどおり子が自分で実行する (docs/intent/
     # persist_realtime_and_recall.md §4.1)。
@@ -5468,10 +5468,10 @@ async def _execute_realtime_spells(
     (:func:`_persist_turn_realtime_and_recall`)。このとき結果は SAIMemory の
     ``perception_batches`` に入り、次のターン以降も同じ位置に送られる。もう
     送ったまとまりには足さない (別の末尾のメッセージに置き、保存しない)。
-    実行は同じ Pulse の中で一度だけで、結果 (本文と画像) を器
+    実行は同じ Pulse の中で一度だけで、結果 (本文と画像) を共有コンテナ
     (``state["_realtime_spells_once"]``) に残す — 実行しなかった親・子の列には
     lg_llm_node が :func:`_deliver_realtime_spell_result` で同じ結果を届ける。
-    OFF のモデルの列には器が無く、今までどおり Playbook ごとに実行する。
+    OFF のモデルの列にはこの共有コンテナが無く、今までどおり Playbook ごとに実行する。
     """
     messages = state.get("_messages")
     if not isinstance(messages, list):
@@ -5562,7 +5562,7 @@ async def _execute_realtime_spells(
         return
 
     new_content = "\n".join(f"- {s}" for s in result_sections)
-    # 器へ結果を残す (残すモデルの列だけ — 器は OFF の列には無い)。実行しなかった
+    # 共有コンテナへ結果を残す (残すモデルの列だけ — 共有コンテナは OFF の列には無い)。実行しなかった
     # 側へ届ける写しなので、ここで置く辞書とは共有しない。
     once = state.get("_realtime_spells_once")
     if isinstance(once, dict):
@@ -5578,14 +5578,14 @@ def _deliver_realtime_spell_result(state: dict) -> None:
     """同じ Pulse の別の Playbook が実行したリアルタイムスペルの結果を、この列に届ける。
 
     docs/intent/persist_realtime_and_recall.md §4.1。残すモデルの列だけで呼ぶ
-    (器 ``state["_realtime_spells_once"]`` を持つのはその列だけ)。置き方は
+    (共有コンテナ ``state["_realtime_spells_once"]`` を持つのはその列だけ)。置き方は
     実行した側と同じ一枚 (:func:`_place_realtime_spell_result`) — そのターンの
     まとまりに入れ、まとまりが無ければ一番後ろに作り、もう送ったまとまりには
     足さない。
 
     この Pulse が残した行 (実行した側が先に生成を終えて保存したもの) が既に
     この列にあるときは届けない — 結果はその行に入っていて、二度並べることになる
-    (文脈を組み直す子が、親の保存の後に走ったとき)。
+    (コンテキストを組み直す子が、親の保存の後に走ったとき)。
     """
     messages = state.get("_messages")
     if not isinstance(messages, list):
@@ -5653,7 +5653,7 @@ def _place_realtime_spell_result(
             target_msg = messages[turn_idx]
         else:
             # もう LLM へ送ったまとまりは不変 (§4.1)。実行と届けは列の最初の
-            # LLM ノードの送信より前に済むので、ここへ来るのは器を引き継がない
+            # LLM ノードの送信より前に済むので、ここへ来るのは共有コンテナを引き継がない
             # 経路でスペルが送信の後に走ったときだけのはず — 結果は別の末尾の
             # メッセージに置き、保存しない (まとまりの印を付けないので、保存の
             # 対象にも次の追記先にもならない)。
@@ -5735,7 +5735,7 @@ def lg_llm_node(runtime, node_def: Any, persona: Any, building_id: str, playbook
             state["_pre_spells_executed"] = True
             if not state.get("_spell_enabled"):
                 # SPELL_ENABLED=false はどの経路のスペル実行も止める (下の realtime
-                # spell gate と同じ思想)。黙って握り潰すと、チャット UI で「ツール
+                # spell gate と同じ思想)。サイレントに無視すると、チャット UI で「ツール
                 # 指定」を選んだユーザーが実行されたものと思い込む — 警告ログと
                 # status イベントで、実行しなかったことを表に出す
                 # (docs/intent/spell_disabled_mode.md §4-7)。
@@ -5770,13 +5770,13 @@ def lg_llm_node(runtime, node_def: Any, persona: Any, building_id: str, playbook
         # when the persona's spell system is enabled — SPELL_ENABLED=false must stop
         # this auto-execution path too, not just LLM-invoked spells (Spell 監査 P1).
         # リアルタイム情報と自動想起を残すモデルの列では、実行済みの状態と結果を
-        # 子の Playbook と器 (``_realtime_spells_once`` — Pulse に一つで PulseContext
-        # に置かれ、どの子の入口からも同じ器に届く。sea/runtime_graph.
+        # 子の Playbook と共有コンテナ (``_realtime_spells_once`` — Pulse に一つで PulseContext
+        # に置かれ、どの子の入口からも同じ共有コンテナを参照できる。sea/runtime_graph.
         # compile_with_langgraph) で
         # 共有する: 同じ Pulse の中で一度だけ実行し、実行しなかった側 (親・子、
         # 実行順は問わない) には同じ結果をそのターンのまとまりに入れて届ける
         # (docs/intent/persist_realtime_and_recall.md §4.1)。OFF のモデルの列には
-        # 器が無く、今までどおり Playbook ごとに実行する。
+        # この共有コンテナが無く、今までどおり Playbook ごとに実行する。
         if state.get("_spell_enabled") and not state.get("_realtime_spells_executed"):
             state["_realtime_spells_executed"] = True
             _rt_once = state.get("_realtime_spells_once")
@@ -5825,21 +5825,21 @@ def lg_llm_node(runtime, node_def: Any, persona: Any, building_id: str, playbook
         # 「この Beat の本文は記憶に書かれた」の印のリセット。state は pulse 内で
         # 複数ノードに共有されるため、前のノードが立てた印を持ち越すと、この
         # ノードの Beat が死んだときの補填 (`_backfill_memory_on_beat_death`) が
-        # 「もう書かれた」と誤認して黙る。Beat の入り口で必ず倒す。
+        # 「もう書かれた」と誤認してスキップされる。Beat の入り口で必ずリセットする。
         state.pop("_beat_memorized", None)
-        # 書いた行の id も同じ理由で倒す — 前のノードの id をこのノードの返事に
+        # 書いた行の id も同じ理由でクリアする — 前のノードの id をこのノードの返事に
         # 載せると、送る `messages`の返事が別の行を名乗る。
         state.pop(BEAT_MEMORY_ID_KEY, None)
-        # 前のノードが記憶に保存しなかった返事 (`_unstored_reply`) も倒す — 残すと、
+        # 前のノードが記憶に保存しなかった返事 (`_unstored_reply`) もクリアする — 残すと、
         # このノードの後ろの MEMORIZE / SPEAK / THINK が、前のノードの返事の dict に
         # 行の id を載せうる (このノードの返事は `_finalize_beat` が改めて書く)。
         clear_unstored_reply(state)
-        # 「建物にはあるが記憶に無い本文」の受け渡しも同じ理由で入り口で倒す —
+        # 「建物にはあるが記憶に無い本文」の受け渡しも同じ理由で入り口でクリアする —
         # 前のノードの本文を、このノードの Beat の補填が書いてしまう。
         state.pop(BEAT_BODY_UNMEMORIZED_KEY, None)
         # 「サーバーがこの Beat の最初のストリームを切断した」という通知。state には
         # 置かない — Beat をまたいで残留すると、次の Beat の言い切った発言に
-        # 偽の印が乗る (2026-09-13 検算)。消費はこの Beat の中で、締めの発言が
+        # 偽の印が乗る (2026-09-13 検証)。消費はこの Beat の中で、締めの発言が
         # 途切れたまま確定するときだけ行う (スペルの周を挟む回はループが
         # 引き継いで見分ける。docs/issues/spell_round_stream_cut_is_not_detected.md)。
         _initial_stream_error: Optional[Dict[str, Any]] = None
@@ -5857,7 +5857,7 @@ def lg_llm_node(runtime, node_def: Any, persona: Any, building_id: str, playbook
         _pipeline_spell_state: Optional[dict] = None
         # 本文ストリームの途中経過 (_consume_pipeline_stream が書き続ける)。
         # ストリーム消費中に例外が出ると返り値は届かないため、途中まで受けた
-        # 本文と発火済みの sub-speak 連番は、この器からしか回収できない。
+        # 本文と発火済みの sub-speak 連番は、このコンテナからしか回収できない。
         _stream_progress: Dict[str, Any] = {}
         # 「_emit_say_and_capture で建物へ本文を書いた」の印。建物へ本文を
         # 書く口は下書き行の確定 (pipeline_finalized) だけではない — tool
@@ -5888,13 +5888,13 @@ def lg_llm_node(runtime, node_def: Any, persona: Any, building_id: str, playbook
             行を作る (`docs/issues/pulse_beats_merge_into_single_record.md`)。
             そのため閉包の初期値 (`pipeline_msg_id` / `pipeline_eff_bid`) を直に
             読むと、2 周目以降に死んだ回で **もう確定した最初の行** を後始末しに
-            行き、進行中の行が孤児になる。共有の器を正とする。
+            行き、進行中の行が孤児になる。共有コンテナを正とする。
             """
             if _pipeline_spell_state is not None and "msg_id" in _pipeline_spell_state:
                 live_id = _pipeline_spell_state.get("msg_id")
                 live_finalized = bool(_pipeline_spell_state.get("finalized"))
                 if live_id == pipeline_msg_id:
-                    # ループを抜けた後は閉包側が同じ行を確定させる。器の印は
+                    # ループを抜けた後は閉包側が同じ行を確定させる。共有コンテナ側のフラグは
                     # ループの中でしか進まないので、両方を見ないと二重に確定する。
                     live_finalized = live_finalized or pipeline_finalized
                 return (
@@ -5907,7 +5907,7 @@ def lg_llm_node(runtime, node_def: Any, persona: Any, building_id: str, playbook
         def _save_draft_on_beat_death(exc: BaseException) -> None:
             """Beat がどんな形で死んでも、未確定の下書き行を残さない。
 
-            下書き行は本文の器で、確定して初めて中身が入る。確定しないまま Beat が
+            下書き行は本文の保存先で、確定して初めて中身が入る。確定しないまま Beat が
             死ぬと、本文の入らない行がデータベースに残り、画面はそれを描かないので
             **発言そのものが消える** (2026-05-19〜08-26 の 3 ヶ月で 32 件。経緯は
             docs/issues/orphaned_streaming_placeholder_cleanup.md)。
@@ -5934,9 +5934,9 @@ def lg_llm_node(runtime, node_def: Any, persona: Any, building_id: str, playbook
                 _pipeline_spell_state["finalized"] = True
             try:
                 # sub_seq の最新値は、本文ストリームの途中経過と spell loop 側の
-                # 器のどちらかで進んでいることがある。古い値で final を打つと
+                # 共有コンテナのどちらかで進んでいることがある。古い値で final を打つと
                 # voice-tts の連番が既出の番号と衝突する。
-                # 2 周目以降の下書き行は連番を 0 から積み直すので、器の値だけが正。
+                # 2 周目以降の下書き行は連番を 0 から積み直すので、共有コンテナの値だけが正。
                 _spell_round = 1
                 if _pipeline_spell_state is not None:
                     _spell_round = int(
@@ -5957,17 +5957,17 @@ def lg_llm_node(runtime, node_def: Any, persona: Any, building_id: str, playbook
                             int(_pipeline_spell_state.get("sub_seq", 0) or 0),
                         )
                 # 行に残す本文と、その形。
-                # - スペルループが止まった周の本文を器に置いていれば、それが正
+                # - スペルループが止まった周の本文をデータ構造に保持していれば、それが正
                 #   (受け取り済みの結果だけを折りたたみに入れ、結果の来ていない
                 #   スペルは唱えた行だけを残した形。周の頭で記憶に書いた本文は
                 #   重ねない)。
                 # - 2 周目以降の下書き行は「その周の retry ストリーム」の行なので、
-                #   回収元はスペルループ側の器の chunk (ストリームの途中で死んだ
-                #   本文 = 途中で切れた本文)。閉包の text は最初の周の本文で、
+                #   回収元はスペルループ側コンテナの chunk (ストリームの途中で途切れた
+                #   本文 = 途中で切れた本文)。クロージャの text は最初の周の本文で、
                 #   それは別の行として既に確定している。
-                # - 最初の行: ストリームを受け切った本文 (閉包の text) があれば
+                # - 最初の行: ストリームを受け切った本文 (クロージャの text) があれば
                 #   スペル行の有無で組み直す (ループに入る前に死んだ回)。無ければ
-                #   途中経過の chunk (ストリームの途中で死んだ = 途中で切れた本文)。
+                #   途中経過の chunk (ストリームの途中で途切れた = 途中で切れた本文)。
                 salvage_text = ""
                 salvage_form = SAVED_FORM_CUT
                 salvage_memory: Optional[str] = None
@@ -6282,11 +6282,11 @@ def lg_llm_node(runtime, node_def: Any, persona: Any, building_id: str, playbook
             # ``messages`` をそのまま最初の送信に使い、スペルループもこの列に周の
             # 発言を積み足していく (周の行は append_presented_message_id で列を
             # 伸ばす)。材料が無い (state["last"] を書き換えうるノードの後で
-            # compile_playbook が落とした後) なら送る `messages`から
+            # compile_playbook がクリアした後) なら送る `messages`から
             # 作り直し、材料がある回は中身を変えずに、送る `messages`で末尾より後ろにある
             # 記録の行 (同じ Playbook の前の LLM ノードが書いた返事) だけを足す。
             # 数えるのはこの ``messages`` (クライアントへ渡す前) の行で、各クライアントが
-            # 送る直前に行う変換 (本文の空な行を落とす等) は見ない — predecessor_message_id
+            # 送る直前に行う変換 (本文が空の行を除外する等) は見ない — predecessor_message_id
             # の定義は SAIVerse が組んだ `messages` の段階 (sea/message_stamp.py)。
             sync_presented_message_ids_with_sent(state, messages)
 
@@ -7316,7 +7316,7 @@ def lg_llm_node(runtime, node_def: Any, persona: Any, building_id: str, playbook
                                     building_id=pipeline_eff_bid,
                                     msg_id=pipeline_msg_id,
                                     partial_text=_partial_ns,
-                                    # 連番はスペル側の器から引き継いだ値 (2 周目
+                                    # 連番はスペル側のコンテナから引き継いだ値 (2 周目
                                     # 以降は 0 から積み直している)。
                                     sub_seq=pipeline_sub_seq,
                                     pulse_id=pulse_id,
@@ -7338,15 +7338,15 @@ def lg_llm_node(runtime, node_def: Any, persona: Any, building_id: str, playbook
                                         _pipeline_spell_state["finalized"] = True
                                 elif _partial_ns.strip() or pipeline_sub_seq > 0:
                                     # 途中まで流れた本文がある回 (続きの生成が
-                                    # 途中で内部エラーに落ち、ループが注記つきで
+                                    # 途中で内部エラーになり、ループが注記つきで
                                     # 閉じた回)。その部分文を途中で切れた本文
                                     # として保存し、「この後で話が止まった」を
                                     # 記録に書き足す — この返事は例外なしで
                                     # 閉じるので、印と通告は返事の後始末が
                                     # その書き足しを見て置く (2026-08-25 設計決定の形式)。
                                     # 確定先はこの行を作った部屋、連番は
-                                    # スペル側の器の値 (2 周目以降は 0 から
-                                    # 積み直しているので閉包の値では衝突する)。
+                                    # スペル側のコンテナの値 (2 周目以降は 0 から
+                                    # 積み直しているのでクロージャの値では衝突する)。
                                     # 音声のストリームもこの確定が閉じる。
                                     LOGGER.warning(
                                         "[sea][pipeline] the closing beat produced "
@@ -7489,11 +7489,11 @@ def lg_llm_node(runtime, node_def: Any, persona: Any, building_id: str, playbook
                         # 下書き行を作れなかった回 (_pipeline_spell_state が None)
                         # はループがストリーミングを使わずに走るので、止まった
                         # 理由は例外ではなく戻り値に載って返る。それまでの周の
-                        # 発言は上で建物へ書き終えたので、ここで理由を投げる —
-                        # 投げないと取り消し・チェックポイントの閉鎖 (BeatGateClosedError)・使うモデルが無い回・
-                        # 続きの失敗が握り潰され、返事が正常に終わったことになる
+                        # 発言は上で建物へ書き終えたので、ここで例外を送出する —
+                        # 送出しないと取り消し・チェックポイントの閉鎖 (BeatGateClosedError)・使うモデルが無い回・
+                        # 続きの失敗が無視され、返事が正常に終わったことになる
                         # (SpellLoopResult.stop_error の docstring。ツールモード・
-                        # 全文一括・作業セッションの口と同じ)。
+                        # 全文一括・作業セッションの呼び出し口と同じ)。
                         if _spell_result_ns.stop_error is not None:
                             raise _spell_result_ns.stop_error
                     else:

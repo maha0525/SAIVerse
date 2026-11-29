@@ -23,7 +23,7 @@
 
 「ユーザー会話中」の判定は**メモリ内の会話状態**の有無
 (``saiverse.user_conversation.get_open_conversation``)。無応答タイムアウト
-(既定 30 分、AI.USER_CONV_TIMEOUT_MINUTES) が会話状態を落とす瞬間が「会話終了」に
+(既定 30 分、AI.USER_CONV_TIMEOUT_MINUTES) が会話状態を解除する瞬間が「会話終了」に
 相当する。基準データ (正) の格納先は三代目 — Track の status (v1) → 開いている会話の出来事
 (life.md §7 案 Y、2026-07-13) → メモリ内状態 (autonomous_behavior_v3.md §7、
 2026-08-22)。**意味論は三代とも不変**で、変わったのは「いま」を持つ場所だけ。
@@ -50,13 +50,13 @@ kind 別ハンドラはレジストリ方式 (``register_slot_handler``)。kind 
 コマの skipped はシステム都合とペルソナ判断を区別して記録する (``skip_reason``)。
 システム都合のスキップ (ハンドラ未登録 / 予算切れ / 会話優先の流れ) を
 「見送り」= 本人の判断としてペルソナに提示すると、就寝判断がしてもいない判断の
-理由を捏造する (接地原則違反、2026-07-05 実 LLM シムで実証)。実績ラベルは
+理由を捏造する (実データに基づく原則違反、2026-07-05 実 LLM シムで実証)。実績ラベルは
 :func:`slot_result_label` が skip_reason 込みで返す。
 
 時刻はすべて ``saiverse.clock.now()`` を読む (v2 §12 の不変条件)。
 EventScheduler の同一 key 再 push は既存の再スケジュール挙動 (古い予約の
 cancel + 上書き) に従うため、``schedule_day_plan`` / ``reschedule_pending_slots``
-の二重呼び出しで二重発火しない (冪等)。
+の二重呼び出しで二重発火しない (再実行しても安全 / 冪等)。
 """
 from __future__ import annotations
 
@@ -206,7 +206,7 @@ def slot_result_label(slot: Dict[str, Any]) -> str:
     skipped はシステム都合 (skip_reason) を明示して返す。「見送り」のような
     本人判断を示唆する語は、実際に本人が判断した記録があるときにしか使わない
     (現状、本人判断でコマを skipped にする機構は無い — 残り時間割の全置換で
-    コマ自体が消える)。理由の無い旧データは中立の「実行されず」に倒す。
+    コマ自体が消える)。理由の無い旧データは中立の「実行されず」として扱う。
     """
     status = str(slot.get("status") or STATUS_PENDING)
     if status == STATUS_SKIPPED:
@@ -263,7 +263,7 @@ META_BUDGET_USED = "budget_used_rounds"
 # v0.4 までは起床判断 (day_open) で LLM がライフを「宣言」していたが、実機初日
 # (2026-07-13) にペルソナが過去起点・予算不整合のライフを宣言できてしまう
 # 破綻が起き、まはーの設計決定で責任分界を全面改訂した — ライフ = ユーザーが設定する
-# 起床・就寝の区間 (PersonaSchedule が器)。ペルソナは宣言しない。以下の宣言口
+# 起床・就寝の区間 (PersonaSchedule がデータの保存先)。ペルソナは宣言しない。以下の宣言時
 # 検証 (重なり・谷コマ・均等モード間隔) は廃止し、システムが day_open 発火時に
 # :func:`confirm_life_for_today` で確定して保存する (呼び出し元は
 # saiverse.autonomy_wiring.fire_judgment_point)。永続化・予算 DB 記録・予算ゲート・
@@ -510,9 +510,9 @@ def _validate_and_normalize_slots(
 
         # 不変 ID (コマの stable identity)。既存を保持し、無ければ採番する。
         # 配列 index はハンドラ中の時間割組み替え (post_session の
-        # replace_remaining_slots) で移動しうるため、発火・精算・回復・冪等キー・
+        # replace_remaining_slots) で移動しうるため、発火・精算・回復・重複防止キー (冪等キー)・
         # EventScheduler の予約 key は index ではなくこの ID で対象コマを一意に指す
-        # (A6 二重 done の是正)。plan 内での重複は許さない — id が唯一の照準に
+        # (A6 二重 done の是正)。plan 内での重複は許さない — id が唯一の識別子に
         # なったため、複製コマ (LLM が既存コマを id ごと写した等) は後の方に
         # 新しい id を振り直す。置換経路は fresh_ids_from で世代ごと採番し直す
         # (docstring 参照)。
@@ -1351,12 +1351,12 @@ def is_keepalive_allowed(manager: Any, persona_id: str) -> bool:
     その日 lives が宣言されていれば、現在時刻がいずれかのライフ区間内のときだけ
     True (谷では False = keep-alive を止める)。lives 未宣言の日 / ペルソナは
     常に True (旧挙動のまま — 完全後方互換)。判定失敗時は True にフォールバック
-    する (安全側は「キャッシュの有効期限を保ち続ける」— keep-alive を止める方向に倒さない)。
+    する (安全側は「キャッシュの有効期限を保ち続ける」— keep-alive を止める側には寄せない)。
 
     ``sea.runtime.SEARuntime.run_cache_keepalive`` が唯一の呼び出し元
     (keep-alive 連鎖の判定を 1 箇所に集約する設計、life.md Phase3)。
 
-    見る営業日は :func:`resolve_business_day` — 予約・watchdog と同じ解決器
+    見る営業日は :func:`resolve_business_day` — 予約・watchdog と同じ解決関数
     (現在時刻を含む確定ライフ優先)。ここだけ現行 PersonaSchedule で日を決めると、
     起床設定を日中に変えた日はライフの真っ最中に「ライフ未宣言の日」を読む。
     """
@@ -1396,7 +1396,7 @@ def get_life_status_now(manager: Any, persona_id: str) -> Dict[str, Any]:
         安全方向が逆であることに注意 (あちらはキャッシュ有効期限 (TTL) の延長を止めない方が安全、
         こちらは嘘の「話しかけやすい」を出さない方が安全)。
 
-    見る営業日は :func:`resolve_business_day` — 予約・watchdog と同じ解決器。
+    見る営業日は :func:`resolve_business_day` — 予約・watchdog と同じ解決関数。
     起床設定を日中に変えた日の深夜、ペルソナが確定ライフの真っ最中でも
     「未宣言」と表示していたのはここが現行 PersonaSchedule で日を決めていたため。
     """
@@ -1404,7 +1404,7 @@ def get_life_status_now(manager: Any, persona_id: str) -> Dict[str, Any]:
         basis = resolve_business_day(manager, persona_id)
         if basis is None:
             # ライフを読めない = どの営業日の状態も判定できない。「未宣言」
-            # (何も出さない) 側へ倒す — 上の Returns の方針そのもの。
+            # (何も出さない) 側へフォールバックする — 上の Returns の方針そのもの。
             LOGGER.warning(
                 "[day_plan] get_life_status_now: lives unreadable (persona=%s); "
                 "reporting lives_declared=False", persona_id,
@@ -1467,7 +1467,7 @@ def _normalize_slots_within_organized_range(
       後ろへずらし、``_validate_and_normalize_slots`` が要求する「開始時刻の
       厳密昇順」と整合させる
     - ずらしてもなお ``now_life`` の範囲 (今〜就寝) をはみ出すコマは、
-      そのコマだけ除外する (部分救済 — 1 コマの異常で時間割全体を潰さない)
+      そのコマだけ除外する (部分救済 — 1 コマの異常で時間割全体を無効にしない)
     - ``now_life`` 以外の (将来の窓の) コマはそのまま通す (v0.4 まで同様、
       1 日 1 窓の初期実装では実質常に通過)
     - 「今」自体がどのライフにも属さない (谷) 場合、丸め先が無いので該当
@@ -1649,7 +1649,7 @@ def derive_default_life_mode(manager: Any, persona_id: str) -> str:
 
     Anthropic/OpenAI 系は均等 (explicit/implicit cache の再送による有効期限の延長が効く)、
     それ以外 (Gemini/Ollama 等) は自由 (life.md §5.1)。モデル未解決・provider
-    不明時は安全側 (自由 = 間隔制約なし) に倒す。
+    不明時は安全側 (自由 = 間隔制約なし) にフォールバックする。
     """
     persona = (getattr(manager, "personas", None) or {}).get(persona_id)
     model = getattr(persona, "model", None)
@@ -1823,7 +1823,7 @@ def _ledger_plan_date(
 ) -> Optional[str]:
     """ライフの DB 記録へ書き込む対象の営業日。省略時は自己解決する。
 
-    解決器は予約・watchdog・表示と同じ :func:`resolve_business_day` (現在時刻を
+    解決関数は予約・watchdog・表示と同じ :func:`resolve_business_day` (現在時刻を
     含む確定ライフ優先)。**解決できないときは None** — 呼び出し元は書き込まない
     こと。どの日か分からないまま積むと、別のライフの DB 記録に数字が乗る (欠落は
     後から追えるが、別のライフの DB 記録に乗った数字は追えない)。
@@ -1854,7 +1854,7 @@ def consume_life_pulse(
     「その日の自発活動の回数 (used / budget)」。
 
     **現在この関数を呼ぶ実体は :func:`_run_slot_life_session` 1 つだけ**
-    (暮らしコマ = 出かける / 自室で過ごす、1 コマ 1 消費)。器の統合
+    (暮らしコマ = 出かける / 自室で過ごす、1 コマ 1 消費)。実行基盤の統合
     (autonomous_pulse_vehicle.md §A) で暮らしの一手は WORKER アスペクト =
     軽量モデルになったが、計上単位はコマのまま維持している — 利用者が数えて
     いるのは呼ばれたモデルの階層ではなく活動の回数だから。作業セッション系
@@ -1972,12 +1972,12 @@ def _life_boundary_outbox_items(
 ) -> list:
     """境界通知の outbox item 列を組み立てる (W5)。
 
-    配送先 (ペルソナの adapter) が無ければ空 — 通知なしで決着する (ペルソナ
+    送信先 (ペルソナの adapter) が無ければ空 — 通知なしで決着する (ペルソナ
     未ロード等は再試行しても届く見込みが無く、失敗扱いにすると節目が永久に
     閉じない)。様式はシステム通知 (role=system・タグ無し本文 + 識別の印、
     docs/intent/system_notice_delivery.md 不変条件 1)、event_message タグ、
     キャッシュ無破壊 (末尾への追記のみ — life.md §9.3)。
-    本文・時刻は enqueue 時点で凍結する (execution_ledger 不変条件 6) — 配送が遅延しても
+    本文・時刻は enqueue 時点で凍結する (execution_ledger 不変条件 6) — 送信が遅延しても
     節目の時刻がずれない。時刻は仮想クロック (clock.now) を尊重しつつ
     tz-aware UTC ISO にする (naive だと adapter が UTC と解釈して ±9h ずれる)。
     """
@@ -2022,14 +2022,14 @@ def apply_life_boundary(
         at-least-once 窓 → **マーカーと通知 outbox を world DB の単一 commit**
         (:func:`mutate_plan_meta` の ``in_session_extra`` で
         :meth:`~saiverse.execution_ledger.ExecutionLedger.mark_applied` を同梱)
-        にし、配送は outbox_id 冪等 (append_ledger_message) で一度きり。
+        にし、通知送信は outbox_id で冪等 (append_ledger_message) となり一度きり。
     (b) 「マーカー書き込み失敗の無条件 True + 即時リトライ 1 回」の暫定 →
         マーカーが書けなければ execution_ledger を failed にし False で正直に失敗し、schedule 側
         backoff が再試行する (claim は failed キーを退避して新 prepared を取る)。
 
     順序: claim → try_mark_running → 冪等段 (keep-alive cancel / TTL 同期 —
     すべて再試行安全) → 「マーカー + applied + 通知 outbox」単一 commit →
-    即時配送試行 (失敗しても durable、チェックポイント / 回復 tick が引き継ぐ)。
+    即時送信試行 (失敗しても durable、チェックポイント / 回復 tick が引き継ぐ)。
 
     実行記録テーブル (``manager.execution_ledger``) は SAIVerseManager が無条件に構築
     するので、execution_ledger なしの縮退経路は持たない (旧 ``_handle_life_start`` /
@@ -2307,7 +2307,7 @@ def _resolve_ttl_clear_delay_seconds(manager: Any, persona_id: str) -> int:
     「**現在の** TTL 設定」で評価する — override (1h) がまだ生きている
     ライフ終端のこの瞬間に読めば、実キャッシュの有効期限 (TTL) 評価と同じ 3600 秒が
     返る。runtime / model が引けない異常系は 3600 秒 (Anthropic explicit 1h
-    相当) にフォールバックする (長すぎる側に倒す — 早すぎる clear が
+    相当) にフォールバックする (長すぎる側に寄せる — 早すぎる clear が
     「実キャッシュは生きているのに anchor は失効扱い」の欠陥の源)。
     """
     default = 3600
@@ -2542,7 +2542,7 @@ def _resolve_wake(manager: Any, persona_id: str) -> Optional[str]:
 
 #: ライフを**読めなかった**ことの印。「その日にライフが宣言されていない」
 #: (空リスト) と厳密に区別する — 混同すると、DB ロック等で読み出しが一時的に
-#: 失敗しただけの日に現行 PersonaSchedule 基準へ黙って落ち、起床設定を変えた
+#: 失敗しただけの日に現行 PersonaSchedule 基準へエラーを出さずにフォールバックし、起床設定を変えた
 #: 日は予約の暦日補正が丸一日ずれる (深夜帯コマを「流れた」と誤確定しうる)。
 #: close_outcome の :data:`_RELOAD_FAILED` と同じ三状態化 (Codex 八巡目 #2)。
 _LIVES_UNREADABLE = object()
@@ -2621,7 +2621,7 @@ class BusinessDay(NamedTuple):
     #: ``"schedule"`` = ライフの記録が無く現行 PersonaSchedule から決めた日。
     #: **ゲートを外してよいのは ``"life"`` だけ** (watchdog の窓・曜日判定)。
     source: str
-    #: その営業日の確定ライフ (宣言なしは空リスト)。解決器が既に読んだものを
+    #: その営業日の確定ライフ (宣言なしは空リスト)。解決関数が既に読んだものを
     #: そのまま持たせる — 消費側が引き直すと、営業日を決めた読みと表示・書き込みの
     #: 読みが別世代になりうるうえ、10 秒ポーリングの表示経路で無駄な問い合わせが
     #: 増える。
@@ -2732,7 +2732,7 @@ def resolve_business_day(
     today = now_dt.date()
     lives_by_date: Dict[date, List[Dict[str, Any]]] = {}
     started: Optional[Tuple[datetime, date]] = None
-    # 候補は暦日と前日の 2 日 — 前日が要るのは深夜跨ぎライフの尻尾
+    # 候補は暦日と前日の 2 日 — 前日が要るのは深夜跨ぎライフの末尾
     # (effective_plan_date が返しうるのもこの 2 日)。暦日を先に見て、そこに
     # 走っているライフがあれば前日は読まない: 前日のライフの開始は必ず暦日の
     # それより前なので、暦日が勝つと決まっている (表示は 10 秒ポーリングで
@@ -2958,10 +2958,10 @@ def reschedule_pending_slots(
     Args:
         plan_date: 引く営業日 (date / datetime / "YYYY-MM-DD")。None のときは
             :func:`resolve_business_day` が営業日と起点 (wake) を一度に自己解決
-            する (確定ライフ優先)。呼び出し元 (watchdog_tick) も同じ解決器の
-            答えを渡すので、経路によって営業日の解釈が割れない。
+            する (確定ライフ優先)。呼び出し元 (watchdog_tick) も同じ解決関数の
+            結果を渡すので、経路によって営業日の解釈が割れない。
         wake: 起床時刻 "HH:MM"。_slot_fire_at に透過し、深夜帯コマの暦日補正
-            に使う。省略時は営業日と同じ解決器から取る。
+            に使う。省略時は営業日と同じ解決関数から取る。
         downtime_recovery: True = プロセス再起動後の回復 (サーバーが落ちていた
             ことが確実な入口 — saiverse_manager.on_persona_registered)。開始
             時刻を :data:`MISSED_GRACE_MINUTES` (+ 繰り下げ済みぶんの猶予
@@ -2975,7 +2975,7 @@ def reschedule_pending_slots(
     """
     basis: Optional[BusinessDay] = None
     if plan_date is None:
-        # 営業日と起点は同じ解決器から一度に取る (:func:`resolve_business_day`)
+        # 営業日と起点は同じ解決関数から一度に取る (:func:`resolve_business_day`)
         # — 別々に解決すると、日中に起床設定を変えた日は営業日そのものを
         # 取り違えて回復が対象なし (no-op) で終わる (Codex 八巡目 #1)。
         basis = resolve_business_day(manager, persona_id)
@@ -2993,7 +2993,7 @@ def reschedule_pending_slots(
         # 予約の暦日補正の基準は当日確定ライフ優先 (Codex 七巡目 —
         # schedule_day_plan と同じ物差し)
         if basis is not None:
-            wake = basis.wake  # 同じ解決器の答え (二度引かない)
+            wake = basis.wake  # 同じ解決関数の結果 (二度引かない)
         else:
             resolved = _resolve_wake_for_plan(manager, persona_id, plan_date_str)
             if resolved is _LIVES_UNREADABLE:
@@ -3112,14 +3112,14 @@ def cancel_scheduled_slots(
 
     時間割の全置換 (起床判断のやり直し / remaining_timetable の置換) の前処理。
     key はコマの不変 id ベース (:func:`_slot_key`) なので、置換で消えるコマの
-    予約は「そのコマの id」で落とす。cancel を取りこぼしても残留予約は id 不一致
+    予約は「そのコマの id」で解除 (cancel) する。cancel を取りこぼしても残留予約は id 不一致
     で無害に対象なし (no-op) となる (:func:`_fire_slot_by_id`) が、無駄な発火を残さないため
     ここで掃除する (発火済み key の cancel は no-op)。
 
     Args:
         extra_ids: 現 DB plan に**もう載っていない**コマの id 列。保存を先に
             済ませてから cancel する経路 (:func:`replace_day_plan`) が、置換前に
-            控えた旧 plan のコマ id を渡して旧予約を落とすための口。
+            控えた旧 plan のコマ id を渡して旧予約を解除するための引数。
     """
     plan_date_str = _normalize_plan_date(plan_date)
     scheduler = getattr(manager, "event_scheduler", None)
@@ -3347,15 +3347,15 @@ def get_user_conversation_state(manager: Any, persona_id: str) -> Optional[bool]
     """ユーザー会話中か。**読めなかったときは None** (不明) を返す三値版。
 
     :func:`is_in_user_conversation` の実装本体。判定そのものはここ 1 つに保つ
-    (下の docstring 参照)。「不明」を「会話していない」へ丸めるかは呼び出し側の
-    判断なので、丸めない生の答えをここが返す:
+    (下の docstring 参照)。「不明」を「会話していない」とみなすかは呼び出し側の
+    判断なので、変換しない生の答えをここが返す:
 
     - 既定の呼び出し側 (時間割・判断点) は fail-open で構わない — 会話でない
       前提で自律を進めても、取り返しのつかない出来事は起きない
     - ユーザーへ声を出す側 (tell スペル) は fail-closed にする — 会話中に
       重ねて話しかける失敗は届いた後では取り消せない
 
-    ⚠ 器がメモリ内の会話状態になった 2026-08-22 (束 6c、v3 §7) 以降、読み取りは
+    ⚠ 保存先がメモリ内の会話状態になった 2026-08-22 (束 6c、v3 §7) 以降、読み取りは
     失敗しようがないので実際には None を返さない。三値のまま残すのは、v0.4 で
     別プロセス / 別ノードから状態を引く形になったときに「不明」が復活しうるため
     (呼び出し側の fail 方向の設計を今のうちに壊さない)。
@@ -3401,7 +3401,7 @@ def _building_display_name(manager: Any, building_id: Any) -> str:
     入れ物)。本物の manager では ``building_map`` と ``buildings`` は同じ
     Building オブジェクトを共有し、追加・削除・改名は常に両方へ反映されるので、
     どちらを引いても結果は変わらない。かつてこのモジュールには ``building_map``
-    を引く同名定義も並んでいて後段の定義に黙って上書きされていた (2026-09-28
+    を引く同名定義も並んでいて後段の定義にサイレントに上書きされていた (2026-09-28
     に一本化)。二重定義の再発は ``tests/test_no_duplicate_definitions.py`` が止める。
     """
     if not building_id:
@@ -3418,9 +3418,9 @@ def _record_move_failure(
 ) -> None:
     """施設移動の失敗をペルソナに見える形で記録する (知覚バッファ経由)。
 
-    移動失敗時のフォールバックは「移動せず現在地で実行」だが、それが黙って
-    起きるとペルソナは「予定の場所で作業した」つもりのまま現在地の文脈で
-    振る舞う (接地原則違反の温床)。知覚バッファ (kind='world_state') に積み、
+    移動失敗時のフォールバックは「移動せず現在地で実行」だが、それがサイレントに
+    起きるとペルソナは「予定の場所で作業した」つもりのまま現在地のコンテキストで
+    振る舞う (実データに基づく原則違反の温床)。知覚バッファ (kind='world_state') に積み、
     次の Beat 頭の消費でペルソナの context へ乗る (W14: event_message 直挿しの
     移送, perception_buffer.md §10.6)。
     """
@@ -3451,11 +3451,11 @@ def _move_to_facility(manager: Any, persona_id: str, slot: Dict[str, Any]) -> bo
     移動の実体 (occupancy / DB / host メッセージ) も
     ``persona.current_building_id`` / cursor 儀式の更新も ``move_entity`` に
     集約済み (W7 柱5: 属性更新は移動 service の責務。かつては呼び出し側責務で、
-    更新漏れがコマの作業セッションを終日 stale な旧建物の文脈で走らせた —
+    更新漏れがコマの作業セッションを終日 stale な旧建物のコンテキストで走らせた —
     2026-07-05 実 LLM シム 異常 #1)。
 
-    移動失敗 (満員等) は「移動せず現在地で実行」に倒すが、黙って現在地に
-    ならないようその事実を WARN + ペルソナへの system 通知で記録する。
+    移動失敗 (満員等) は「移動せず現在地で実行」へフォールバックするが、サイレントに現在地
+    扱いにならないようその事実を WARN + ペルソナへの system 通知で記録する。
 
     目的地が Region の内部なら、入口で止まった移動を境界ごとに打ち直して
     目的地まで進む (``move_through_entrances``、region.md §2.5)。途中の境界で
@@ -3531,7 +3531,7 @@ def _apply_slot_move(
       「自室へ移動」と誤読して逆移動しないため。
     - 移動が必要だったのにできなかったときは ``_move_failed`` を立てる。
       handler はこれを見て「出かけて来ました」体の捏造を避け、実際の現在地の
-      事実だけを提示する (接地原則)。
+      事実だけを提示する (実データに基づく原則)。
 
     どちらの一時キーも in-memory 限りで永続化されない (:func:`_update_slot` は
     明示フィールドだけを書く)。
@@ -3552,7 +3552,7 @@ def _effective_budget_rounds(slot: Dict[str, Any]) -> int:
 def effective_budget_total(slots: Iterable[Dict[str, Any]]) -> int:
     """予算ゲート対象コマの実効ラウンド合計。
 
-    表示・警告 (judgment_finalize の日次予算検算) が、実行時のゲート
+    表示・警告 (judgment_finalize の日次予算検証) が、実行時のゲート
     (:func:`_apply_budget_gate` が引く実効値 — 0/未指定は既定
     :data:`DEFAULT_BUDGET_ROUNDS`) と同じ単位・同じ値で合計するための基準仕様 (正)
     (Codex 三巡目 — 保存値の素朴な合計は「空欄の作業コマ複数=合計 0 表示なのに
@@ -3800,9 +3800,9 @@ def _fire_slot(
             return
         slot = gated_slot
 
-    # (c) 施設へ移動 (型 → 行き先の実行。移動自体が接地した行動 — v2 §6.1)。
+    # (c) 施設へ移動 (型 → 行き先の実行。移動自体が実環境を伴う行動 — v2 §6.1)。
     # 「出かける」コマの未確定の行き先 (own_room のまま) は移動の前に決定論で
-    # 確定する (T3。LLM は使わない — 行き先の具体は着いた場所が与える)。
+    # 確定する (T3。LLM は使わない — 具体的な行動内容は着いた場所によって決まる)。
     slot = _resolve_outing_destination(manager, persona_id, plan_date_str, index, slot)
     slot = _apply_slot_move(manager, persona_id, slot)
 
@@ -3866,7 +3866,7 @@ def _fire_slot(
             )
             return
     except _ClaimLost as exc:
-        # prepared → running の席取りに負けた = 同じ exec_id を共有する並走発火の
+        # prepared → running の実行スロット獲得に負けた = 同じ exec_id を共有する並走発火の
         # 勝者が走行中 (または既に完了)。予約 tx は全ロールバック済みで副作用ゼロ。
         # DB 記録 (execution_ledger) は勝者の所有物 — 一切書き込まずに離脱する。
         LOGGER.info("[day_plan] slot.fire lost claim race; skipping: %s", exc)
@@ -3874,9 +3874,9 @@ def _fire_slot(
     except _SlotVanished as exc:
         # コマが claim 後・予約前に消えた / 発火不能になった (組み替え、または並走
         # 発火の勝者が先に fired にした)。mark_running より前に中断され副作用ゼロ。
-        # DB 記録 (execution_ledger) は **prepared のときだけ** failed に落とす — 二重 claim で
+        # DB 記録 (execution_ledger) は **prepared のときだけ** failed に遷移させる — 二重 claim で
         # 同じ exec_id を共有する勝者が running 中なら、その記録を壊さず離脱する (壊すと勝者の
-        # 精算が failed → applied の不正遷移で爆発する — Codex レビュー第三陣)。
+        # 精算が failed → applied の不正遷移でエラーになる — Codex レビュー第三陣)。
         LOGGER.info(
             "[day_plan] slot.fire aborted before reservation: %s (exec=%s)", exc, exec_id,
         )
@@ -4071,18 +4071,18 @@ class _SlotVanished(Exception):
 
     不可逆処理 (ハンドラ) を始めず、mark_running より前に中断するためのシグナル。
     副作用ゼロが保証される (invariant 1)。呼び出し元は DB 記録 (execution_ledger) を **prepared のときだけ**
-    failed に落とす (:meth:`~saiverse.execution_ledger.ExecutionLedger.abandon_prepared`)
+    failed に遷移させる (:meth:`~saiverse.execution_ledger.ExecutionLedger.abandon_prepared`)
     — 二重 claim で同じ execution_id を共有した勝者が走行中の場合、その running
     記録を壊さないため (2026-07-20 Codex レビュー第三陣)。
     """
 
 
 class _ClaimLost(Exception):
-    """予約 tx の席取り (prepared → running の条件付き遷移) に負けた。
+    """予約 tx の実行スロット獲得 (prepared → running の条件付き遷移) に負けた。
 
     :meth:`~saiverse.execution_ledger.ExecutionLedger.claim_execution` は既存
     prepared 行を再利用するため、ほぼ同時の二重発火は同じ execution_id を両方に
-    runnable として返しうる。席が取れなかった側はこのシグナルで予約 tx を全
+    runnable として返しうる。獲得できなかった側はこのシグナルで予約 tx を全
     ロールバックし、**DB 記録 (execution_ledger) に一切書き込まずに**離脱する (勝者が所有している)。
     """
 
@@ -4125,8 +4125,8 @@ def _reserve_slot_tx(
 
     Raises:
         _SlotVanished: 対象コマが消えた / 発火不能 (呼び出し元は prepared のときだけ
-            failed に落として中断 — abandon_prepared)。
-        _ClaimLost: prepared → running の席取りに負けた (同 execution_id を共有する
+            failed に遷移させて中断 — abandon_prepared)。
+        _ClaimLost: prepared → running の実行スロット獲得に負けた (同 execution_id を共有する
             並走発火の勝者が既に running / 完了済み)。全ロールバック済み — 呼び出し
             元は execution_ledger に触れず離脱する。
         Exception: その他の失敗は全ロールバック (slot pending・予算不変・execution_ledger
@@ -4160,7 +4160,7 @@ def _reserve_slot_tx(
 
         # DB 記録 (execution_ledger) prepared → running (同 tx。不変条件 1) — 対象確定後に行う。
         # 条件付き遷移 (早い者勝ち): 二重 claim で同じ exec_id を掴んだ並走発火が
-        # いても、席が取れるのは一人だけ。負けたら全ロールバックして離脱する
+        # いても、実行スロットを獲得できるのは一つだけ。負けたら全ロールバックして離脱する
         # (勝者の tx と衝突しても、二重 fired・予算二重予約・出来事二重 open を
         # 起こさない)。
         if not ledger.try_mark_running(exec_id, session=db):
@@ -4367,7 +4367,7 @@ def settle_stale_slot(
     ``episode_ref`` は束 6c (2026-08-22) で常に None になった (v3 §7 — 開く処理が
     無いので閉じる相手も無い)。引数は呼び出し側の形を壊さないために残る。
 
-    冪等: 実行が running でなければ (= 既に別 tick が settle 済み) 何もしない。
+    再実行しても安全 (冪等): 実行が running でなければ (= 既に別 tick が settle 済み) 何もしない。
     ``mark_applied`` は running→applied の合法遷移なので、二重 tick の 2 本目が
     IllegalTransitionError で落ちる前に status を確認して skip する。
     """
@@ -4515,7 +4515,7 @@ def _resolve_ref(manager: Any, persona_id: str, ref: str) -> Optional[str]:
 # から組む — 実体はモジュール末尾の :func:`_rebuild_kind_vocabulary` が
 # :data:`_WORKER_INSTRUCTION_TEMPLATES` へ構築する。builtin 4 種 (調べる/
 # 絵を描く/日記を書く/随筆を書く) は「実際に起きたこと以外を書かせない」
-# 接地文言 (接地原則 §3-1) を含む。{note} / {target} プレースホルダ契約は
+# 事実準拠の注意文言 (実データに基づく原則 §3-1) を含む。{note} / {target} プレースホルダ契約は
 # 旧・六型テンプレートから継承。
 
 _NO_REF_TARGET = "(参照タスクなし。目的の記述に従うこと)"
@@ -4686,7 +4686,7 @@ def _handle_worker_slot(
     if close_outcome is _RELOAD_FAILED:
         # 読めなかった = 帰属が済んでいるか分からない。二重帰属 (revisit の
         # 偽増加 = 恒久的な汚染) より帰属の欠落 (状態から追える) の方が軽い —
-        # 抑止側 (済み扱い) に倒す。
+        # 抑止側 (済み扱い) に寄せる。
         LOGGER.warning(
             "[day_plan] close_outcome unreadable; suppressing post_session "
             "shelving to avoid double attribution (persona=%s date=%s index=%d)",
@@ -4758,7 +4758,7 @@ def _record_presence_only(
 # 中で自然に供給する。
 #
 # Pulse が起動できなかった場合 (ペルソナ未ロード / dispatcher 無し / チェックポイントでの
-# 拒否等) は従来どおり record_level='presence_only' を刻む (fail-open の正直記録)。
+# 拒否等) は従来どおり record_level='presence_only' を記録する (fail-open の正直記録)。
 # Pulse が走った場合は presence_only を付けない — 実際の思考記録が SAIMemory に
 # 残るため、「実行済み」表示が正直になる。
 # ---------------------------------------------------------------------------
@@ -4776,13 +4776,13 @@ def _resolve_outing_destination(
       同じ集合) から**決定論の乱数**で選ぶ。LLM に選ばせない (行き先の中身は
       着いた場所が与える — intent §5.3「場所を確定、種別・方針は未定」の鏡像)。
       乱数の種は (persona, 日付, コマ id) — 日ごとに変わり、同じコマの繰り下げ
-      再発火では同じ行き先に落ちる (冪等)。自室は「出かける」の意味論から除外
+      再発火では同じ行き先に決まる (再実行しても同じ結果 = 冪等)。自室は「出かける」の意味論から除外
       する (明示的に own_room が書かれていても未指定箇所と同じ扱いで外へ出す)。
     - 候補が無い環境 (施設ゼロの City 等) は WARN し、一時キー
       ``_outing_unresolved`` を立てて返す。own_room は下流
       (:func:`_move_to_facility`) では「自室へ移動」という有効な値なので、
       失敗をそのまま (facility=own_room) で返すと自室へ逆移動してしまう —
-      未解決は帯域外のフラグで運び、移動をスキップして handler が正直に
+      未解決は一時キーのフラグとして持たせ、移動をスキップして handler が正直に
       記録する (このキーは in-memory 限り、永続化しない)。
 
     選んだ行き先は slot に永続化する — 後続の記録参照 (一日新聞 / 就寝ふりかえり) が
@@ -4840,21 +4840,21 @@ def _run_slot_life_session(
     index: int,
     situation_text: str,
 ) -> None:
-    """暮らしコマ (出かける/自室で過ごす) の一手を暮らしプロファイルで運転する。
+    """暮らしコマ (出かける/自室で過ごす) の 1 回の行動を暮らしプロファイルで実行する。
 
-    器は作業コマと同じ :func:`sea.work_session.run_work_session`
+    実行基盤は作業コマと同じ :func:`sea.work_session.run_work_session`
     (autonomous_pulse_vehicle.md §A)。暮らしプロファイル = ラウンド予算 1・
     close_hook なし (帰属/経験値ノートなし)・出来事を開かない・許可形の状況
     提示。WORKER aspect で走るため出力は独白 (発話にならない) で、Track 操作
     スペルは既存のモードゲートが遮断する。
 
-    DB 記録 (record_level / ライフ予算) の正直さは旧実装 (会話の器で走る一回きりの Pulse) と同じ:
+    DB 記録 (record_level / ライフ予算) の正直さは旧実装 (会話経路で走る一回きりの Pulse) と同じ:
 
     - 走った (ended_reason が error 以外): record_level は付けない (思考記録が
       SAIMemory に残る) + 活動 1 回をライフ予算へ積算 (:func:`consume_life_pulse`。
-      器の統合でモデルは軽量になったが「その日の自発活動の回数」という利用者
+      実行基盤の統合でモデルは軽量になったが「その日の自発活動の回数」という利用者
       向け意味を優先して 1 コマ 1 消費を維持 — intent §A)
-    - 走らなかった: presence_only を刻む (fail-open の正直記録)
+    - 走らなかった: presence_only を記録する (fail-open の正直記録)
     """
     from sea.work_session import run_work_session
 
@@ -4886,7 +4886,7 @@ def _run_slot_life_session(
     # 暮らしコマは締め (close_hook) を持たないため、この間に作られた成果物は
     # どのタスク・Track にも帰属しないまま残る。遮断はしない (「暮らしの中で
     # 世界に触れてよい」は意図した自由) が、帰属記録なしで増えるのは見えるようにする
-    # — 帰属の器を暮らしにも付けるかは設計未決定 (Codex レビュー 2026-08-08 #5)。
+    # — 帰属を記録する仕組みを暮らしにも付けるかは設計未決定 (Codex レビュー 2026-08-08 #5)。
     artifacts = list(getattr(result, "artifacts", None) or [])
     if artifacts:
         LOGGER.warning(
@@ -4914,7 +4914,7 @@ def _handle_outing_slot(
     行き先は ``_fire_slot`` (c) の :func:`_resolve_outing_destination` で確定・
     移動済み (自由時間からの委譲時は委譲側が同じ手順を踏む)。ここでは移動後の
     **実際の現在地**から状況テキストを組む — 移動に失敗して外へ出られなかった
-    場合も、出たふりをせずその事実を提示する (接地原則)。
+    場合も、出たふりをせずその事実を提示する (実データに基づく原則)。
     """
     persona = (getattr(manager, "personas", {}) or {}).get(persona_id)
     current = getattr(persona, "current_building_id", None) if persona is not None else None
@@ -5181,7 +5181,7 @@ def _handle_free_choice_slot(
     intent §5.3 の「種別の未定枠の名前付き版」。§11-11 (選択タイミング: 朝の埋めか
     コマ開始時か) の決着はこの実装の形 — **テンプレの kind の未定枠は朝の判断で
     埋まり** (T2 ``timetable_template._default_hole_kind`` は未定のままの kind を
-    「自由時間」に落とす)、**自由時間コマは開始時に本人が選ぶ**。「朝に決める
+    「自由時間」にフォールバックする)、**自由時間コマは開始時に本人が選ぶ**。「朝に決める
     未定枠」と「開始時に決める自由時間」の両方が共存するのが自然な決着である。
 
     選択は軽量モデルの構造化出力一発 (:func:`_choose_free_time_kind`)。失敗時は

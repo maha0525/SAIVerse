@@ -252,7 +252,7 @@ Handler tick による内部 alert + Track パラメータ機構 + ScheduleManag
 | ペルソナ再会機能の汎用化 (Person Note 自動開封 + alert 化に統合) | 🔲 | C-1 後半相当 |
 | **Track ライフサイクル補完** (ペルソナ削除 / Building 移動 / 複数アカウント合流時の挙動) | 🔲 | Phase 5 新規 (track_social 着手前提) |
 | **Track 忘却の自動化** (dormant → forgotten 遷移 / `MAX_DORMANT_COUNT` 超過時の優先 forget) | 🔲 | Phase 5 新規 (不変条件 5 担保) |
-| **時間差ツール基盤** (call_id 採番 / イベントメッセージ配送 / 不在 Track への alert 通知 / タイムアウトはツール側責務) | 🔲 | Phase 5 新規 (v0.31, Phase 3 から移送)。Kitchen / MCP Progress / dispatch_persona / X 投稿等の個別ツール実装はサブタスク化。詳細は `revisions.md` v0.31 |
+| **時間差ツール基盤** (call_id 採番 / イベントメッセージ送信 / 不在 Track への alert 通知 / タイムアウトはツール側責務) | 🔲 | Phase 5 新規 (v0.31, Phase 3 から移送)。Kitchen / MCP Progress / dispatch_persona / X 投稿等の個別ツール実装はサブタスク化。詳細は `revisions.md` v0.31 |
 
 **詳細**: `phases/phase_5_autonomy.md`
 

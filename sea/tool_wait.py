@@ -11,7 +11,7 @@ docs/intent/stop_button.md (保障 3・4) の実装。ツールを呼んで待�
   shutdown して、固まったスレッドを待ち続けるため。daemon にするのは、裏で
   動き続けるスレッドがプロセスの終了を妨げないようにするため。
 - ``tools/context.py`` の ``persona_context`` は contextvars なので、呼び出し側の
-  文脈を ``contextvars.copy_context()`` でスレッドへ写す。
+  コンテキストを ``contextvars.copy_context()`` でスレッドへコピーする。
 - 待っている間、取り消しの印 (``CancellationToken``) を約 0.2 秒ごとに見る。
   抜けるのは ``interrupted_by`` が ``user_stop`` (停止ボタン) か
   ``server_shutdown`` (終了処理) のときだけ。新しい発言・schedule・auto による
@@ -51,7 +51,7 @@ POLL_INTERVAL_SECONDS = 0.2
 TOOL_THREAD_NAME_PREFIX = "tool-wait:"
 
 
-#: ツールのスレッドの文脈に置く「待つのをやめた (見捨てた)」印。待つ側が
+#: ツールのスレッドのコンテキストに置く「待つのをやめた (見捨てた)」印。待つ側が
 #: 停止で抜けるときに set する。``sea.beat_gate`` は、見捨てられたツールが
 #: ペルソナの Beat ロックを取りに来たら、待たずに投げる — 止めた返事のため
 #: に動いていたツールが、後からペルソナの処理の列に割り込んで記録を書かない
@@ -61,7 +61,7 @@ _ABANDONED: "contextvars.ContextVar[Optional[threading.Event]]" = contextvars.Co
 )
 
 
-#: ツールのスレッドの文脈に置く、待つ側が見ている停止の合図
+#: ツールのスレッドコンテキストに置く、待つ側が見ている停止の合図
 #: (``CancellationToken``)。子の Playbook を走らせるツール (``run_playbook``)
 #: はこれを子へ渡し、停止を子まで届ける (docs/intent/stop_button.md)。
 _CALL_TOKEN: "contextvars.ContextVar[Optional[CancellationToken]]" = contextvars.ContextVar(
@@ -100,7 +100,7 @@ def _entry_line_depth() -> Optional[int]:
     try:
         from tools.context import get_active_pulse_context
         pulse_ctx = get_active_pulse_context()
-    except Exception:  # noqa: BLE001 — 文脈が無い呼び出しでは深さを見ない
+    except Exception:  # noqa: BLE001 — コンテキストが無い呼び出しでは深さを見ない
         return None
     line_depth = getattr(pulse_ctx, "line_depth", None)
     if not callable(line_depth):
@@ -183,10 +183,10 @@ def _start_daemon_thread(
     abandoned: threading.Event,
     token: Optional[CancellationToken],
 ) -> threading.Thread:
-    """``func(**kwargs)`` を呼び出し側の contextvars を写した daemon スレッドで走らせる。
+    """``func(**kwargs)`` を呼び出し側の contextvars を引き継いだ daemon スレッドで走らせる。
 
     終わったら ``on_done(ok, value)`` を呼ぶ (ok=False のとき value は例外)。
-    ``abandoned`` は待つ側が見捨てたときに set する印で、スレッドの文脈に置く。
+    ``abandoned`` は待つ側が待機を打ち切ったときに set するフラグで、スレッドのコンテキストに置く。
     """
     ctx = contextvars.copy_context()
 

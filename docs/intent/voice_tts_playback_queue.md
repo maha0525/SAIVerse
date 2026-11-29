@@ -14,7 +14,7 @@
 | 2: voice-tts audio_ready に pulse_id | `9de5557` (voice-tts) | `tools/speak/playback_worker.py` + `speak_hook.py` |
 | 2: frontend pulse_id 比較 preempt | `0c1a7af` (本体) | `frontend/src/lib/clientActions/playAudio.ts` |
 | 2: stackchan pulse_id 比較 preempt | `7f9af54` (stackchan-addon) | `speak_hook.py` |
-| 流量制御: chunk push 高水位/低水位 | `79bfdbf` (voice-tts) | `tools/speak/playback_worker.py` |
+| 流量制御: chunk push 上限/目標閾値 (high/low watermarks) | `79bfdbf` (voice-tts) | `tools/speak/playback_worker.py` |
 
 実機検証 (session 20260515_154058 系) で:
 - 同 pulse 連発 (= web UI / Stack-chan 両方) で 1 つも切れずに順次再生
@@ -166,7 +166,7 @@ voice-tts の chunk yield ループは合成完了次第 chunk を audio_stream 
 ので、 subscriber (= speak_hook の HTTP POST → gateway → ESP32) が realtime で
 しか消費できないと **buffer overflow → socket write block → write timeout**。
 
-### 設計: 高水位 / 低水位 + α 補正
+### 設計: 上限閾値 (high) / 目標閾値 (low) + α 補正
 
 各 chunk push 直前に以下を計算:
 
@@ -177,7 +177,7 @@ actual_played ≈ elapsed - α    # α は subscriber 再生開始ラグ
 lead = total_sent_seconds - actual_played
 ```
 
-`lead` が高水位 A を超えたら、 低水位 B まで戻すよう sleep:
+`lead` が上限閾値 (high watermark) A を超えたら、 目標閾値 (low watermark) B まで戻すよう sleep:
 
 ```
 if lead > A:
@@ -201,8 +201,8 @@ room:177 の chunk 別 lead 推移:
 
 | 閾値 | 値 | 根拠 |
 |---|---|---|
-| **A (高水位)** | **8.0s** | 観測死亡値 17s に対して半分以下 = 安全マージン 2x |
-| **B (低水位)** | **3.0s** | #20 で -3.44s 観測 → realtime キャッチアップ遅れ吸収マージン |
+| **A (上限閾値 / high)** | **8.0s** | 観測死亡値 17s に対して半分以下 = 安全マージン 2x |
+| **B (目標閾値 / low)** | **3.0s** | #20 で -3.44s 観測 → realtime キャッチアップ遅れ吸収マージン |
 | **α (subscriber 再生済み補正)** | **1.0s** | speak_hook の `_wait_first_chunk` + gateway → ESP32 forward + ESP32 内 buffer の startup 推測値。 実観測より小さく見積もって安全側に振る |
 
 ### 全 subscriber 統一値の理由
@@ -215,7 +215,7 @@ web UI (HTML5 audio) や他のクラウド連携 subscriber は通常もっと�
 ### 経過
 
 - まはー の指摘 「N バイト push したら N バイト分の音声時間 sleep は雑、
-  生成時間 + sleep 時間 > 再生時間 で必ず追い越されない」 → 高水位/低水位
+  生成時間 + sleep 時間 > 再生時間 で必ず追い越されない」 → 上限/目標閾値 (high/low watermarks)
   パターンに修正 (= 先行 buffer は維持しつつ過剰先行のみ抑制)
 - intent doc 設計時の経験則アプローチ (= sleep gate) は **subscriber 側の
   ended timing を server で推定** が原理的不可能で却下されたが、 今回の流量

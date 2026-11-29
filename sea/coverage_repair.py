@@ -43,7 +43,7 @@ class CeilingResolutionError(RuntimeError):
     """上限位置 (compile ceiling) を解決できなかった (行が読めない / キャッシュ有効期限内の行の anchor 位置が引けない)。
 
     「有効な行がゼロ = 制約なし (None)」とは区別する — 解決失敗を「上端なし」へ
-    潰すと、全量計画がキャッシュ有効期限内の提示窓の下を処理するリスクを黙って踏む。呼び出し側
+    フォールバックさせると、全量計画がキャッシュ有効期限内の提示窓の下を処理するリスクをサイレントに踏む。呼び出し側
     (generate_chronicle / cost-estimate API / repair worker) は fail-closed で
     止めること。
     """
@@ -55,7 +55,7 @@ class CompileCeiling:
 
     位置は基準順序キーの素材 ``(created_at, rowid)`` で表す (W8 S7 と同じ
     基準。created_at NULL は「全ての実時刻より前」— 共有述語
-    ``_canonical_before_clause`` の族と同じ意味論)。上端の**メッセージ自身は
+    ``_canonical_before_clause`` の系統と同じ意味論)。上端の**メッセージ自身は
     キャッシュ有効期限内の窓の中**なので、Chronicle 生成してよいのは「このキーより厳密に古い」
     メッセージだけ。
     """
@@ -80,7 +80,7 @@ def current_model_key_of(persona) -> Optional[str]:
     同じ式で求める。``persona`` が None なら None (現在モデル不明の呼び出し)。
     persona があるのに導出できない (例外 / 空 / "unknown") ときは
     :class:`CeilingResolutionError` — 「分からない」を「上限なし = 全域 Chronicle 生成可」
-    へ潰すと生きている会話窓を要約してしまう (Codex 一巡目 #2、fail-closed)。
+    と同一視すると生きている会話窓を要約してしまう (Codex 一巡目 #2、fail-closed)。
     """
     if persona is None:
         return None
@@ -112,7 +112,7 @@ def resolve_compile_ceiling(
     モデルに記録が無ければ代わりに**現在モデルの残す量ぶんの位置** (Chronicle 生成対象の
     保存行を新しい側から数えた位置)。候補のうち基準順序で最古の位置が上限で、
     Chronicle 生成してよいのはそれより厳密に古いメッセージだけ。有効期限内の記録だけを候補に
-    していた頃は、最後の返答から TTL (既定 20 分) 黙ってメンテナンスのボタンを
+    していた頃は、最後の返答から TTL (既定 20 分) 何もしないままメンテナンスのボタンを
     押すと全行が期限切れになって上限が無くなり、生きている会話窓を丸ごと一次あらすじ
     にした (docs/issues/window_floor_and_refill_redesign.md ①、2026-09-03 実害)。
 
@@ -138,7 +138,7 @@ def resolve_compile_ceiling(
     - ``CeilingResolutionError`` 送出 — 解決失敗 (行の読み取り失敗 /
       候補の anchor が messages に無い / 位置照会の失敗 / 現在モデルの導出
       失敗)。呼び出し側は fail-closed で全量計画を止める。「読めなかった」を
-      「制約なし」へ潰さない (Codex レビュー 2026-08-31)。
+      「制約なし」と同一視しない (Codex レビュー 2026-08-31)。
     """
     if not persona_id:
         return None
@@ -379,7 +379,7 @@ def coverage_marks_for_window(
 def mark_covered_cold_windows(lifecycle, persona) -> Tuple[int, int]:
     """persona のキャッシュ期限切れの anchor 行それぞれへ、窓を覆うエントリの印を追記する。
 
-    要約漏れの修復 (run_coverage_repair) の完了時に呼ぶ。冪等 — 既に同じ
+    要約漏れの修復 (run_coverage_repair) の完了時に呼ぶ。再実行しても安全 (冪等) — 既に同じ
     entry_id を持つ区間がある行には追記しない。キャッシュ有効期限内の行は
     触らない (会話中の窓には触らない — §16-2)。書き込みは anchor 据え置きの
     CAS (``SessionLifecycle.write_folds_if_anchor_unchanged``) — 判定と
@@ -389,7 +389,7 @@ def mark_covered_cold_windows(lifecycle, persona) -> Tuple[int, int]:
         ``(印を書いた行の数, 書けなかった行の数)``。書けなかった = 印の計算が
         例外を出した行と、書き込みが適用されなかった行 (CAS 棄却 / DB 失敗)。
         キャッシュ有効期限内のためスキップした行と、追記すべき印が無かった行は
-        数えない。失敗した行は次回の修復時に現況から冪等に再計算される —
+        数えない。失敗した行は次回の修復時に現況から安全に (冪等に) 再計算される —
         呼び出し側は失敗数をユーザーへ可視化するだけでよい
         (Codex レビュー 2026-08-31)。
     """
@@ -403,7 +403,7 @@ def mark_covered_cold_windows(lifecycle, persona) -> Tuple[int, int]:
     updated = 0
     failed = 0
     try:
-        # 厳格に読む — 読み失敗を「行なし = 印なし (0, 0)」の成功の顔にしない
+        # 厳格に読む — 読み失敗を「行なし = 印なし (0, 0)」の成功扱いにはしない
         # (Codex 八巡目 #4)。失敗は印の失敗数として補修の結果に載る。
         entries: Dict[str, Any] = lifecycle.load_anchor_entries_strict(persona_id) or {}
     except Exception:
@@ -420,7 +420,7 @@ def mark_covered_cold_windows(lifecycle, persona) -> Tuple[int, int]:
             continue
         try:
             # 厳格に読む — 壊れた記録を空と見なして印を足すと、書き戻しで既存の
-            # 区間が消える (七巡目の掃討)。読めない行は失敗に数えて飛ばす。
+            # 区間が消える (七巡目の修正)。読めない行は失敗に数えて飛ばす。
             existing = deserialize_folds(entry.get("folded_ranges"), strict=True)
         except ValueError:
             failed += 1
@@ -492,7 +492,7 @@ class TailRewindPlan:
     #: 設計決定)。``fold_needed`` でもこれが残す量以下なら古い会話の圧縮 (eviction) 計画は
     #: 保護範囲で埋まって空 = 圧縮できるものが無い (超過の主因は知覚の供給)。
     window_rows_chars_after: int = 0
-    #: 残す量 (watermarks.target)。水位が引けなければ None。
+    #: 残す量 (watermarks.target)。閾値が取得できなければ None。
     target_chars: Optional[int] = None
     #: 圧縮の LLM コール見込み (fold_needed 時のみ > 0。概算 — 古い会話の圧縮 (eviction) 範囲の
     #: 材料字数 / U の切り上げ。上位要約への統合 (consolidation) の連鎖は数えない)。
@@ -535,7 +535,7 @@ def _anchor_positions(
         if not anchor_id:
             continue
         # 位置照会の例外は伝播させる (Codex 九巡 M2) — 接続レベルの失敗を
-        # 「この行は位置が引けない」へ潰すと、境界行の選定や「末尾の未要約区間は
+        # 「この行は位置が引けない」として扱うと、境界行の選定や「末尾の未要約区間は
         # 既に窓の中」の判定が欠けた集合で下される。anchor が messages に無いだけの行
         # (pos None) は行単位の欠落として従来どおり外す。
         pos = get_message_position(conn, str(anchor_id))
@@ -615,13 +615,13 @@ def plan_tail_rewind(
     model_key = min(pool, key=lambda mk: pool[mk][1])
     expected_anchor_id = pool[model_key][0]
 
-    # 巻き戻し後の窓を実際に組んで水位を測る。物差しは「実際に送る中身」=
+    # 巻き戻し後の窓を実際に組んで閾値に対する現在量を測る。物差しは「実際に送る中身」=
     # 保存行 + 送信直前に差し込まれる知覚ブロック (2026-09-02 まはー設計決定。
     # issue context_accounting_excludes_injected_rows.md)。組成規則は lifecycle 経由で
     # 一点管理のものを呼ぶ (ここに二枚目を書かない)。保存行だけで測ると、巻き
     # 戻した窓の実送信が上限を超えていても fold_needed=False になり、修復ジョブが
     # 「上限超えを自ジョブの中で圧縮する」約束 (費用の透明性) を満たさず、次の
-    # 会話の返答前の緊急圧縮へ黙って先送りすることになる。
+    # 会話の返答前の緊急圧縮へサイレントに先送りすることになる。
     # 起点・記録を厳格に読んだ後の窓も厳格に (Codex 八巡目 #3) — 履歴の読み
     # 失敗は例外で run_tail_rewind が "failed" に写す (書かない)。
     window_after = lifecycle.get_presented_window(
@@ -814,7 +814,7 @@ def run_tail_rewind(
     run_coverage_repair が Chronicle 生成 (generate_chronicle) の後に呼ぶ。
     巻き戻しは LLM ゼロの DB 記録更新操作。巻き戻し後の窓が上限 (high) を超えていたら、
     **このジョブの中で**通常の圧縮 (run_manual_compaction — 範囲規則は「残す量より
-    古い側」) を即座に走らせる — 次の会話の返答前の緊急圧縮 (§14-3) へ黙って送らない
+    古い側」) を即座に走らせる — 次の会話の返答前の緊急圧縮 (§14-3) へサイレントに回さない
     (費用の透明性。見込みは実行前の cost-estimate に含まれている)。
 
     書き込みは §15 履歴の復元 (window_refill) と同じ ``_write_refill`` (CAS +
@@ -852,7 +852,7 @@ def run_tail_rewind(
     except Exception:
         # 末尾の未要約区間の解決失敗 (strict anchor 読み・位置照会・DB 読みの例外) は
         # 「区間が本当に無い (None)」と区別して失敗として上げる (Codex 十巡 N1)。
-        # "skipped" へ潰すと、巻き戻すべき末尾が残ったまま修復が成功扱いで
+        # "skipped" として扱うと、巻き戻すべき末尾が残ったまま修復が成功扱いで
         # 終わり、再実行が必要なことが誰にも分からなくなる (設計決定 6)。
         LOGGER.warning(
             "[tail-rewind] zone resolution failed (persona=%s); the tail was "
@@ -865,9 +865,9 @@ def run_tail_rewind(
     try:
         plan = plan_tail_rewind(lifecycle, persona, adapter.conn, first_id)
     except Exception:
-        # strict 読みの失敗 (Codex 九巡 M2) — 「行なし」へ潰さず失敗として
+        # strict 読みの失敗 (Codex 九巡 M2) — 「行なし」にフォールバックせず失敗として
         # 上げる。Chronicle 生成自体は確定済みなので、再実行では巻き戻しだけ
-        # やり直す (冪等)。呼び出し側 (run_coverage_repair) は status="failed" に写像。
+        # やり直す (再実行しても安全・冪等)。呼び出し側 (run_coverage_repair) は status="failed" に変換。
         LOGGER.warning(
             "[tail-rewind] planning failed (persona=%s)",
             persona_id, exc_info=True,
@@ -903,7 +903,7 @@ def run_tail_rewind(
     # 書き込みは raise_on_error=True で呼ぶ (Codex 十一巡 P1): _write_refill の
     # False は既定では「CAS 不一致」と「DB 失敗」の両方を意味するので、そのまま
     # "cas_rejected" (成功系の許可リスト) へ写すと、書けなかった末尾が残ったまま
-    # 修復が成功扱いになる。例外側だけ "failed" へ倒す。
+    # 修復が成功扱いになる。例外側だけ "failed" として扱う。
     # また、run_tail_rewind は直後に LLM 応答が走らない修復ジョブなので、
     # invalidate_cache=True でキャッシュ失効扱いにする (LLM 呼び出し無しで
     # キャッシュ有効と誤表示させないため。巻き戻し先の gap は未要約の生ログ

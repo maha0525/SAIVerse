@@ -33,12 +33,12 @@ MIN_ENTRIES_PER_LEVEL: int = 10
 MASS_DIVISOR: int = 10
 
 # Chronicle 読み込みの文字数予算 (記憶アーキv2 §6.2, Phase 3, 不変条件 §10-4)。
-# 件数上限 (旧 max_entries=50) では超過時に最古が黙って落ちるため、文字数予算で
+# 件数上限 (旧 max_entries=50) では超過時に最古がサイレントに欠落するため、文字数予算で
 # 制御する。予算に収める手段は :func:`_compress_within_budget` (親 entry への
 # 置き換え) が担う。
 #
 # 既定 20,000 字: 現行 max_entries=50 は実質 13〜20k 字相当なので、既定で既存
-# ユーザーの weave が急に痩せないようにする (エアの実 DB で 32 entries ≒ 13k 字)。
+# ユーザーの weave が急に減らないようにする (エアの実 DB で 32 entries ≒ 13k 字)。
 # env SAIVERSE_CHRONICLE_CHAR_BUDGET で調整可。モデル context_length 連動は v1 では
 # しない (§12-2)。
 DEFAULT_CHRONICLE_CHAR_BUDGET: int = 20_000
@@ -123,7 +123,7 @@ def _descend_around_excluded(
     子孫 (``source_ids`` を entry id として辿った集合。level 1 の ``source_ids`` は
     メッセージ id なので辿らない) に除外リストのものが居るエントリは見せず、子に
     降りる。降りた先でも同じ判定を繰り返し、除外リストのもの自身と、その子孫は
-    落とす (窓が見せている期間そのもの)。子孫に除外が居ないエントリは従来どおり。
+    除外する (窓が見せている期間そのもの)。子孫に除外が居ないエントリは従来どおり。
 
     ``entries`` は全レベルのエントリを end_time 降順に並べた一覧なので、親の子は
     最初から一覧の自分の時系列位置に居る。したがって「親の位置に子を置く」降下は、
@@ -143,7 +143,7 @@ def _descend_around_excluded(
     by_id: Dict[str, ArasujiEntry] = {e.id: e for e in entries}
 
     # 「子孫 (自身を含む) に除外リストのものが居るか」= covers。逆辺 (子 id →
-    # それを source に持つ親たち) の索引を作り、除外リストを種に親方向へ一度
+    # それを source に持つ親たち) の索引を作り、除外リストを起点に親方向へ一度
     # だけ伝播する (作業キュー)。再帰なし・反復なしの O(エントリ数 + 辺数) で、
     # 深さの上限も収束の反復も要らない (2026-09-27 Codex 一〜三巡目の根治)。
     # 辺にするのは「一覧に解決できる id」(レベル不問) と「一覧に居ないが
@@ -153,7 +153,7 @@ def _descend_around_excluded(
     # 中間ノード、level 1 の正規のメッセージ id) も中継点として辺に残す。
     # 正規のデータでは二重記録の同じ関係だが、壊れたデータでは片方しか
     # 残らない (source_ids が空の子、子を書き漏らした親) し、中間の行だけが
-    # 欠けた鎖もある — どの形でも血族の伝播と子孫の除去が欠けた id を
+    # 欠けたチェーンもある — どの形でも親子関係の伝播と子孫の除去が欠けた id を
     # 素通しで越えて届くようにする (2026-09-27 Codex 四〜六巡目)。
     # メッセージ id が中継点に混ざるのは無害 (その先に辺は無く、同レベル要約のグループ (band) の候補にも
     # 含まれない)。
@@ -264,7 +264,7 @@ def _find_arasuji_at_position(
     ``position_time`` を選んだ entry の start_time の手前へ動かしながら過去へ
     遡っていくので、「未読の entry を飛び越えて、より古い entry を選ぶ」と、
     飛び越えた範囲は二度と候補にならない — その体験は誰にも記録されないまま
-    提示から落ちる。よって選べるのは常に **読み残しの未要約の先頭位置 (frontier)** (position_time
+    提示から欠落する。よって選べるのは常に **読み残しの未要約の先頭位置 (frontier)** (position_time
     以前で end_time が最大の未読 entry) と同じ end_time を持つ entry に限る。
 
     未要約の先頭位置 (frontier) を確定したうえで、同じ end_time の候補 (= 同じ範囲をどの粒度で見るか
@@ -276,7 +276,7 @@ def _find_arasuji_at_position(
        (level 最小) ものを採る。粒度の見た目より記憶の連続性が上位。
 
     予算に収める圧縮はこの走査では**行わない**。読むときに飛ばす形の圧縮は、
-    飛ばした範囲が二度と拾われず記憶が黙って落ちるため、読み切ったあとの
+    飛ばした範囲が二度と拾われず記憶がサイレントに欠落するため、読み切ったあとの
     :func:`_compress_within_budget` (親 entry への置き換え = 範囲を保存する
     圧縮) に分離してある。
 
@@ -401,7 +401,7 @@ def _traverse_episode(
 
         # 次の走査位置は原則「選んだ entry の要約済み範囲の直前」。ただし要約済み範囲が部分的に
         # 重なっている未読 entry をそれで飛び越すと、その体験は以後どの周回でも
-        # 候補にならず黙って落ちる (選んだ entry がそれを覆っていないので、
+        # 候補にならずサイレントに欠落する (選んだ entry がそれを覆っていないので、
         #  代弁もされない)。飛び越し範囲にそういう entry が居るなら、その
         # end_time まで戻して次の周回で拾う。戻し先は必ず現在の position_time
         # 以下なので、走査の単調降下と結果の時系列降順は保たれる。
@@ -562,11 +562,11 @@ def _compress_within_budget(
     """予算に収まるまで、古い側から親 entry への置き換えで粗くする。
 
     置き換えは**要約済み範囲を保存する** (親は自分の子の全範囲を覆う) ので、粒度が
-    粗くなるだけで体験は落ちない。これが「読むときに飛ばす」形の圧縮 (旧
+    粗くなるだけで体験は欠落しない。これが「読むときに飛ばす」形の圧縮 (旧
     昇格 ladder) との決定的な違い — あちらは飛ばした範囲が二度と候補にならず、
-    記憶が黙って消えていた (提示の欠損区間)。
+    記憶がサイレントに消えていた (提示の欠損区間)。
 
-    古い側から潰すので「最近は細かく、過去は粗く」も保たれる。置き換えるのは
+    古い側からまとめるので「最近は細かく、過去は粗く」も保たれる。置き換えるのは
     **親の子が全員、結果の中で連続して並んでいるとき**に限る。一部しか居ない
     親で置き換えると、その親は結果に残る他の entry と範囲が重なり、同じ体験が
     二重に出る。
@@ -585,7 +585,7 @@ def _compress_within_budget(
         return result
 
     # 親は source_ids の逆引きで持つ。``parent_id`` 列は上位要約への統合 (consolidation) 時にしか入らないが、
-    # 要約済み範囲の正は source_ids 側 (走査の read_ids も source_ids で潰している)。
+    # 要約済み範囲の正は source_ids 側 (走査の read_ids も source_ids で既読として除外している)。
     parent_of: Dict[str, ArasujiEntry] = {}
     for candidate in all_arasuji:
         for child_id in candidate.source_ids:
@@ -698,7 +698,7 @@ def get_episode_context(
             の両方に出ると、体験が二重化して時系列の錯覚を招くため。
             id の単純一致ではなく降下規則 (:func:`_descend_around_excluded`) で
             効く: 除外エントリを子孫に含む親は見せず子に降り、除外エントリの
-            子孫も落とす (veto_removal intent 機構 B)。
+            子孫も除外する (veto_removal intent 機構 B)。
 
     Returns:
         List of ContextEntry objects, ordered from oldest to newest
@@ -738,7 +738,7 @@ def get_episode_context(
 
     # Budget-driven: 欠損区間を作らずに累積質量ルールで読み切ってから、予算に収まる
     # まで親へ置き換える。走査と圧縮を分けているのが要点 — 読む側で飛ばす形の
-    # 圧縮は、飛ばした範囲が二度と拾われず記憶が黙って落ちる (提示の欠損区間)。
+    # 圧縮は、飛ばした範囲が二度と拾われず記憶がサイレントに欠落する (提示の欠損区間)。
     from sai_memory.arasuji.bands import _coverage_index
 
     coverage = _coverage_index(conn)

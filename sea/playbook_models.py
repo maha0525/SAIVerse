@@ -452,7 +452,7 @@ def coerce_param_value(
     は宣言型へ正規化し、変換できない値と enum 外の値は暗黙値で走らせず正直に
     失敗させる。呼ばれるのは 2 箇所で、どちらも同じ判定を通す:
 
-    - ロード時: ``InputParam.default`` (宣言そのものの検算)
+    - ロード時: ``InputParam.default`` (宣言そのものの検証)
     - 実行時: 呼び出しが渡した値 (``sea/runtime_graph.py``)
 
     ``string`` / ``object`` / 未知型は素通し。enum は静的 ``enum_values`` が
@@ -600,7 +600,7 @@ class InputParam(BaseModel):
 
 
 class ContextRequirements(BaseModel):
-    """呼び出しごとに変えてよい文脈の指定。
+    """呼び出しごとに変えてよいコンテキストの指定。
 
     **head (人格・部屋・呪文一覧などのプロンプト先頭) の中身はここで選べない。** head は
     (persona, model) の Session ごとに一つで固定するのが prefix キャッシュ共有の

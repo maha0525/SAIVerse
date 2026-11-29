@@ -1383,7 +1383,7 @@ class ItemService:
 
         参照は同一性（short_id）で行う。スロット（位置）は locator であって
         同一性ではないため参照には使わない（intent reference_addressing I5）。
-        ``persona_id`` / ``building_id`` は呼び出し側の文脈保持のため残すが、
+        ``persona_id`` / ``building_id`` は呼び出し側のコンテキスト保持のため残すが、
         short_id は世界全体で一意なので解決には使わない。
         UUID 形式はそのまま返す（後方互換）。
         """

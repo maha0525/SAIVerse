@@ -91,7 +91,7 @@ SAIVerse のデータ領域を、配置先だけでなく用途と危険度で�
 | `demo` | 公開デモ専用ペルソナ・専用 world | 許可されたシナリオ、予算、外部出力だけを許す |
 | `isolated_test` | 一時 DB・合成ペルソナ・破棄可能な検証環境 | テスト authority を許す。原則 mock/fake provider |
 
-既存の未分類 `SAIVERSE_HOME` は安全側に倒し、`live` と見なす。
+既存の未分類 `SAIVERSE_HOME` は安全側として扱い、`live` と見なす。
 
 ### 5.2 Execution Authority
 
@@ -144,7 +144,7 @@ HTTP body、`metadata`、Playbook args から dict を組み立てただけで�
 9. **開発者向け例外は常設しない** — live test は短命 Lease、対象限定、回数・費用制限、監査付きとする。
 10. **隔離判定を環境変数一個に委ねない** — 実際に解決した home、DB、persona root、provider を照合する。
 11. **認可と実行記録を分離しない** — 許可された実行には provenance と authority ID を残し、無権限実行は記録テーブル (`execution_ledger`) 上も存在させない。
-12. **認可拒否を成功に変換しない** — 空配列、空文字、HTTP 200、warning のみで握り潰さず、機械判定可能な拒否として返す。
+12. **認可拒否を成功に変換しない** — 空配列、空文字、HTTP 200、warning のみでエラーを無視せず、機械判定可能な拒否として返す。
 
 ## 8. 権限モデル
 
@@ -255,7 +255,7 @@ API / Device ingress
 
 Pulse 起動後は、検証済み authority receipt を `ExecutionRequest` / `PulseContext` に保持し、Spell、Tool、MCP、Gateway へ縮小継承する。
 
-`PulseController` より下位の private メソッドを直接呼ぶ意図的な迂回は完全には防げないが、通常の公開実行経路はすべて gate を通す。private 実行器には「テスト以外から直接呼ばない」構造と回帰検査を置く。
+`PulseController` より下位の private メソッドを直接呼ぶ意図的な迂回は完全には防げないが、通常の公開実行経路はすべて gate を通す。private executor には「テスト以外から直接呼ばない」構造と回帰検査を置く。
 
 ### 9.3 第3層: Live Test Lease
 
@@ -393,7 +393,7 @@ Permit 検証
 
 許可済み操作では、`execution_ledger` に `authority_id` / `origin_kind` を関連付ける。これにより「実行されたが記録待ち」と「そもそも許可されなかった」を混同しない。
 
-Permit の一回限り消費と `client_message_id` の冪等性は同じ transaction / reservation 規則で整合させる。永続化失敗時に同じ正当な送信を安全に retry できる一方、同じ Permit で別 Pulse を二重起動できない状態機械を定義する。
+Permit の一回限り消費と `client_message_id` の再実行安全性 (冪等性) は同じ transaction / reservation 規則で整合させる。永続化失敗時に同じ正当な送信を安全に retry できる一方、同じ Permit で別 Pulse を二重起動できない状態機械を定義する。
 
 ## 14. Embodiment Gateway の境界
 
@@ -525,7 +525,7 @@ route ごとの if 文へ散らさず、中央 gate と authority 型を基準�
 ### Phase 2: UI 証明と owner auth
 
 - loopback を含む owner auth の整理
-- ブラウザ鍵ペアリング
+- ブラウザの署名鍵ペアリング
 - challenge / nonce / body hash
 - `/chat/send` / `/chat/utter` の Permit 消費
 - provenance 保存
@@ -619,7 +619,7 @@ route ごとの if 文へ散らさず、中央 gate と authority 型を基準�
 
 実装着手時に決める。
 
-1. ブラウザ鍵の保存を WebCrypto + IndexedDB とするか、WebAuthn credential を通常署名にも使うか。
+1. ブラウザの署名鍵の保存を WebCrypto + IndexedDB とするか、WebAuthn credential を通常署名にも使うか。
 2. 初回 device pairing を owner token 入力、QR、一回限りコードのどれにするか。
 3. Live Test Lease 発行時に Windows Hello を必須とするか。
 4. authority / permit / nonce の永続テーブルを execution ledger に統合するか、security schema として分けるか。
@@ -628,7 +628,7 @@ route ごとの if 文へ散らさず、中央 gate と authority 型を基準�
 7. paid call 上限を request 数、provider usage、推定費用のどれで強制するか。
 8. 複数ブラウザ・スマホ・HMD の owner device revoke UI。
 9. Discord 等の外部ユーザー入力を `device_utterance` ではなく、外部 identity authority としてどう表現するか。
-10. Gateway が別 process / 別 host の場合の capability 署名・鍵ローテーション。
+10. Gateway が別 process / 別 host の場合の capability 署名・キーローテーション。
 
 ## 22. 決定事項記録
 

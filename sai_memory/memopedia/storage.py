@@ -21,7 +21,7 @@ CATEGORY_PLANS = "plans"
 CATEGORY_EVENTS = "events"
 # テーマ (旧 Note の後継、P3c①)。entity_extractor の抽出対象4カテゴリには
 # 含めない — テーマは本人が立てるもので、抽出で自動生成しない
-# (新規テーマの命名は P4 代謝の領分。sai_memory/theme_pages.py 参照)。
+# (新規テーマの命名は P4 代謝の責務。sai_memory/theme_pages.py 参照)。
 CATEGORY_THEME = "theme"
 
 
@@ -453,7 +453,7 @@ def _seed_root_pages(conn: sqlite3.Connection) -> None:
             )
     # P4-0 ラベル統一 (予定→計画) の既存 DB 追従: trunk タイトルはデータなので
     # INITIAL_ROOTS の変更だけでは新規 DB にしか効かない。既定名のまま
-    # (=ユーザーがリネームしていない) 場合のみ冪等に揃える。
+    # (=ユーザーがリネームしていない) 場合のみ、再実行しても安全な形 (冪等) で揃える。
     conn.execute(
         "UPDATE memopedia_pages SET title = '計画' WHERE id = 'root_plans' AND title = '予定'"
     )
@@ -808,7 +808,7 @@ def delete_page(
     # 指す印は存在しない)。詳細は perception_buffer.unmark_batches_annexed。
     from sai_memory.perception_buffer import unmark_batches_annexed
     unmark_batches_annexed(conn, [page_id])
-    # 想起用タグの辺 (chunk_page_edges) も同一 tx で落とす。ここは**実体ページ
+    # 想起用タグの辺 (chunk_page_edges) も同一 tx で削除する。ここは**実体ページ
     # 側**の物理削除経路 (Memopedia.clear_all_pages /
     # import_json(clear_existing=True)) —— 辺に外部キーは無いので、残すと
     # 「このチャンクに居合わせた実体」が存在しないページを指す。両向き消える
@@ -1382,7 +1382,7 @@ def move_pages_to_parent(
             continue
 
         # Chronicle エントリは動かさない — 保護境界 (delete_page の chronicle
-        # ガード) の外 (通常ページ配下) へ運び出す操作は可視性破壊の族
+        # ガード) の外 (通常ページ配下) へ運び出す操作は可視性破壊の系統
         # (2026-08-19 Codex 第六巡 #1)。Chronicle 内部の親替え (上位要約への統合 (consolidation) / 解体) は
         # arasuji storage が自前の UPDATE で行い、この API を通らない。
         if page.category == "chronicle":

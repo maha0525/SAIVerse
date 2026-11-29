@@ -106,7 +106,7 @@ UI が扱う入力 / 出力:
 2. 90 枚 matrix mode と 14 シンボル layered mode はどちらも単一の avatar セット metadata schema で表現できる
 3. upstream stackchan-mcp の既存 14 シンボル API (set_avatar / set_eyes / set_mouth) は非破壊で残す。layered mode として動く
 4. ペルソナ別 avatar の永続化は SAIVerse 側 (addon storage) で扱う。stackchan-mcp 本流にはペルソナという概念を漏らさない
-5. avatar セット転送は冪等。「現在ロード中のセット」と「これからロードするセット」のハッシュが一致したらスキップして良い
+5. avatar セット転送は再実行しても安全 (冪等)。「現在ロード中のセット」と「これからロードするセット」のハッシュが一致したらスキップして良い
 6. avatar セットの転送中に表情切替コマンドが来た場合、転送完了まで待つ (= 中途半端な描画を出さない)
 7. matrix mode 90 枚 / layered mode 14 枚は完全なセット。一部欠けは許容しない (= デフォルトフォールバックを decoder 内に持たない、欠けは作成時のバリデーションで弾く)
 
@@ -241,7 +241,7 @@ async def load_avatar_set(
 
 - size 検証 (`mode=layered` なら 537,600 bytes、`mode=matrix` なら 3,456,000 bytes)。 不一致なら fetch せずエラー
 - SHA256 を計算して staging
-- 既存 set と checksum 一致なら fetch スキップして即 ok を返す (= 冪等性、 不変条件 #5)。 ※ 現状の skeleton 実装はこの最適化を含まず、 都度 fetch する。 follow-up で対応
+- 既存 set と checksum 一致なら fetch スキップして即 ok を返す (= 再実行しても安全 / 冪等、 不変条件 #5)。 ※ 現状の skeleton 実装はこの最適化を含まず、 都度 fetch する。 follow-up で対応
 
 #### C-2. HTTP staging endpoint
 
@@ -787,7 +787,7 @@ Vessel ごとに描画特性が大きく違う:
 - 不変条件 #6 (fetch 中の保留機構): `avatar_fetch_in_progress_` フラグ + `PendingAvatarState` で、 fetch 中の `set_avatar` / `set_avatar("off")` / `set_mouth` / `set_blink` を pending に記録、 完了後に最後の意図だけ apply。 並行 fetch は `error="fetch_in_progress"` で拒否
 - autonomous animation (blink / TTS lipsync / mouth_seq) は fetch 入口で全部 quiesce、 完了後に `ApplyPendingAvatarAfterFetch` 経由で blink_desired_ を見て自然再開
 
-**Phase 4.5-b (gateway 拡張) — skeleton 完了 + 実機疎通済み**: load_avatar_set MCP tool が SAIVerse spell → ESP32 LCD まで通った。 冪等性 (checksum 一致時の fetch スキップ) は未実装、 follow-up
+**Phase 4.5-b (gateway 拡張) — skeleton 完了 + 実機疎通済み**: load_avatar_set MCP tool が SAIVerse spell → ESP32 LCD まで通った。 再実行時の冪等性 (checksum 一致時の fetch スキップ) は未実装、 follow-up
 
 実機動作確認できた要素 (2026-05-14 13:00 頃):
 

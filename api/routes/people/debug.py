@@ -143,8 +143,8 @@ def _memopedia_session(persona_id: str, manager, *, read_only: bool = False):
         raise HTTPException(status_code=503, detail="SAIMemory の DB パスが取得できません")
 
     # 接続を分けるだけだと、変換が書き込みロックを握っている間に SAIMemory 側の
-    # 追記が SQLITE_BUSY になり、アダプタの広い例外処理がそれを飲み込んで
-    # **ペルソナの記憶が黙って落ちる** (Codex 指摘 2026-08-05)。
+    # 追記が SQLITE_BUSY になり、アダプタの広い例外処理がそれを無視して
+    # **ペルソナの記憶がサイレントに欠落する** (Codex 指摘 2026-08-05)。
     # ロックも一緒に取って、ロックを尊重する書き手は待たせる。
     lock = getattr(adapter, "_db_lock", None)
     if lock is None:
@@ -251,7 +251,7 @@ def apply_memopedia_conversion(
     request: Optional[ApplyConversionRequest] = None,
     manager=Depends(get_manager),
 ):
-    """変換を実行する。逐語の検算に落ちたら何も書かずに 409 を返す。"""
+    """変換を実行する。逐語の検証に失敗したら何も書かずに 409 を返す。"""
     from sai_memory.memopedia.body_to_fragment import apply_conversion
 
     try:
@@ -269,7 +269,7 @@ def apply_memopedia_conversion(
     except HTTPException:
         raise
     except ValueError as exc:
-        # 逐語の検算に落ちた = 記憶の行が消えるか増える。書かずに止める。
+        # 逐語の検証に失敗した = 記憶の行が消えるか増える。書かずに止める。
         LOGGER.error("[debug] memopedia conversion refused: %s", exc)
         raise HTTPException(status_code=409, detail=str(exc))
     except Exception as exc:
@@ -335,7 +335,7 @@ def revert_memopedia_conversion(
     )
     if overwritten:
         # 変換後に別経路が書き換えていたページは、復元でその編集を上書きした。
-        # 黙って消さずに知らせる。
+        # サイレントに消さず、結果を知らせる。
         names = "、".join(o["title"] for o in overwritten[:5])
         message += (
             f"　⚠ 変換より後の編集があった {len(overwritten)} ページ（{names}"

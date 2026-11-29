@@ -188,9 +188,9 @@ def _init_schema(conn: sqlite3.Connection) -> None:
     _ensure_column(conn, "messages", "spell_seq", "INTEGER")
     # origin_episode: 層0タグ (metadata.origin_episode = メッセージ生成時に開いて
     # いた出来事の episode_ref) の専用列昇格 (W1 Chunk C / D10, 2026-07-19)。
-    # episode 読み口 (episode_read スペル / post_session の原本注入) が
+    # episode 読み取り経路 (episode_read スペル / post_session の原本注入) が
     # json_each スキャンなしで引けるようにする。書き込みは add_message が
-    # metadata dict から転記する (書き手 = sea/runtime.py は不変)。
+    # metadata dict から転記する (書き込み側 = sea/runtime.py は不変)。
     # 列を新規追加したときだけ一度、既存 metadata からバックフィルする。
     _origin_episode_added = _ensure_column(conn, "messages", "origin_episode", "TEXT")
     conn.execute(
@@ -300,7 +300,7 @@ def _init_schema(conn: sqlite3.Connection) -> None:
 
     # 自律行動 v3 系の層 (2026-08-19): 手帳 (activities / memos)、連続性グラフ
     # (thread_edges)、想起用タグの辺 (chunk_page_edges)。定義と読み書き関数は
-    # 各モジュールが持ち、ここではテーブル初期化だけを同時に実行する (冪等)。
+    # 各モジュールが持ち、ここではテーブル初期化だけを同時に実行する (再実行しても安全 / 冪等)。
     # 基準仕様: docs/intent/autonomous_behavior_v3.md §13.1/§13.6、
     # docs/issues/memory_continuity_graph.md 決着節。
     from sai_memory.memory.continuity import init_continuity_tables
@@ -373,8 +373,8 @@ def _backfill_messages_pulse_id(conn: sqlite3.Connection) -> None:
 def _backfill_messages_origin_episode(conn: sqlite3.Connection) -> None:
     """metadata JSON の ``origin_episode`` から専用列を埋める一回限りの移行。
 
-    列を新規追加した直後 (init_db) にのみ呼ばれる。LIKE で対象行を絞り、
-    既存 DB の全行 UPDATE は走らせない。べき等 (origin_episode IS NULL の
+    列を新規追加した直後 (init_db) にのみ呼ばれる。LIKE で対象行を絞り込み、
+    既存 DB の全行 UPDATE は走らせない。再実行しても安全 (冪等: origin_episode IS NULL の
     行のみ) — 失敗しても列は残り、以後の新規行は add_message が転記する。
     """
     try:
@@ -1085,8 +1085,8 @@ def get_messages_around(
 
     ``settled_only=True`` は、前後それぞれ ``before``/``after`` 件を基準順で取って
     から、その中の書き手が確定していない行 (:func:`author_settled_sql`) を除外する —
-    除外した分をさらに遠くの行で埋めない (埋めると、ヒット箇所から離れた行が隣の文脈
-    としてモデルに渡る)。検索ヒットの周辺を広げてモデルに渡す想起経路用
+    除外した分をさらに遠くの行で埋めない (埋めると、ヒット箇所から離れた行が隣接する
+    コンテキストとしてモデルに渡る)。検索ヒットの周辺を広げてモデルに渡す想起経路用
     (semantic_recall・semantic_recall_groups・SAIMemoryAdapter.recall_hybrid・
     ``saiverse://`` の本文検索)。返り値は前後を連結した一列なので、ヒット行を挟んで
     並べる呼び出し側は前と後を別々に呼ぶ (``before`` か ``after`` の片方を 0 に
@@ -1354,10 +1354,10 @@ def sample_messages(conn: sqlite3.Connection, limit: int = 5) -> List[Message]:
     return [_row_to_message(row) for row in cur.fetchall()]
 
 
-#: システム通知の識別に使う metadata の鍵 (docs/intent/system_notice_delivery.md
+#: システム通知の識別に使う metadata のキー (docs/intent/system_notice_delivery.md
 #: 不変条件 1・4)。値はその通知を作った系統の ASCII snake_case 名 (例:
 #: ``"schedule"``, ``"building_event"``, ``"subline_report"``)。供給側は
-#: role=system・タグ無し本文と一緒にこの鍵を書く。``__`` で始まるので、送り手から
+#: role=system・タグ無し本文と一緒にこのキーを書く。``__`` で始まるので、送り手から
 #: 届く metadata からは api/routes/chat.py の ``_client_metadata`` が必ず取り除く
 #: (サーバーだけが書ける)。
 SYSTEM_NOTICE_KEY = "__system_notice__"
@@ -1368,15 +1368,15 @@ SYSTEM_NOTICE_KEY = "__system_notice__"
 #: この印を持つ行は「実会話」(``_conversation_exclusion``) から外れ、コア記憶の
 #: scene・自動想起・Chronicle の発話の判定に混ざらない。レポートを見て行を手で
 #: 直したら (発話なら発話のまま、通知なら role=system と ``SYSTEM_NOTICE_KEY`` に
-#: して)、この鍵を metadata から消せば普通の行の扱いに戻る。``__`` で始まるので
+#: して)、このキーを metadata から消せば普通の行の扱いに戻る。``__`` で始まるので
 #: ``SYSTEM_NOTICE_KEY`` と同じくサーバーだけが書ける。
 SYSTEM_NOTICE_REVIEW_KEY = "__system_notice_review__"
 
 #: 確認待ちの行を所有者が画面で確定した記録 (docs/intent/system_notice_delivery.md
 #: 「追補」の確認待ちの行の確定)。値は選んだ操作 (``"keep"`` / ``"system"`` /
 #: ``"user"``)。確定した行からは ``SYSTEM_NOTICE_REVIEW_KEY`` を消し、代わりに
-#: この鍵を書く。印を消すだけだと、完了の印の無い DB を移行が走査し直したときに
-#: また印が付いて所有者の判断が消えるので、移行はこの鍵を持つ行の印付けと変換を
+#: このキーを書く。印を消すだけだと、完了の印の無い DB を移行が走査し直したときに
+#: また印が付いて所有者の判断が消えるので、移行はこのキーを持つ行の印付けと変換を
 #: 両方とも飛ばす。``"keep"`` (そのままにする) の行は偽タグに見える本文のまま
 #: 残るので、「実会話」(``_conversation_exclusion``) から外したままにする。
 SYSTEM_NOTICE_REVIEWED_KEY = "__system_notice_reviewed__"
@@ -1465,11 +1465,11 @@ def filter_author_settled_ids(
 #: 冒頭の通知が人格指示と位置では区別できないため)。記録には保存されない。
 HEAD_MESSAGE_KEY = "__head__"
 
-#: head の system メッセージの metadata に載せる合言葉の実際の値の鍵 (不変条件 3)。
+#: head の system メッセージの metadata に載せる合言葉の実際の値のキー (不変条件 3)。
 #: 値は ``SessionHeadSnapshot.PASSPHRASE`` と同じ。組み上がった messages 列と
 #: 一緒にクライアント層まで運ばれ、llm_clients/system_notice.py の最終変換が読んで
 #: 剥がす。llm_io.log を書く saiverse/logging_config.py の
-#: ``_sanitize_messages_for_log`` もこの鍵を落とす。
+#: ``_sanitize_messages_for_log`` もこのキーを除外する。
 SYSTEM_NOTICE_PASSPHRASE_KEY = "__system_notice_passphrase__"
 
 #: head の本文に書く合言葉の仮置き文字列。実際の値への置換はクライアント層の
@@ -1483,9 +1483,9 @@ def presented_system_record_content(text: str) -> str:
     """これから system ロールで保存する ``text`` が、記録から復元されたときに出る本文。
 
     リンク付きスレッドの抜粋などを持たない素の記録の
-    :func:`compose_message_content` (前後の空白を落とす) と同じ結果。記録と
+    :func:`compose_message_content` (前後の空白を取り除く) と同じ結果。記録と
     同じものをその場で送る経路 (スペルの結果・事前スペルの結果・TOOL ノードの
-    結果・子ラインの結果報告) はこの一枚を通す — 送ったときの本文と、保存して
+    結果・子ラインの結果報告) はこの関数を通す — 送ったときの本文と、保存して
     次のターンに復元される本文 (saiverse_memory.adapter.
     _payload_from_message_locked) が一字でも違うと、前回の送信が今回の送信の
     先頭と一致しなくなる (docs/intent/persist_realtime_and_recall.md 不変条件 1)。
@@ -1502,7 +1502,7 @@ def system_notice_message(
     本文はタグで囲まない — 送り先のモデルに合わせた変換 (そのまま送るか、
     合言葉付きタグの user にするか) はクライアント層 (llm_clients/
     system_notice.py) だけが行う。``kind`` は :data:`SYSTEM_NOTICE_KEY` の値
-    (その通知を作った系統の ASCII snake_case 名)。``metadata`` に渡した鍵
+    (その通知を作った系統の ASCII snake_case 名)。``metadata`` に渡したキー
     (media・内部の印など) はそのまま写す。本文は加工しない — 記録から復元される
     本文と揃える必要がある呼び出し元は :func:`presented_system_record_content`
     を通してから渡す。
@@ -2078,9 +2078,9 @@ def get_embed_metadata_strict(conn: sqlite3.Connection, key: str) -> str | None:
     - 既存の :func:`get_embed_metadata` — 「読めなければ無いのと同じでよい」
       読み手向け。値は補助情報で、読めない回は既定値で先へ進んでよい
       (埋め込みモデル名の記録テーブルなど)。
-    - この strict 版 — 「読めない」と「無い」を区別しないと安全側に倒せない
+    - この strict 版 — 「読めない」と「無い」を区別しないと安全側にフォールバックできない
       読み手向け。例えば Sluice (記憶抽出) の処理済み位置マーカーは、読み取り障害を
-      「マーカー無し = 初回」へ丸めると担当範囲がコンテキスト全体に広がり、確定時に
+      「マーカー無し = 初回」と同一視すると担当範囲がコンテキスト全体に広がり、確定時に
       マーカーを現在値より後ろへ書き戻す恐れがある (2026-09-09 Codex 第二巡 修正 A)。
 
     テーブル不在の判定は例外の文言 (``no such table``) で行う — sqlite3 は
@@ -2125,7 +2125,7 @@ def set_embed_metadata(
 # ---------------------------------------------------------------------------
 
 def init_sluice_skipped_spans_table(conn: sqlite3.Connection) -> None:
-    """``sluice_skipped_spans`` テーブルを用意する (冪等)。
+    """``sluice_skipped_spans`` テーブルを用意する (再実行しても安全 / 冪等)。
 
     キャッシュ期限切れ時に Sluice (記憶抽出) をスキップして古い会話を圧縮 (eviction) した
     範囲、および機構1 (期限切れ時のアンカー前進) が処理済み位置マーカーを越えた範囲の記録。
@@ -2223,7 +2223,7 @@ def delete_sluice_skipped_span(conn: sqlite3.Connection, span_id: int) -> bool:
 
 
 def init_sluice_candidate_memos_table(conn: sqlite3.Connection) -> None:
-    """``sluice_candidate_memos`` テーブルを用意する (冪等)。
+    """``sluice_candidate_memos`` テーブルを用意する (再実行しても安全 / 冪等)。
 
     後から実行する記憶抽出 (Sluice) の**機構モード** (docs/intent/sluice_coverage_gaps.md B 節
     候補 1) が保存する「機構が拾った候補」のテーブル。機構はコア記憶・手帳へ代筆できない
@@ -2870,12 +2870,12 @@ def clip_messages_before_position(
     要約漏れの修復 (coverage_repair) の上限位置 (arasuji_levels.md §16-2): 全量の
     Chronicle 生成計画はキャッシュ有効期限内の提示ウィンドウの範囲に踏み込まない。見積もり
     (sai_memory/arasuji/estimate.py) と生成 (sea/session_lifecycle.generate_chronicle) が
-    **この同じ関数**で絞る — 表示と実走で異なる件数を算出してはならない。
+    **この同じ関数**で絞り込む — 表示と実走で異なる件数を算出してはならない。
 
     「前」の判定は共有述語 ``_canonical_before_clause`` (NULL created_at は
     全ての実時刻より前) — ``get_messages_before_id`` と同じ意味論。
 
-    切り位置が Spell のグループ (``spell_group_spans``) の内側に落ちる場合は、グループの
+    切り位置が Spell のグループ (``spell_group_spans``) の内側に入る場合は、グループの
     先頭まで下げる — グループの途中で Chronicle 生成対象を切ると「呼び出し」だけが要約され、
     「結果」が元の文脈を失う (§4-3 チャンクの切れ目はグループを分割しない、と同様の規則)。
 
@@ -3187,7 +3187,7 @@ def search_conversation_messages(
     「実会話」の定義は ``get_conversation_window_around`` と同一の除外条件を流用する
     (Stelis スレッド除外・handy_tool/spell/event_message タグ除外・sub_line/
     meta_judgment/nested line_role 除外・role は user/model/assistant のみ)。scene は
-    この検索結果からアンカーを選んで刻むため、検索対象と切り抜き対象が一致している
+    この検索結果からアンカーを選んで区切るため、検索対象と切り抜き対象が一致している
     ことが重要 (検索でヒットしたのに切り抜けない、という齟齬を防ぐ)。
 
     - ``keywords``: 空要素は無視し、全キーワードを含む (AND) メッセージのみ返す。

@@ -28,7 +28,7 @@ DB を一度だけ移行する (``marks`` → データ移送 / ``photos`` → �
 の両義を持ち、写真が担っていた意味を内包する。スペル ``memory_clip`` は先に
 この語を採っていたため、名詞側が追いついた形になる。
 
-時刻は epoch 秒 int で、必ず ``saiverse.clock.now()`` 経由で刻む (一日シミュレータ
+時刻は epoch 秒 int で、必ず ``saiverse.clock.now()`` 経由で取得する (一日シミュレータ
 の仮想クロック尊重。autonomous_behavior_v2.md §12)。
 """
 from __future__ import annotations
@@ -389,7 +389,7 @@ def clip_pasted(
 ) -> Optional[Clip]:
     """貼り付け済みにする (pasted_to = 貼り付け先ページ・生まれた候補等への来歴 ref)。
 
-    §3.1「収穫されて初めて候補が生まれる (来歴リンクで接地)」のクリップ側の刻印。
+    §3.1「収穫されて初めて候補が生まれる (来歴リンクで紐付け・接地)」のクリップ側の記録。
     クリップ自体は消さない (歴史として残す §5.1)。無ければ None。
     """
     if not pasted_to:

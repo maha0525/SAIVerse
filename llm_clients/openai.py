@@ -1192,7 +1192,7 @@ class OpenAIClient(LLMClient):
         ``request_kwargs`` と、factory が適用するモデル設定の ``parameters`` の
         既定値 (たとえば OpenRouter の GPT-4o は ``max_tokens`` 8,000) と、
         ペルソナの上書き (configure_parameters)。per-call の
-        ``max_output_tokens`` は受け取らない (generate の ``**_`` が落とす)。
+        ``max_output_tokens`` は受け取らない (generate の ``**_`` で無視する)。
         ``extra_body`` の同名の値は SDK が本体へ上書きで合流させるので、そちらも
         見る。複数あれば大きい方 (安全側)。NvidiaNIMClient の構造化出力の経路も
         同じ組み立てを使う。

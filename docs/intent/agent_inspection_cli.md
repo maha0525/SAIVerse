@@ -73,7 +73,7 @@ import する) を覆い隠して壊れる。`inspect_world.py` はこの衝突�
 ## 6. スコープ外 (non-goals)
 
 - 書き込み・修復操作 (それは別ツールの仕事。この CLI に足さない)
-- semantic recall (embedder のロードが必要。Memory Settings UI / recall ツールの領分)
+- semantic recall (embedder のロードが必要。Memory Settings UI / recall ツールの担当範囲)
 - リアルタイム監視 (tail -f 相当)。必要になったら別途
 - 本番/テスト以外の第三環境のプリセット
 

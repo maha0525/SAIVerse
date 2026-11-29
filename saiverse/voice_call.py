@@ -10,8 +10,8 @@
 書き戻しは追記のみで、既存のメッセージには一切触らない。ユーザー行は入力側の
 自動文字起こし、ペルソナ行は出力側の自動文字起こし (= モデルが実際に発した音声
 の転写であって、こちらが書いた文ではない)。どちらの行にも
-``metadata["voice_call"] = True`` を刻み、ユーザー行にはさらに
-``metadata["voice_transcript"] = True`` を刻んで「本人がタイプした文ではなく
+``metadata["voice_call"] = True`` を記録し、ユーザー行にはさらに
+``metadata["voice_transcript"] = True`` を記録して「本人がタイプした文ではなく
 機械の書き起こしである」ことを記録に残す。
 
 書き込みの順番は **1 件ごとに「SAIMemory へ書く → その成否で建物行の
@@ -24,11 +24,11 @@
 マイク音声とペルソナの音声を wav にして
 ``<persona_dir>/voice_calls/<通話開始時刻>/NNN_user.wav`` /
 ``NNN_persona.wav`` へ保存し、対応する行の ``metadata["voice_audio"]`` に
-ペルソナフォルダからの相対パスを刻む。文字起こしが取れずに記憶の行にならなかった
-区切りの音声も、ファイルとしては保存する (紐だけ付かない) — 声は記憶の素材なので、
+ペルソナフォルダからの相対パスを記録する。文字起こしが取れずに記憶の行にならなかった
+区切りの音声も、ファイルとしては保存する (紐付けだけが付かない) — 声は記憶の素材なので、
 文字にならなかった分を捨てない。
 
-この紐は**通話したペルソナ自身の記憶の行にだけ**刻み、建物履歴の行には載せない。
+この紐付けは**通話したペルソナ自身の記憶の行にだけ**記録し、建物履歴の行には載せない。
 建物履歴の行は同席していた他のペルソナの記憶へ metadata ごと自動転記されるので、
 載せると他人のフォルダ基準のパスが他のペルソナの記憶に永久に残る
 (:func:`_building_entry`)。
@@ -145,7 +145,7 @@ class VoiceCallError(RuntimeError):
 
 
 #: 同時に通話しているペルソナ。同じペルソナへ 2 本目を張ると、同じ記憶に
-#: 二つの声が同時に書き込み、どちらの文脈も相手の発話を知らないまま進む。
+#: 二つの声が同時に書き込み、どちらのコンテキストも相手の発話を知らないまま進む。
 _ACTIVE_CALLS: Set[str] = set()
 
 #: 書き戻し専用のワーカー。``asyncio.to_thread`` ではなく自前のプールを使うのは、
@@ -204,7 +204,7 @@ def build_live_config(
     フィールド名は google-genai 2.21.0 の ``types.LiveConnectConfig`` に一致。
 
     ``model`` に既定値を持たせない (キーワード必須) のは、渡し忘れたときに
-    黙って既定モデルの設定が組まれるのを防ぐため。extended-thinking は
+    エラーを出さずに既定モデルの設定が組まれるのを防ぐため。extended-thinking は
     ``thinking_config`` が無いと**接続ごと拒否される**ので、渡し忘れは
     「通話がまったく始まらない」という形で跳ね返ってくる。
 
@@ -242,7 +242,7 @@ def build_live_config(
 
 
 # ---------------------------------------------------------------------------
-# 文脈の組み立て
+# コンテキストの組み立て
 # ---------------------------------------------------------------------------
 
 
@@ -298,7 +298,7 @@ def _history_text(manager: Any, persona: Any, building_id: str, message: Dict[st
       heard_by 外を候補から外す。キー自体が無い古い行も同じ扱い (= 積まない)。
     - **persona_id の無い assistant 行は積まない**。誰の発話か決められない行を
       ``model`` ロールで渡すと、本人が言っていない文が本人の発話に化ける。
-    - **host 行の legacy な出入りの通知は落とす** (「オフラインになりました」等)。
+    - **host 行の legacy な出入りの通知は除外する** (「オフラインになりました」等)。
       presence は別の経路が扱う概念で、記憶には入れない。
     """
     from saiverse.content_tags import strip_for_other_persona
@@ -702,7 +702,7 @@ def _conversation_partners(persona: Any, manager: Any, building_id: str) -> List
     ``emit_speak`` は ``user_presence_status`` が online / away のときだけ
     ``"user"`` を足すが、通話が成立している時点でユーザーはその場にいるので
     ここでは常に足す (presence の更新が遅れていても取りこぼさない)。
-    **同席しているペルソナを落とさない**のがここの要点 — 落とすと「誰と話して
+    **同席しているペルソナを漏らさない**のがここの要点 — 漏らすと「誰と話して
     いた記憶なのか」が後から引けなくなる。
     """
     persona_id = getattr(persona, "persona_id", None)
@@ -737,7 +737,7 @@ def _memory_message(
     落とされないため。
 
     ``entry["voice_audio"]`` (ペルソナフォルダからの相対パス) があれば、その
-    まま ``metadata["voice_audio"]`` に刻む。音声の無い発話には付けない。
+    まま ``metadata["voice_audio"]`` に記録する。音声の無い発話には付けない。
     """
     role = entry["role"]
     metadata: Dict[str, Any] = {
@@ -788,11 +788,11 @@ def _building_entry(
     **永久に**外れ、通話の内容がペルソナの記憶に一度も届かない。
     同席していた他のペルソナは、どちらの場合も通常どおり転記される。
 
-    音声への紐 (``metadata["voice_audio"]``) は**ここには載せない**。この行は
+    音声への紐付け (``metadata["voice_audio"]``) は**ここには載せない**。この行は
     同席していた他のペルソナの記憶へ metadata ごと自動転記される
     (``get_building_messages.py``) ので、載せると他のペルソナの記憶に
     「自分のフォルダ基準では存在しないパス」が書き込まれる。記憶は追記のみ
-    なので、その嘘は永久に残る。紐は通話したペルソナ自身の記憶の行だけに刻む。
+    なので、その嘘は永久に残る。紐付けは通話したペルソナ自身の記憶の行だけに記録する。
 
     通話の痕跡の一行 (``entry["system"]``) は、建物履歴では機構の出来事の行
     (role=host) にする。建物履歴の system 通知の置き場は host で、自動転記は
@@ -1100,7 +1100,7 @@ class VoiceCallSession:
 
     @staticmethod
     def _raise_pump_failure(tasks: Tuple[Any, ...], finished: set, results: List[Any]) -> None:
-        """中継タスクの失敗を握り潰さず、代表 1 つを投げ直す。
+        """中継タスクの失敗を無視せず、代表 1 つを投げ直す。
 
         先に終わった方 (``finished``) の例外が「通話が切れた理由」。取り消された
         側の例外も WARN で残す — 消すと、原因が二段構えのときに片方しか見えない。
@@ -1172,7 +1172,7 @@ class VoiceCallSession:
         だけ。同じ ``_receive`` は、接続は生きたままエラー応答の JSON が届いた
         場合も ``raise_error(response['code'], ...)`` に通すので (429 の
         クォータ超過等、HTTP 型のコードを持つ)、区別せずに全部を正常終了に
-        すると本物の失敗まで ``call_ended`` の顔をする。HTTP 型のコードは
+        すると本物の失敗まで ``call_ended`` 扱いになる。HTTP 型のコードは
         そのまま投げ直し、既存の失敗経路 (``call_failed``) に乗せる。
         """
         from google.genai import errors as genai_errors
@@ -1322,7 +1322,7 @@ class VoiceCallSession:
                 future = _write_back_pool().submit(persist_call, *args, **kwargs)
             except RuntimeError:
                 # インタプリタ終了中などでワーカーを起こせない場合でも、
-                # 文字起こしと音声を落とすよりはこのスレッドで書き切る。
+                # 文字起こしと音声を失うよりはこのスレッドで書き切る。
                 LOGGER.warning("[voice_call] falling back to a synchronous write-back", exc_info=True)
                 return persist_call(*args, **kwargs)
             try:

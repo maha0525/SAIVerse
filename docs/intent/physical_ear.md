@@ -34,9 +34,9 @@
 
 判断層のシステムプロンプトを設定可能にすると、同じ機構で「声にだけ反応する耳」「大きな物音にも反応する耳」「特定ユーザーの声だけに反応する耳」を作り分けられる。ユーザーやペルソナの希望次第で耳の感度・対象を変えられる。これは既存 Observer の `NOTIFY_RULES_JSON` (数値閾値) の音声版にあたる、意味的なゲート設定である。
 
-### 4. 知覚型 Observer 一族の足場になる
+### 4. 知覚型 Observer 系統の足場になる
 
-NPU で軽量マルチモーダル E4B を常時回して環境を知覚する、という形は音声に限らない。アイディア帳の「NPU で Gemma E4B カメラモニタリング」(視覚の常時知覚) は Physical Ear の兄弟であり、「10 秒ごとにカメラを見て内容を記録」も同じ *知覚 → 判断 → (記録 or 通知 or 会話注入)* の構造に乗る。Physical Ear はこの一族の最初の実装であり、抽象の妥当性を検証するケースになる。
+NPU で軽量マルチモーダル E4B を常時回して環境を知覚する、という形は音声に限らない。アイディア帳の「NPU で Gemma E4B カメラモニタリング」(視覚の常時知覚) は Physical Ear の兄弟であり、「10 秒ごとにカメラを見て内容を記録」も同じ *知覚 → 判断 → (記録 or 通知 or 会話注入)* の構造に乗る。Physical Ear はこの系統の最初の実装であり、抽象の妥当性を検証するケースになる。
 
 ## 概念モデル
 
@@ -51,7 +51,7 @@ Fixture   … 持ち運べない固定設置物 (Building 直結)
 
 Observer と Physical Ear は **親子ではなく兄弟** — どちらも Fixture (Building 固定設置物) だが、片方は蓄積、片方は判断してディスパッチする。将来のカメラ知覚 Fixture も、Observer に無理に載せず、この兄弟列に並べる。
 
-Physical Ear は「Building に設置された耳」という Fixture であり、その耳がどのマイクデバイスに繋がっているか (ｽﾀｯｸﾁｬﾝ / PC / スマホ) は入力源の違いにすぎない。耳の *設置先 Building* が、誰の声を誰に届けるか (どのペルソナが応答するか) の文脈を決める。
+Physical Ear は「Building に設置された耳」という Fixture であり、その耳がどのマイクデバイスに繋がっているか (ｽﾀｯｸﾁｬﾝ / PC / スマホ) は入力源の違いにすぎない。耳の *設置先 Building* が、誰の声を誰に届けるか (どのペルソナが応答するか) の対象範囲 (コンテキスト) を決める。
 
 ## 三段パイプラインの担当分界 (edge / core)
 
@@ -79,11 +79,11 @@ Physical Ear は「Building に設置された耳」という Fixture であり�
 | 上位存在論 | Fixture (Building 固定設置物) | ✅ Fixture (同じ存在論を共有) |
 | 入力の受け口 | pull (EventScheduler) / push (metric JSON HTTP) | **セグメント音声 POST** (新経路) |
 | 判断 | `NOTIFY_RULES_JSON` の数値閾値 | 判断層モデル (E4B) + 設定プロンプト |
-| 永続蓄積 | `observer_metrics` (客観データ) | **なし** (ignore=破棄 / respond=会話文脈へ) |
+| 永続蓄積 | `observer_metrics` (客観データ) | **なし** (ignore=破棄 / respond=会話コンテキストへ) |
 | 下流アクション | Building 通知 (`add_building_event`) | ペルソナ応答の生成 (`respond` 時) |
 | テーブル | `fixture` + `observer_config` + `observer_metrics` | `fixture` (TYPE=`ear`) + 専用 config (別テーブル) |
 
-**決定 (2026-07-09)**: Physical Ear は `observer_config` の `EXEC_KIND` 拡張ではなく、**別 Fixture タイプ (`fixture.TYPE="ear"`) + 専用 config テーブル** として切り出す。決め手は **Physical Ear が何も永続蓄積しない** こと — Observer の背骨は `observer_metrics` の時系列蓄積と閾値通知であり、溜めるものが無い Ear をそこに押し込むと器 (Observer) の方が歪む。Fixture の *配置・登録・入力源非依存* だけを共有し、下流 (判断層・会話注入) は Ear 独自に持つ。これで Observer を「受けて蓄積する Fixture」として純化したまま保てる。
+**決定 (2026-07-09)**: Physical Ear は `observer_config` の `EXEC_KIND` 拡張ではなく、**別 Fixture タイプ (`fixture.TYPE="ear"`) + 専用 config テーブル** として切り出す。決め手は **Physical Ear が何も永続蓄積しない** こと — Observer の背骨は `observer_metrics` の時系列蓄積と閾値通知であり、溜めるものが無い Ear をそこに押し込むと Observer のデータ構造の方が歪む。Fixture の *配置・登録・入力源非依存* だけを共有し、下流 (判断層・会話注入) は Ear 独自に持つ。これで Observer を「受けて蓄積する Fixture」として純化したまま保てる。
 
 ## マイク音声をどう core に流すか (transport 提案)
 
@@ -101,7 +101,7 @@ Physical Ear は「Building に設置された耳」という Fixture であり�
 ### core 側の受け口 (二案)
 
 - **案 A: セグメント POST (push endpoint の音声版)**
-  捕捉クライアントが VAD で切った *完結セグメント* を、1 発話 = 1 リクエストで core に POST する (音声は multipart or base64)。既存 `/api/observer/{id}/push` の認証・冪等の作法をそのまま音声に拡張。core はセグメント受信ごとに連結バッファ更新 → 判断層 → ゲート。
+  捕捉クライアントが VAD で切った *完結セグメント* を、1 発話 = 1 リクエストで core に POST する (音声は multipart or base64)。既存 `/api/observer/{id}/push` の認証や、再実行しても安全 (冪等) に扱う仕組みをそのまま音声に拡張。core はセグメント受信ごとに連結バッファ更新 → 判断層 → ゲート。
   - 利点: 受け口が離散的で既存 push モデルと形が揃う。実装が最も軽い。edge が VAD を持つ前提と綺麗に一致。
   - 難点: `continue` の連結が「複数 POST を core 側でまとめる」形になり、セッション (どの発話列が一続きか) の管理が要る。
 - **案 B: 音声ストリーム受信 (WebSocket)**
@@ -127,7 +127,7 @@ VAD と判断層は完全ローカル (母艦 / edge) で回し、大モデル (
 
 ### 3. 応答生成は既存のペルソナ会話経路を再利用する
 
-`respond` 時の発話音声は、既存の「音声でペルソナに話しかける」会話エントリ (ｽﾀｯｸﾁｬﾝで実績のある経路) にユーザー入力として注入する。Physical Ear 専用の応答生成ロジックを新設しない。発話は最終的にそのペルソナの SAIMemory 会話文脈に、ユーザー発話として正しいタグで入る (メトリクスとして `observer_metrics` に閉じ込めない)。
+`respond` 時の発話音声は、既存の「音声でペルソナに話しかける」会話エントリ (ｽﾀｯｸﾁｬﾝで実績のある経路) にユーザー入力として注入する。Physical Ear 専用の応答生成ロジックを新設しない。発話は最終的にそのペルソナの SAIMemory 会話コンテキストに、ユーザー発話として正しいタグで入る (メトリクスとして `observer_metrics` に閉じ込めない)。
 
 ### 4. 判断層は入力源に依存しない一点に置く
 
@@ -175,7 +175,7 @@ Ear 自身は蓄積しないが、将来「耳がいつ誰の声を聞いた / �
 
 ### 2026-07-09 起草時インタビューで確定
 
-- **別 Fixture タイプとして切り出す**: Observer の子 (`EXEC_KIND` 拡張) ではなく、`fixture.TYPE="ear"` + 専用 config テーブルの兄弟 Fixture として立てる。決め手は Physical Ear が何も永続蓄積しない点 — 蓄積が背骨の Observer に押し込むと器が歪む。Observer は「受けて蓄積する Fixture」のまま純化して保つ。
+- **別 Fixture タイプとして切り出す**: Observer の子 (`EXEC_KIND` 拡張) ではなく、`fixture.TYPE="ear"` + 専用 config テーブルの兄弟 Fixture として立てる。決め手は Physical Ear が何も永続蓄積しない点 — 蓄積が背骨の Observer に押し込むとデータ構造が歪む。Observer は「受けて蓄積する Fixture」のまま純化して保つ。
 - **応答者は occupant 全員**: 設置 Building に複数ペルソナがいたら全員が応答する (ユーザーがその Building で喋ったときの現行挙動と揃える)。特定ペルソナ紐付けは初版では持たない。
 - **transport は案 A (セグメント POST)**: 捕捉クライアントが VAD で切った完結セグメントを 1 発話 = 1 リクエストで POST。案 B (WebSocket 常時ストリーム) は全入力源に強いるには重いため採らない。ｽﾀｯｸﾁｬﾝだけは gateway で生 PCM を母艦へ流し、母艦の捕捉クライアントが VAD して案 A に合流させる。
 - **判断層は入力源非依存で core に一元化**: どのマイクから来た発話も同じ判断層・同じ設定プロンプトで選別する。

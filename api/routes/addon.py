@@ -591,8 +591,8 @@ async def update_addon_config(addon_name: str, body: UpdateParamsRequest, _manag
     secret 扱いのキー (API キー・トークン等) は画面に伏せ字でしか出ないため、
     空欄や ``"********"`` が送られてきたら「触っていない」とみなして既存値を
     温存する。**明示的に値 ``None`` を送った時だけ削除**する (UI の削除ボタン
-    がこの経路)。この区別が無いと、伏せ字を保存し直しただけで鍵が壊れるか、
-    逆に鍵を消す手段が一切無いか、のどちらかになる。
+    がこの経路)。この区別が無いと、伏せ字を保存し直しただけで認証キーが壊れるか、
+    逆に認証キーを消す手段が一切無いか、のどちらかになる。
     """
     db = _get_session()
     manifest = _load_manifest(_get_addon_dir(addon_name))

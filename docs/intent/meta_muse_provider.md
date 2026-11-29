@@ -79,7 +79,7 @@ OpenAI SDK → Chat Completions (`POST https://api.meta.ai/v1/chat/completions`)
 - 会話の途中の system メッセージは user へ変換する
   (`default_convert_system_to_user`)。Meta の API では system が developer と同列に扱われ、
   会話構造の検証が OpenAI より厳密だと案内されているため、OpenRouter 経由の
-  Muse 定義と同じ安全側に倒す。
+  Muse 定義と同じ安全側に寄せる。
   2026-10-27 の実サービスでの確認では、変換しなくても Meta は受け付けた (Spark 1.3 と
   Wonder の両方で、system が会話の途中・末尾・先頭に 2 通連続・assistant の直後にある
   5 通りを送り、全部が普通に返答した)。一方、変換した会話では Wonder が「system の

@@ -14,7 +14,7 @@ docs/intent/user_attachment_delivery.md「文書の本文は、ユーザーの�
 - 足すのは role=user のメッセージだけ。システム通知 (role=system / ``host``) や
   assistant が ``documents`` を持っていても触らない — ユーザーの文章を通知の本文に
   載せると、システムの言葉に化ける (system_notice_delivery.md 不変条件 2)。
-- ``text`` の鍵を持たない項目 (この変更より前の記録。``content_preview`` だけを
+- ``text`` キーを持たない項目 (この変更より前の記録。``content_preview`` だけを
   持つ) は何も足さない。古い発言から組む送信本文は一字も変わらない (キャッシュの
   前方一致を割らない)。
 - 出力はメッセージの列だけから決まる (ファイルを読まない。同じ記録から同じ本文)。

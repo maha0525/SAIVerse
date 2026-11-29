@@ -943,7 +943,7 @@ def _exec_pip_install(
             sys.executable, "-m", "pip", "install",
             "-r", str(req_path),
             # 本体が固定した版を動かさせない。動かす必要があるアドオンはここで
-            # 失敗して理由が出る (入ってから黙って壊れる代わりに)。
+            # 失敗して理由が出る (入ってからエラーを出さずに壊れる代わりに)。
             "-c", str(CORE_REQUIREMENTS_LOCK),
         ],
         cwd=addon_dir,
@@ -2059,7 +2059,7 @@ def rebuild_unusable_addon_envs(
     断り、次の setup とアドオン管理の導入・更新・選択肢の確定がその環境を作り直す。
     使えない環境が無いアドオンは manifest も読まず、結果に入れない。
 
-    同じアドオンへの同時の操作を防ぐ API の鍵 (``api/routes/addon_catalog.py`` の
+    同じアドオンへの同時の操作を防ぐ API のロック (``api/routes/addon_catalog.py`` の
     ``_get_lock``) は SAIVerse のプロセスの中だけの ``threading.Lock`` で、別の
     プロセスからは取れない。呼び出し側 (setup) は、SAIVerse が動いていないことを
     確かめてから呼ぶ。

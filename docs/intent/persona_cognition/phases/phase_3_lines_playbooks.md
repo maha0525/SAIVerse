@@ -205,7 +205,7 @@ Track 内で Metabolism によりコンテキストから押し出された必�
 - 既存ペルソナの動作中 Track に `STATUS_WAITING` が残る場合、マイグレーション (`scripts/migrate_*`) で `pending` 等に変換
 - Phase 4-e の revisions v0.30 で実装した待機 timeout 機構は、本廃止と相殺になる。revisions v0.31 で経緯を記録
 
-**Phase 5 への接続**: 時間差ツールの汎用基盤 (起動 / 結果配送 / Track 不在時 Alert / timeout イベント) は Phase 5 で整備する。Phase 3 の段階では旧機構を廃止するところまで。
+**Phase 5 への接続**: 時間差ツールの汎用基盤 (起動 / 結果送信 / Track 不在時 Alert / timeout イベント) は Phase 5 で整備する。Phase 3 の段階では旧機構を廃止するところまで。
 
 ### `report_template` (機械的レポート生成、2026-05-01 実装済)
 

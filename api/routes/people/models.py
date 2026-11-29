@@ -474,7 +474,7 @@ class UpdateScheduleRequest(BaseModel):
 # タスク管理 API のシリアライズモデル (TaskStep / TaskRecordModel / CreateTaskRequest /
 # UpdateTaskStatusRequest) は、束 6c (2026-08-22) でタスク管理 UI とルート
 # (api/routes/people/tasks.py) を撤去したときに読み手ごと消えた
-# (autonomous_behavior_v3.md §11「運転 UI は隠す」)。「やること」の器は v3 で
+# (autonomous_behavior_v3.md §11「運転 UI は隠す」)。「やること」の保存先は v3 で
 # ルーチン / タスク帳 / 手帳の三つに分かれ、タスク帳の読み書きは
 # saiverse/task_book.py が素の dict で行う。
 

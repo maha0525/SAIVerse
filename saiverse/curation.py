@@ -5,7 +5,7 @@ P4-a の三層（検知 → 採否判断 → 実行）のうち「検知」を�
 採否判断（就寝判断への便乗）に渡す形式で返す。
 
 実際の分割・統合（書き換え）は P4-a2 で実装する `sai_memory/curation_ops.py`
-の領分——**このモジュールでは一切実行しない**。
+の責務——**このモジュールでは一切実行しない**。
 
 P4-b 命名（テーマ立て）の検知も本モジュールが担う。
 ``detect_naming_candidates`` を参照。
@@ -420,7 +420,7 @@ def detect_curation_candidates(
     実装制約:
         - **LLM 呼び出しは一切しない**
         - **ページの書き換えは一切しない**
-        - 分割・統合の実処理は P4-a2 の ``sai_memory/curation_ops.py`` の領分
+        - 分割・統合の実処理は P4-a2 の ``sai_memory/curation_ops.py`` の責務
 
     **候補どうしの整合はここで取る**（健全性規則 2026-08-05・まはーの設計決定
     「もっと前に見て候補から外せる」）: 分割待ちのページを統合に使わない、
@@ -480,7 +480,7 @@ def _fetch_existing_theme_member_refs(conn: Any) -> set:
     """既存テーマページの member_refs に含まれる task ref を収集して返す。
 
     root_theme 配下のページの metadata.member_refs から task:N を取り出す。
-    冪等除外に使用する。
+    既登録分の除外（再実行しても安全な冪等処理）に使用する。
 
     ``conn`` は SQLAlchemy Session ではなく sqlite3.Connection として扱う試みは
     しない——persona DB (memory.db) は sqlite3.Connection。main DB (persona_task)
@@ -517,7 +517,7 @@ def detect_naming_candidates(
     対象: persona の main DB 上の persona_task で stage が 'completed' または
     'dormant' のノード。同一 desire_type を持つノードが NAMING_CLUSTER_MIN 件
     以上あればそれが 1 クラスタ（テーマ候補）。既にテーマページの member_refs に
-    含まれている task:N は除外する（冪等）。
+    含まれている task:N は除外する（再実行しても安全 / 冪等）。
 
     ``manager``: SAIVerseManager インスタンス（manager.SessionLocal と
     ``personas`` dict を持つことを前提とする）。memory.db への conn は
@@ -532,7 +532,7 @@ def detect_naming_candidates(
     実装制約:
         - **LLM 呼び出しは一切しない**
         - **ページの書き換えは一切しない**
-        - 命名の実行（create_theme_page 呼び出し）は judgment_finalize の領分
+        - 命名の実行（create_theme_page 呼び出し）は judgment_finalize の責務
     """
     from saiverse.persona_task_manager import (
         PersonaTaskManager,
@@ -563,7 +563,7 @@ def detect_naming_candidates(
 
     all_tasks = completed + dormant
 
-    # 既にテーマ化済みの task ref を取得（冪等除外）
+    # 既にテーマ化済みの task ref を取得（再実行時の重複除外 / 冪等処理）
     existing_refs: set = set()
     try:
         persona_obj = (getattr(manager, "personas", None) or {}).get(persona_id)

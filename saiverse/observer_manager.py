@@ -233,7 +233,7 @@ def update_fixture_state_keys(
     """Fixture.STATE_JSON の指定キーだけを DB 側で原子的に更新する。
 
     SQLite JSON1 の json_set による単文 UPDATE:
-    ``STATE_JSON = json_set(<現在値 or '{}'>, '$."key1"', json(?), ...)``。
+    ``STATE_JSON = json_set(<現在値 or '{}'>, '$.\"key1\"', json(?), ...)``。
     他のキーは UPDATE 文自身が現在値から引き継ぐため、プロセス内外のどの
     並走書き込みとも「古いスナップショットで他キーを消す」事故が構造的に
     起きない。既存値が NULL / 壊れた JSON / オブジェクト以外なら '{}' を
@@ -247,7 +247,7 @@ def update_fixture_state_keys(
             必要なら City 境界)。
         updates: ``{キー名: JSON 化可能な値}``。キー名は STATE_KEY_PATTERN を
             満たすこと — 満たさなければ ValueError (json_set パス注入を防ぐ検証処理。
-            外部由来の名前は呼び出し側が先に検証して落とす)。
+            外部由来の名前は呼び出し側が先に検証して拒否する)。
         context: ValueError に載せる呼び出し元の説明。
 
     Returns:
@@ -325,7 +325,7 @@ class ObserverManager:
         保持経路 (state_json=None) は STATE_JSON 列に**触れない** UPDATE で
         実現する — 旧実装の「既存値を読んで書き戻す」だと read-modify-write
         になり、読みと書きの間の他者の更新 (キー単位の json_set — 冒頭の
-        コメント参照) を古い値で潰す。書かないものは並走と衝突しない。
+        コメント参照) を古い値で上書きしてしまう。書かないものは並走と衝突しない。
         """
         db: Session = self.manager.SessionLocal()
         try:
@@ -403,7 +403,7 @@ class ObserverManager:
         """設置物の名前・説明文を更新する (None の欄は変更しない)。
 
         STATE_JSON には触れない — 複数の書き手がキー単位の json_set で共存
-        する列で、ここで丸ごと書くと他の書き手のキーを古い値で潰す
+        する列で、ここで丸ごと書くと他の書き手のキーを古い値で上書きしてしまう
         (create_fixture の docstring 参照)。UPDATE 文は NAME / DESCRIPTION
         だけを SET する。
 

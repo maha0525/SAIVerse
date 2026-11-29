@@ -51,7 +51,7 @@ class ChronicleCostEstimate:
 
 #: Fragment 抽出 1 回の出力トークンの見込み。抽出はエンティティごとの
 #: 追記ノートを JSON で返すので、あらすじ (約 400) より多めに置く —
-#: 見積もりは「表示 ≥ 実走」の側に倒す。
+#: 見積もりは「表示 ≥ 実走」の側に寄せる。
 EXTRACTION_OUTPUT_TOKENS = 600
 
 
@@ -89,7 +89,7 @@ def estimate_chronicle_generation_cost(
             (docs/issues/memopedia_writers_bypass_adapter_lock.md)
         compile_before: 要約漏れの修復 (coverage_repair) の上限位置 (arasuji_levels.md §16-2)。基準仕様 (正) 順序キー
             ``(created_at, rowid)`` で、これより新しいメッセージは計画に入れない
-            — キャッシュ有効期限内の提示窓の下は Chronicle 生成しない。絞りは生成経路
+            — キャッシュ有効期限内の提示窓の下は Chronicle 生成しない。絞り込みは生成経路
             (sea/session_lifecycle.generate_chronicle) と同じ
             ``clip_messages_before_position`` を通す (表示と実走が違う数を
             言ってはならない)。None = 上端なし (全域。CLI / 修復スクリプト用)
@@ -98,7 +98,7 @@ def estimate_chronicle_generation_cost(
             返す callback ``(first_message_id, run_ids) -> (calls, material)``。
             アンカーの巻き戻し (run_tail_rewind) 自体は 0 LLM コールだが、戻した窓が上限を超えると修復
             ジョブ内で圧縮が走るため、その分を見積もりに含める。API 経路が
-            sea/coverage_repair.estimate_tail_rewind_fold を包んで渡す
+            sea/coverage_repair.estimate_tail_rewind_fold をラップして渡す
             (実行と同じ判定関数)。3 つ目の値 (あれば) は、圧縮したあらすじに
             同時実行する Fragment 抽出が送る字数。無い (2 値) ときは材料字数で
             代用する。None = 数えない (CLI / オフライン —
@@ -248,7 +248,7 @@ def estimate_chronicle_generation_cost(
     # 見積もりも**同じ関数** (list_sweep_regen_ids → list_broken_parent_ids) で
     # 数える (検知クエリを二枚にしない)。既に stale / 短チャンク統合 (absorption) で汚れる分として
     # 数えた id は除く。照会の例外は伝播させる (G1・G2 と同じ「表示 ≥ 実走」。
-    # 実行側も J4 で sweep の例外を握り潰さず failed にする)。
+    # 実行側も J4 で sweep の例外を無視せず failed にする)。
     _already_counted = set(counted_upper_ids)
     sweep_regen_ids = [
         eid for eid in list_sweep_regen_ids(conn) if eid not in _already_counted
@@ -306,7 +306,7 @@ def estimate_chronicle_generation_cost(
         level1_calls + consolidation_calls + upper_regen_calls + extraction_calls
     )
 
-    # --- 文脈トークンの概算 (プロンプトに入る既存 Chronicle 文脈) ---
+    # --- コンテキストトークンの概算 (プロンプトに入る既存 Chronicle コンテキスト) ---
     entries_by_level = count_entries_by_level(conn)
     existing_total = sum(entries_by_level.values())
     row = conn.execute("SELECT AVG(LENGTH(content)) FROM arasuji_entries").fetchone()
@@ -320,7 +320,7 @@ def estimate_chronicle_generation_cost(
     context_tokens_lv1 = min(existing_total, 20) * avg_entry_tokens
     context_tokens_cons = min(existing_total, 10) * avg_entry_tokens
 
-    # --- Memopedia 文脈トークン (Level 1 のみ) ---
+    # --- Memopedia コンテキストトークン (Level 1 のみ) ---
     memopedia_tokens = 0.0
     try:
         from sai_memory.memopedia import Memopedia

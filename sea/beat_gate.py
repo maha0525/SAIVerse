@@ -16,7 +16,7 @@ docs/intent/execution_ledger.md §2.2-2.3 の実装:
   子が親より先に記録を書く既存構造がある (sea/runtime_llm.py の spell 実行
   ブロック参照)。同一実行スタック内の子は別 Beat ではなく親 Beat の一部
   (「親の直列域を継承する」、intent §3.4)。検証処理は**最外周の取得時のみ**実行
-  する — 子ライン再入のたびに flush が走ると同一 Beat 内で配送が挟まり記録順
+  する — 子ライン再入のたびに flush が走ると同一 Beat 内で pending の反映が挟まり記録順
   が乱れるため。
 - **Beat 境界** (:meth:`BeatGate.boundary`): 連続 Beat (spell ループの周) の
   切れ目でロックを一度手放し、待機中の別 Beat (META/user) を挟ませる。
@@ -68,10 +68,10 @@ class BeatGateClosedError(Exception):
         self.purpose = purpose
 
 
-#: いまの実行の文脈で Beat ロックを握っているペルソナの集合。``hold`` が
-#: 最外周で取ったときに足し、抜けるときに戻す。contextvars なので、
-#: ``sea/tool_wait.py`` がツールのスレッドへ文脈を写すと、そのスレッドからは
-#: 「このツールを呼んだ親が握っているペルソナ」として見える。
+#: 現在の実行コンテキストで Beat ロックを保持しているペルソナの集合。``hold`` が
+#: 最外周で取得したときに追加し、抜けるときに元に戻す。contextvars なので、
+#: ``sea/tool_wait.py`` がツールのスレッドへ実行コンテキストをコピーすると、そのスレッドからは
+#: 「このツールを呼んだ親が保持しているペルソナ」として見える。
 _HELD_BY_THIS_CONTEXT: "contextvars.ContextVar[frozenset]" = contextvars.ContextVar(
     "beat_gate_held_personas", default=frozenset(),
 )
@@ -87,8 +87,8 @@ class BeatLockFromToolThreadError(RuntimeError):
     ツールは ``sea/tool_wait.py`` の専用スレッドで走り、親 (Beat ロックを
     握ったスレッド) はその完了を待っている。RLock はスレッド束縛なので、
     ツールのスレッドから同じペルソナのロックを取りに行くと、親の解放を
-    待ち、親はツールの完了を待つ — 永久に固まる。黙って固まらせずに、
-    取れなければその場で投げる (docs/intent/stop_button.md)。
+    待ち、親はツールの完了を待つ — 永久に固まる。サイレントに固まらせずに、
+    取得できなければその場で例外を送出する (docs/intent/stop_button.md)。
     """
 
     def __init__(self, persona_id: Optional[str], purpose: str, *, abandoned: bool = False):
@@ -150,10 +150,10 @@ class BeatGate:
         return self._depth_map().get(persona_id, 0)
 
     def _flush_gate(self, persona_id: str, purpose: str) -> None:
-        """検証処理: pending の全量配送を試み、通らなければ BeatGateClosedError。
+        """検証処理: pending の全件反映 (flush) を試み、通らなければ BeatGateClosedError。
 
         ledger が無い manager (テストシーム) では DEBUG ログのみでスキップする。
-        flush 自体の例外 (DB 障害等) も fail-closed — 「配送できたか不明」の
+        flush 自体の例外 (DB 障害等) も fail-closed — 「反映できたか不明」の
         まま Beat を開始しない。
         """
         ledger = getattr(self._manager, "execution_ledger", None)

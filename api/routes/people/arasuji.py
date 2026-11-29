@@ -150,7 +150,7 @@ def estimate_chronicle_cost(
     try:
         # 上限位置 (§16-2)。lifecycle が無い環境 (部分構築のテスト等) は上端なし。
         # 解決失敗は 500 で止める (fail-closed) — 「読めなかった」を「上端なし」
-        # へ潰すと、表示が全域の数を言い、実走 (repair) 側の fail-closed と
+        # と同一視すると、表示が全域の数を言い、実走 (repair) 側の fail-closed と
         # 食い違う。
         compile_before = None
         persona = manager.personas.get(persona_id) if manager else None
@@ -230,8 +230,8 @@ def estimate_chronicle_cost(
         try:
             repair_incomplete = is_repair_incomplete(conn)
         except Exception:
-            # 読めなかった = 未完了かもしれない。黙って「完了」扱いにしない —
-            # 警告バナーの通知を維持する側へ倒す (Codex 三巡 F5。テーブル不在の縮退は
+            # 読めなかった = 未完了かもしれない。サイレントに「完了」扱いにしない —
+            # 警告バナーの通知を維持する側に寄せる (Codex 三巡 F5。テーブル不在の縮退は
             # is_repair_incomplete 自身が False で返す)。
             LOGGER.warning(
                 "[cost-estimate] repair-incomplete check failed; reporting "
@@ -310,7 +310,7 @@ def _resolve_band_budget(persona_id: str, manager) -> tuple:
             persona_id, USE_DEFAULT_BUDGET,
         )
     if from_column != USE_DEFAULT_BUDGET:
-        # 列は正値のときしか返らない (0 以下は未設定に倒す)。
+        # 列は正値のときしか返らない (0 以下は未設定として扱う)。
         return from_column, "persona_column"
 
     budget = _resolve_char_budget(USE_DEFAULT_BUDGET)
@@ -347,8 +347,8 @@ def _simulate_chronicle_band(conn, persona_id: str, manager) -> dict:
     予算が 0 以下 (env で予算制を切っている構成) のときは、本番と同じく
     **件数モード**で流れる。``budget_mode`` がどちらで測ったかを示す。
 
-    可視エントリを**全件返すのは意図** (2026-09-01 設計決定) — 丸めると膨張の証拠が
-    消える。件数が多いこと自体が読みたい事実で、ここはデバッグ専用の口。走査
+    可視エントリを**全件返すのは意図** (2026-09-01 設計決定) — 省略すると膨張の証拠が
+    消える。件数が多いこと自体が読みたい事実で、ここはデバッグ専用のエンドポイント。走査
     コストも本番の weave 組み立てが Metabolism のたびに払っているものと同一なので、
     ここが重いなら本番が先に破綻している。
 
@@ -681,9 +681,9 @@ def list_arasuji_entries(
     件数上限を持たない (2026-08-05、docs/issues/arasuji_modal_500_limit_truncation.md)。
     Chronicle はペルソナの記憶そのものなので、一覧から到達できないエントリを作る
     理由が無い。旧実装は既定 500 件で切り、超過分を「隠しています」と画面に出して
-    いたが、UI に上限を変える口が無く、隠された側への到達手段が存在しなかった。
+    いたが、UI に上限を変える操作手段が無く、隠された側への到達手段が存在しなかった。
     エリス実測で全 513 件 (本文 + source_ids) が 522KB であり、上限に見合う実害も
-    無かった。将来一覧が重くなった場合は、黙って切るのではなく一覧 UI 側 (仮想
+    無かった。将来一覧が重くなった場合は、サイレントに切り捨てるのではなく一覧 UI 側 (仮想
     スクロール等) で解く。
     """
     from sai_memory.arasuji.storage import _row_to_entry
@@ -874,7 +874,7 @@ def update_arasuji_entry(
     try:
         # Beat ロックで修復ジョブ / Metabolism / 削除と排他制御（直列実行） (Codex 七巡 K3 —
         # 短チャンクの統合 (absorption) の CAS〜swap の間に編集が入ると、競合検出の
-        # どちらか一方が黙って負ける。ロックの内側なら実行順が直列になり CAS が正しく効く)。
+        # どちらか一方がサイレントに失敗する。ロックの内側なら実行順が直列になり CAS が正しく効く)。
         from sea.beat_gate import hold_beat
         with hold_beat(
             manager, persona_id, purpose="arasuji_edit", check_gate=False,
@@ -1058,7 +1058,7 @@ async def regenerate_arasuji_entry(
 
     try:
         # Beat ロックで修復ジョブ / Metabolism / 削除・編集と排他制御（直列実行） (Codex
-        # 七巡 K3 の同族掃討 — 再生成は generate-then-swap の書き込み)。LLM を
+        # 七巡 K3 と同系統の修正 — 再生成は generate-then-swap の書き込み)。LLM を
         # ロックの内側で待つのは修復ジョブ (run_coverage_repair) と同じ性質。
         from sea.beat_gate import hold_beat
         with hold_beat(
@@ -1139,7 +1139,7 @@ def _run_chronicle_generation(
 
     旧実装 (全未生成分の一括 Chronicle 生成 + 進捗バー + キャンセル + max_messages / model /
     with_memopedia 指定) は「全量 Chronicle 生成」という仕事ごと撤去した — 全量 Chronicle 再生成は
-    scripts/arasuji/build_arasuji_core.py の領分。旧リクエストフィールドは
+    scripts/arasuji/build_arasuji_core.py の担当範囲。旧リクエストフィールドは
     受理して無視する (W4 の batch_size と同じ扱い)。
     """
     del max_messages, model_name, with_memopedia, include_timestamp  # 受理して無視 (§13)
@@ -1157,7 +1157,7 @@ def _run_chronicle_generation(
     # 中止ボタンを Chronicle 生成のチャンク間チェックへ届ける。監視するのは status ではなく
     # 単調フラグ cancel_requested — status は worker が pending→running→terminal と
     # 上書きするため、status 監視だと pending 中のキャンセルが running 上書きで
-    # 消える (Codex 再レビュー 2026-07-29)。確定済みチャンクは冪等スキップされる
+    # 消える (Codex 再レビュー 2026-07-29)。確定済みチャンクは重複処理されず安全にスキップ (冪等) される
     # ため中止後の再実行は安全 (generate_chronicle は中止を "deferred" で返す)。
     from sea.cancellation import CancellationToken
 
@@ -1279,7 +1279,7 @@ def _count_repair_targets(persona, lifecycle) -> int:
     """repair の対象件数を、見積もり API と同じ上限位置・同じ計画で数え直す。
 
     修正 3 (時点ずれの歯止め) 用 — 見積もり表示からユーザーが実行ボタンを
-    押すまでの間に対象が増えていないかの検算。解決失敗 (CeilingResolutionError
+    押すまでの間に対象が増えていないかの検証。解決失敗 (CeilingResolutionError
     等) はそのまま送出する — 呼び出し側が fail-closed で止める。
     """
     from sai_memory.arasuji import init_arasuji_tables
@@ -1319,7 +1319,7 @@ def _run_coverage_repair_job(
 
     ``confirmed_unprocessed`` (修正 3): UI が見積もりで見せた件数。実行直前の
     再計算がこれより増えていたら estimate_stale で止める — 承認した範囲より
-    広い課金を黙って実行しない。減る方向は表示より安くなるだけなので走る。
+    広い課金をサイレントに実行しない。減る方向は表示より安くなるだけなので走る。
     """
     _update_job(
         job_id, status="running",
@@ -1373,7 +1373,7 @@ def _run_coverage_repair_job(
         if status == "ok":
             message = "あらすじになっていなかった過去の会話を編纂しました"
             # 内訳 (機構 G — docs/intent/chronicle_coverage_gaps.md): 残りが
-            # あるのに完了の顔だけで終わらない。数字ゼロの項は省く。
+            # あるのに完了扱いだけで終わらせない。数字ゼロの項は省く。
             breakdown = lifecycle.pop_last_chronicle_breakdown(
                 getattr(persona, "persona_id", None)
             )
@@ -1415,7 +1415,7 @@ def _run_coverage_repair_job(
                     message += "（" + " / ".join(parts) + "）"
             if mark_failures:
                 # Chronicle 生成は確定済み。印だけの失敗は completed のまま可視化する
-                # (修正 4) — 次回の修復の mark_covered_cold_windows が冪等に
+                # (修正 4) — 次回の修復の mark_covered_cold_windows が安全に (冪等)
                 # 再適用する。
                 message += (
                     "（一部のモデルの窓への印は書けませんでした。"
@@ -1441,7 +1441,7 @@ def _run_coverage_repair_job(
             )
         else:  # "failed"
             # generic メッセージの「生成済みの分は保存されており、再実行で続きから進みます」
-            # にあたる内容は修復経路では真 (確定済みチャンクは source_ids で冪等スキップ) なので、
+            # にあたる内容は修復経路では真 (確定済みチャンクは source_ids で安全に重複スキップ (冪等)) なので、
             # 実際の理由が取れても残す。
             generic = "あらすじの生成が完了しませんでした。編纂済みの分は保存されており、再実行で続きから進みます。"
             failure = (

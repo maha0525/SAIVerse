@@ -46,8 +46,8 @@ head は capture→store→render で既にこの規律を卒業している (�
 - **Chronicle と digest は同一概念として統合する**。構造の名は **Chronicle ツリー**、中身は全部 **digest**。
 - Lv 番号は廃止。深さは木から創発する導出値 (実装の `level` 列は導出キャッシュに格下げ)。「Lv2-1」問題は木の深さ一次元で既に解決済み (混線 issue) — その最終形。
 - digest の出自はメタデータで区別: `episode` (閉じ判断が原本から生成) / `batch` (押し出し時の統合 (consolidation) 生成) / `identity` (恒等圧縮 = 生のまま) / `label` (presence の自明ラベル)。
-- **親ノードの圧縮ビュー = 子ノードたちの digest の列**。子を unfold すれば再帰的に降りる — bridge §4-4 の LoD 折りたたみは機能として後付けせず、この構造から導出される。読み口 (unfold) は origin_episode 層0タグで生ログまで到達する ((a') で新設する episode 読み口スペルがその原始関数)。
-- **digest の正準の置き場は咀嚼層の保存先 (memopedia 側 / 専用ストア) であって messages ではない** (まはーの設計決定 2026-07-18)。理由: digest は解釈用に作られる生成物で**事実ではない**。「digest をこのように記述した」というメタ判断は事実なので message として残ってよい — この区別を混同しない。コンテキスト構築処理は「圧縮された episode」を認識して digest を咀嚼層から引いてレンダリングする。(a') 実装への含意: レンダラが載るまでの暫定期は digest を message にも置く二重化が要る可能性 — W1 実装時に確定。
+- **親ノードの圧縮ビュー = 子ノードたちの digest の列**。子を unfold すれば再帰的に降りる — bridge §4-4 の LoD 折りたたみは機能として後付けせず、この構造から導出される。読み取り処理 (unfold) は origin_episode 層0タグで生ログまで到達する ((a') で新設する episode 読み取りスペルがその原始関数)。
+- **digest の正準の置き場は咀嚼層の保存先 (memopedia 側 / 専用ストア) であって messages ではない** (まはーの設計決定 2026-07-18)。理由: digest は解釈用に作られる生成物で**事実ではない**。「digest をこのように記述した」というメタ判断は事実なので message として残ってよい — この区別を混同しない。コンテキスト構築処理は「圧縮された episode」を認識して digest を咀嚼層から引いてレンダリングする。(a') 実装への影響: レンダラが載るまでの暫定期は digest を message にも置く二重化が要る可能性 — W1 実装時に確定。
 - 既存部品との対応: 作業セッション digest ((a') で post_session が原本から書く) = episode ノードの digest。**day_report (一日新聞) = life ノードの digest**。あらすじのあらすじ = 時代ノードの digest。「あらすじ」の語は UI 表示名として残してよいが、概念語は digest に統合。
 
 ### 3.3 継承 DAG (認識の連続性) — 木と独立な第二の関係
@@ -58,14 +58,14 @@ head は capture→store→render で既にこの規律を卒業している (�
 - エッジには**層の型**がある: **事実層の継承** (生ログごと繋がる — スレッド継続・リプランティング) / **咀嚼層の継承** (メモリ・digest 経由で知っている)。連続性は 0/1 でなく強度 (bridge §1.3 のテセウスの船の存在論) — エッジの層がその強度の形式化。
 - **同一機構で表現されるもの**: ①会話の分岐・再生成 (ユーザー要望 — 分岐点は元スレッドの特定メッセージ = pulse 関節にアンカー) ②並列体験の統合 (γδ→ε: εは両方を咀嚼層エッジで親に持つ) ③SAIVerse Lite への一時引っ越しと帰還マージ ④メティス取り込み (transcript の parentUuid がエッジ原料 — 保全済み)。
 - SAIVerse 内部では「起きない前提」だったが、分岐・再生成の実装で前提ごと消える。**ネイティブ構造として置く** (取り込み用の特例にしない)。
-- 生成規律: **咀嚼は継承チェーンに閉じる** (文脈参照は継承祖先のみ)。bridge §3.5 の「thread スコープ生成」はこの近似だった — 一般解に置き換わる。
+- 生成規律: **咀嚼は継承チェーンに閉じる** (コンテキスト参照は継承祖先のみ)。bridge §3.5 の「thread スコープ生成」はこの近似だった — 一般解に置き換わる。
 - 読み規律: 注入・UI は時刻順に並べてよいが、並列だった枝は並列と分かる形で提示する。
 
 ## 4. 圧縮の原則 (七本柱)
 
 1. **eviction 時圧縮 (古い会話の押し出し時)**: 圧縮は「生ログが提示コンテキストから押し出される (eviction) 瞬間」に行う。作業セッション = クローズ即 (volatile でフレームごと終了・押し出し → (a') の 1:1 digest)。会話 = Metabolism 押し出し時。presence = ラベルのみ。
-   - **不変条件 (絶対・下限)**: 押し出された (eviction) 生ログは、**必ずどこかの一次あらすじに入る**。この原則の芯は「押し出されたものだけを Chronicle 生成する」という上限ではなく、「押し出されたものは必ず Chronicle 生成されている」という下限。押し出し範囲に要約漏れの欠損区間が空くこと (想起が拾えない = 実質消失) が最も重篤な失敗。
-   - **eviction (古い会話の圧縮) の粒度と計算方法** (2026-07-25 設計確定): eviction の対象は時系列の一本線ではなく **episode 単位** (open episode は単独で pulse 関節細分 §6 により部分 digest、closed episode 同士はまたいで統合する)、基準量はメッセージ数ではなく**文字数の三水位** (低 = 直近の保護範囲 / 目標 / 高)。基準仕様 (正) は [chronicle_eviction.md](chronicle_eviction.md)。
+   - **不変条件 (絶対・下限)**: 押し出された (eviction) 生ログは、**必ずどこかの一次あらすじに入る**。この原則の核心は「押し出されたものだけを Chronicle 生成する」という上限ではなく、「押し出されたものは必ず Chronicle 生成されている」という下限。押し出し範囲に要約漏れの欠損区間が空くこと (想起が拾えない = 実質消失) が最も重篤な失敗。
+   - **eviction (古い会話の圧縮) の粒度と計算方法** (2026-07-25 設計確定): eviction の対象は時系列の一本線ではなく **episode 単位** (open episode は単独で pulse 関節細分 §6 により部分 digest、closed episode 同士はまたいで統合する)、基準量はメッセージ数ではなく**文字数の 3 段階の閾値** (低 = 直近の保護範囲 / 目標 / 高)。基準仕様 (正) は [chronicle_eviction.md](chronicle_eviction.md)。
    - (旧案の記録: 2026-07-24 に一度ここへ入れた「一次あらすじの端数を提示中の生ログを最小限巻き込んで確定する (二重化受容)」は、open episode を分断する欠陥で撤回 — 経緯は chronicle_eviction §7)
 2. **原子であって量子ではない**: episode は分割禁止・**結合可**。Lv.1 相当の digest は「連続する 1 個以上の episode を覆う」。豆粒 episode (一言会話等) は隣接の未圧縮 episode と統合する — 統合した方が物語として正しい記憶になる。
 3. **恒等圧縮**: 閾値未満で統合する相手もいない範囲 (digest 済み episode に挟まれた豆粒等) は**生のまま 一次あらすじとして置く** (LLM コールなし)。zip の stored ブロックと同じ — 圧縮の目的関数は提示面積の最小化であって要約という儀式ではない。1000 字スキップ (Track Chronicle) の一般化。
@@ -75,8 +75,8 @@ head は capture→store→render で既にこの規律を卒業している (�
 6. **統合 (consolidation) はレベルでなくサイズ、駆動は列のあふれ** (2026-07-18 詰め): 木に層は無く、各ノードは**サイズ** (要約対象の生ログ量 — 単位は文字数が暫定推し、メッセージ数/pulse 数はメタデータ併記) を持つ。episode / life / 時代は一部ノードの**意味ラベル**であって必須の下限 (階層) ではない (自律行動しないペルソナのデータ領域は無名チャンクのみで構成される — life 層を通らない分布は正常)。
    - **トリガー = 第1原則の再帰適用**: 提示コンテキストは階層ごとにある (生ログの提示コンテキスト → 一次あらすじの列 → その上の列 → …)。ある列の古い端が提示予算からあふれて押し出される (eviction) とき、それが上位への統合 (consolidation) のトリガー。タイマー・個数ルールは置かない。
    - **統合方法 = サイズで次数を決める** (幾何級数、底は 10 が暫定): 押し出される (eviction) 端から連続ノード列を合計サイズが次の次数に達するまで統合 (consolidation) して親を作る。**既に上の次数のノードは境界として**巻き込まない (旧 Lv3 等は再要約されない = 移行の約束が構造的に守られる)。統合の範囲が life の子集合と一致すればその親は life ノード (意味ラベル付き)、しなければ無名チャンク。
-   - 検算: 自律行動しないペルソナではこの機構が現行の 20→200→2000 と同じ振る舞いに退化する (底10・最小単位≒20)。「10 life で時代」も導出既定値に降格。
-7. **最古が黙って落ちない** (memory_architecture_v2 §10-4 から輸入): レンダリングの予算がどれだけ厳しくても、提示は粒度を粗くして全期間をカバーする。人生の冒頭が黙って消えることは統合 (consolidation) でも読み込みでも起きてはならない。
+   - 検証: 自律行動しないペルソナではこの機構が現行の 20→200→2000 と同じ振る舞いに退化する (底10・最小単位≒20)。「10 life で時代」も導出既定値に降格。
+7. **最古をサイレントに落とさない** (memory_architecture_v2 §10-4 から輸入): レンダリングの予算がどれだけ厳しくても、提示は粒度を粗くして全期間をカバーする。人生の冒頭がサイレントに消えることは統合 (consolidation) でも読み込みでも起きてはならない。
 
 ## 5. バッチ生成の位置づけ
 
@@ -85,10 +85,10 @@ head は capture→store→render で既にこの規律を卒業している (�
 ## 6. 巨大 episode — pulse 関節による内部細分
 
 - episode の長さに縛りはない (マラソン会話・取り込み thread 丸ごと等)。**長さを理由に episode を分割しない** — episode は出来事の記録であり、保管都合で事実側を歪めるのは §1-2 の混同の再発。意味的な再分割 (メティスの分割エディタ) は事実の訂正であり正当。
-- 巨大 episode は**内部に子 episode を生やして**部分圧縮する。切る位置は **pulse 関節** (認知の一巡の境界) — 原子ルールの再帰形: 「圧縮はどの階層の単位の内部も切らない。統合 (consolidation) するときは episode を丸ごと、刻むときは pulse を丸ごと」。
+- 巨大 episode は**内部に子 episode を生やして**部分圧縮する。切る位置は **pulse 関節** (認知の一巡の境界) — 原子ルールの再帰形: 「圧縮はどの階層の単位の内部も切らない。統合 (consolidation) するときは episode を丸ごと、区切るときは pulse を丸ごと」。
 - 開いたままの episode でも、押し出される範囲を「丸ごと eviction 済みの pulse 群」単位で子 episode 化して部分 digest にできる (eviction 時圧縮の原則は範囲単位で効く)。
 - 全体像 (episode 総括 digest) は部分 digest 群を統合 (consolidation) する親ノードとして自然に構成される。
-- 取り込み素材 (CC transcript) には parentUuid の往復構造 = pulse 相当の関節が最初から刻まれている。
+- 取り込み素材 (CC transcript) には parentUuid の往復構造 = pulse 相当の関節が最初から記録されている。
 
 ## 7. 知覚・通知 (病巣の後半) — 方向のみ確定、詳細は後続
 
@@ -115,8 +115,8 @@ head は capture→store→render で既にこの規律を卒業している (�
 | 窓集計新聞 | 知覚レンダリングの前例 (§7) |
 | thread スコープ生成 (bridge §3.5) | 継承チェーン閉じ生成の近似 → 一般解へ |
 | 中間ノード方式 (thread ノード) | 包含の木の thread 範囲ノード |
-| episode 読み口スペル ((a') 新設) | LoD unfold の原始関数 |
-| 層0タグ origin_episode | 葉→範囲の帰属 (読み口の鍵) |
+| episode 読み取りスペル ((a') 新設) | LoD unfold の原始関数 |
+| 層0タグ origin_episode | 葉→範囲の帰属 (読み取り用の参照キー) |
 | parentUuid 保全 (bridge §3.2) | 継承エッジの原料 |
 
 ## 10. 統合・格下げされる文書
@@ -141,7 +141,7 @@ head は capture→store→render で既にこの規律を卒業している (�
 
 6. **memory_architecture_v2 との関係 = 並置** (2026-07-19 まはーの設計決定)。境界線: ゾーン A (コア記憶)・ゾーン C (自動想起)・Memopedia 再編・インポート・農園は MAv2 の管轄のまま。**Chronicle の生成の単位とトリガーは本 intent へ移管** (MAv2 §6.1 に移管注記済み — 産物のフラクタル性と既存データ非破壊は両文書共通の不変)。MAv2 §6.2 の読み込み予算制は「粗いノードが無いデータ領域」のフォールバックとして共存。3 ゾーンモデルは不変 — 本 intent のコンテキスト提示はゾーン B の中身の世代交代 (位置=head・更新契機=Metabolism/anchor 量子化・キャッシュ安定性は不変)。MAv2 不変条件 §10-4 を本 intent §4 に輸入 (下記 7 原則目)
 
-10. **Track Chronicle = 廃止方向** (2026-07-19 まはーの設計決定): 独立生成キューとしての Track Chronicle は完全廃止の直感、廃止は早めでよい。ただしそれが解こうとしていた本丸 —「同一 Track の episode 間で『この前は何やったんだっけ』を即座に思い出す」— は未解決のまま残る (机メモは前日つなぎで実質機能していない)。この再訪問題は別 issue [track_episode_continuity.md](../issues/track_episode_continuity.md) で扱う (episode digest 正準化後の purpose 射影読み口が有力候補)
+10. **Track Chronicle = 廃止方向** (2026-07-19 まはーの設計決定): 独立生成キューとしての Track Chronicle は完全廃止の直感、廃止は早めでよい。ただしそれが解こうとしていた本丸 —「同一 Track の episode 間で『この前は何やったんだっけ』を即座に思い出す」— は未解決のまま残る (机メモは前日つなぎで実質機能していない)。この再訪問題は別 issue [track_episode_continuity.md](../issues/track_episode_continuity.md) で扱う (episode digest 正準化後の purpose 射影による読み取り機能が有力候補)
 1. **知覚側のスコープ = 本 intent に薄く保持、実装は分離** (2026-07-19 まはーの設計決定): §7 は診断と原則 (翻訳のみ・直挿し段階的廃止) を持つに留め、詳細設計と実装は [perception_buffer.md](perception_buffer.md) の後続 Phase に置く (子 intent 新設なし)。実装は圧縮側と完全分離 — event_message は既に Chronicle 材料から除外されており、知覚レンダラは現行の直挿しと共存できる (構造的依存なし・手戻りなし)。intent の肥大回避も理由の一つ
 
 (残る未確定は §11-9 = presence 極小 episode の提示枠の占有のみ — 実装時の小物)
@@ -152,7 +152,7 @@ head は capture→store→render で既にこの規律を卒業している (�
 工程の真実は計画書が一枚で持つ (二重管理しない)。対応関係:
 
 0. 上位要約への統合 (consolidation) アルゴリズムのモック可視化 — **済** (§11-8)
-1. (a') episode digest 生成の第一号 + 読み口スペル = **計画書 W1 同工区 — 実装済み・実機検証待ち** (2026-07-19、コミット e0ee4ff)。digest 専用コール廃止 (3→2)・post_session が原本から digest 生成・原本注入コールローカル化・`saimemory.append_digest` 配送 + `set_digest_ref` 後段確定・`episode_read` スペル (origin_episode 専用列 + `get_messages_by_origin_episode`)
+1. (a') episode digest 生成の第一号 + 読み取りスペル = **計画書 W1 同工区 — 実装済み・実機検証待ち** (2026-07-19、コミット e0ee4ff)。digest 専用コール廃止 (3→2)・post_session が原本から digest 生成・原本注入コールローカル化・`saimemory.append_digest` による書き込み + `set_digest_ref` 後段確定・`episode_read` スペル (origin_episode 専用列 + `get_messages_by_origin_episode`)
 2. Chronicle 生成の episode 整列化 (バッチ降格 + 統合 (consolidation) ルール + 恒等圧縮) = **計画書 W4 — 実装済み・実機検証待ち** (2026-07-21)。整列計画 `sai_memory/arasuji/alignment.py` + チャンク実行 `executor.py` + 列のあふれ統合・既存データ移行 `bands.py`。旧 20 件バッチ経路 (ArasujiGenerator ほか) と Track Chronicle 生成 (§11-10) は撤去。走行メモ = [W4 handoff](../handoff/2026-07-21_w4_metabolism_ledger_handoff.md)。**実機検証で §4-6 の不変条件 (次数 k ≒ U×B^(k-1)) が破れていることが判明 (2026-07-24)**: 一次あらすじの実測が 9〜6,344 字 — eviction (古い会話の圧縮) の刻み幅が U より細かいとき、§4-2 で「隣接と統合する」べき豆粒が §4-3 の恒等圧縮に落ちる (端数を次の eviction まで持ち越す保存先が無い) → [`chronicle_undersized_lv1_chunks`](../issues/chronicle_undersized_lv1_chunks.md)
 3. 継承エッジの仕組み (テーブル + DB 書き込み) = **計画書 W13 — 実装済み・実機検証待ち** (2026-07-22)。`episode_inheritance` テーブル (子→親 0..n、層 = fact/digest、anchor_ref = 分岐点の pulse 関節、UNIQUE(子,親,層))。`open_episode(predecessors=...)` が範囲オープンの同一 tx で機械的に書き込む (§11-4) — 選択なしはエッジ 0 本 = 直列の縮退で既存データ無害。操作は `saiverse/experience_inheritance.py` (record_edges / get_parents / get_children / get_ancestors)。回帰 = `tests/test_experience_inheritance.py` 21 件。**残 = 消費者の配線** (継承チェーン閉じ生成・分岐再生成 UI・メティス取り込み) は後続 wave
 4. 知覚レンダリング = **計画書 W14** (perception_buffer 後続 Phase) — **実装済み・実機検証待ち** (2026-08-19。設計 = 2026-08-18 まはーの設計決定: DB 記録テーブル正準 + 圧縮判断は会話の eviction (古い会話の圧縮) に便乗 (同時実行)、レビューで消費バッチ設計へ改訂。基準仕様 (正) = [perception_buffer.md](perception_buffer.md) §10。判断の状況文 (paired_action) の会話ログ退去は [別 issue](../issues/paired_action_still_resident_in_conversation_log.md) に分離)
@@ -164,7 +164,7 @@ head は capture→store→render で既にこの規律を卒業している (�
 2026-07-18〜19 の設計対話の結晶。
 三層 (事実/咀嚼/解釈)・Chronicle ツリー (包含の木×digest 統合、Lv 廃止)・圧縮七原則・継承 DAG (層付きエッジ)。
 **v0.4: 全主要設計決定完了** — digest正準=咀嚼層 / 移行=再生成なし移行 / 継承エッジ=アクティブスレッド選択型 / 上位要約への統合 (consolidation) アルゴリズム=サイズ+列のあふれ駆動 (air 実ログのモック可視化でまはー検証済み、U=1万字・B=10) / MAv2=並置 (境界線記録済) / Track Chronicle=廃止方向 (再訪問題は [track_episode_continuity](../issues/track_episode_continuity.md) へ分離) / 知覚側=§7 に原則のみ・実装は perception_buffer 後続 Phase に分離。
-実装順=§12: (0)モック済 → **(1) (a')=W1 同工区で実装済・実機検証待ち(2026-07-19、コミットe0ee4ff)**: digest専用コール廃止(3→2)・post_sessionが原本からdigest生成・原本注入コールローカル化・`saimemory.append_digest`配送+`set_digest_ref`後段確定・`episode_read`スペル(origin_episode専用列) → **(2) Chronicle生成のepisode整列化=W4で実装済・実機検証待ち(2026-07-21)**: 整列計画(alignment)+チャンク実行(executor: 恒等転写/恒等圧縮/LLM統合、チャンク単一tx)+列のあふれ統合・既存データ移行(bands: 親子単一tx・上位ノード保護境界・coverage backfill)+eviction 時圧縮(evict boundary)+退役のepisodeスナップ+Track Chronicle生成廃止(§11-10)。
+実装順=§12: (0)モック済 → **(1) (a')=W1 同工区で実装済・実機検証待ち(2026-07-19、コミットe0ee4ff)**: digest専用コール廃止(3→2)・post_sessionが原本からdigest生成・原本注入コールローカル化・`saimemory.append_digest`による書き込み+`set_digest_ref`後段確定・`episode_read`スペル(origin_episode専用列) → **(2) Chronicle生成のepisode整列化=W4で実装済・実機検証待ち(2026-07-21)**: 整列計画(alignment)+チャンク実行(executor: 恒等転写/恒等圧縮/LLM統合、チャンク単一tx)+列のあふれ統合・既存データ移行(bands: 親子単一tx・上位ノード保護境界・coverage backfill)+eviction 時圧縮(evict boundary)+退役のepisodeスナップ+Track Chronicle生成廃止(§11-10)。
 圧縮七原則を回帰固定 → **(3) 継承エッジの構造=W13で実装済・実機検証待ち(2026-07-22)**: `episode_inheritance`テーブル(子→親0..n・層=fact/digest・anchor_ref=分岐点pulse関節・UNIQUE(子,親,層))+`saiverse/experience_inheritance.py`(record_edges/get_parents/get_children/get_ancestors)+`open_episode(predecessors=)`が範囲オープンの同一tx(session=予約txにも便乗・同時実行)で機械的書き込み。
 選択なし=エッジ0本=直列の縮退で既存データ無害。
 回帰=tests/test_experience_inheritance.py 21件。

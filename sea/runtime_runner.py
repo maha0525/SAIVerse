@@ -71,7 +71,7 @@ def run_playbook(
         if event_callback:
             # 書き換えるのはノードの足跡 ("<playbook> / <node>") だけ。node を
             # 持たない status は段階 (phase) か利用者向けの文 (記憶の非常整理の
-            # 通知など) で、本文を連鎖の名前で潰すと画面に開発用の名前が出る。
+            # 通知など) で、本文をチェーンの名前で上書きすると画面に開発用の名前が出る。
             if event.get("type") == "status" and "node" in event:
                 node = event.get("node", "")
                 event["content"] = f"{current_chain} / {node}"
@@ -89,10 +89,10 @@ def run_playbook(
     # See: docs/intent/persona_action_tracks.md (v0.9 サブライン分岐の messages コピー仕様)
     context_warnings: List[Dict[str, Any]] = []
     # 親の messages が**空でない**ときだけ分岐を引き継ぐ。空リストは「親がいない」
-    # (spell loop 外からの直接呼び出し) のサインで、そのまま採用すると文脈ゼロの
+    # (spell loop 外からの直接呼び出し) のサインで、そのまま採用するとコンテキストゼロの
     # まま LLM を走らせ、その出力をペルソナ名義で記録することになる — work_session
     # の history_depth=0 と同型の事故 (2026-07-23 Codex レビュー指摘)。
-    # 親がいない場合は下の else に落として通常のペルソナ文脈を組ませる
+    # 親がいない場合は下の else にフォールバックして通常のペルソナ用コンテキストを組ませる
     # (サブラインの軽量モデル強制はそちらでも維持する)。
     if line == "sub" and parent.get("_messages"):
         parent_messages = parent.get("_messages") or []
@@ -111,7 +111,7 @@ def run_playbook(
         parent["_force_lightweight_model"] = True
     else:
         if line == "sub":
-            # 親のいないサブライン。文脈は下で通常どおり組むが、サブラインである
+            # 親のいないサブライン。コンテキストは下で通常どおり組むが、サブラインである
             # 以上モデルの tier は軽量のままにする (分岐先の挙動を親の有無で
             # 変えない)。
             parent["_force_lightweight_model"] = True
@@ -155,7 +155,7 @@ def run_playbook(
         _prepared_model_key = resolve_execution_context(
             persona, None, state=_ec_probe_state,
         ).model_key
-        # 文脈の組み立て (履歴・記憶・head) が「送るデータの構築」の本体。
+        # コンテキストの組み立て (履歴・記憶・head) が「送るデータの構築」の本体。
         emit_progress(
             wrapped_event_callback, PHASE_BUILDING_REQUEST, persona=persona,
             provider=provider_label(_prepared_model_key),

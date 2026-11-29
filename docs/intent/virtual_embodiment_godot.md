@@ -67,7 +67,7 @@
 - 最終成果は「GPUを持ち出せない場所でも、ペルソナが新しい動きを頼めば家のGPUで作られて身体が動くこと」と「身体Spellが、アバターのいるBuildingにいるペルソナにだけ見えて使えること」。前者の発端は展示会へ3090を持ち込めないこと、後者の発端は`vessel_building_id`が空で全Buildingの全ペルソナに身体Spellが見えていたこと。
 - 別PCへ頼むのは「文章から元モーション (`.npz`) を作る」部分だけにした。GPU機では`sai-vr/tools/ardy_remote_server.py` (`saiverse.ardy_remote.v1`) がNPZを返す。初版は依頼ごとにARDYの`scripts/generate.py`を子プロセスで起動していたが、3090での実測で一回約70秒のうち64秒がモデル読み込み (80億パラメータの文章読み取り役を含む) で、生成本体は約1.6秒だった。そこでサーバーがARDYを自身の中へ読み込んで載せたままにし、`--idle-unload-sec` (既定900秒) 使われなければ降ろす形へ改めた (まはーの設計決定、NEBULAの3090)。生成手順はARDYのスクリプトの補助関数をそのまま使ってなぞり、同じseedのお辞儀で旧方式と出力が一致することを確かめた。載せている間は約18GBを占有する。SAIVerseはGodotのクライアントが繋がった時点で`POST /warmup`を裏のスレッドから送る。Godot用アセットへの変換・保存、content-addressed asset IDの照合、ペルソナへの終端知覚はすべてSAIVerse側に残し、生成場所が変わっても契約は変えない。生成場所はアセットの`generator.runtime` (`remote`+ホスト:ポート / `local_wsl`) に残す。
 - 合言葉 (Bearer token) は任意。SAIVerseから生成CLIへは環境変数`SAIVERSE_ARDY_REMOTE_TOKEN`で渡し、コマンドライン・アセット・ログに載せない。サーバー側は`asset_id`・model名・長さ・ステップ数・seed・prompt長を検査してから子プロセスを起動する。
-- 身体Spell 5本の可否判定を`vessel_access.py`の一か所へまとめた。旧実装はSpellごとに規則が違い (`body_gesture`は全体設定、`body_move_to`はペルソナ別設定、`body_see`/`body_stop`は実行時の判定なし)、さらに`ToolSchema.building_ids`へ起動時の値を固定で埋め込んでいた。起動時にDBが未準備なら空扱いで全Buildingに見え、設定変更も再起動まで効かない。新実装は`availability_check`で毎回その時点の設定 (ペルソナ別設定を含む) と現在地を照らし、`building_ids`は使わない。Spell一覧の capture はツール実行のcontextの外でも走るため、現在地はcontextのmanager、無ければ`saiverse.app_state.manager`から引く。Buildingが必須なのに現在地が分からない場合は見せない側に倒す。
+- 身体Spell 5本の可否判定を`vessel_access.py`の一か所へまとめた。旧実装はSpellごとに規則が違い (`body_gesture`は全体設定、`body_move_to`はペルソナ別設定、`body_see`/`body_stop`は実行時の判定なし)、さらに`ToolSchema.building_ids`へ起動時の値を固定で埋め込んでいた。起動時にDBが未準備なら空扱いで全Buildingに見え、設定変更も再起動まで効かない。新実装は`availability_check`で毎回その時点の設定 (ペルソナ別設定を含む) と現在地を照らし、`building_ids`は使わない。Spell一覧の capture はツール実行のcontextの外でも走るため、現在地はcontextのmanager、無ければ`saiverse.app_state.manager`から引く。Buildingが必須なのに現在地が分からない場合は非表示として扱う。
 - アドオン設定の「仮想身体のBuilding」は、`GET /buildings`が返すBuilding一覧のドロップダウンにした (先頭の空欄 = 全Building)。
 - 検証: 追加・変更したPython単体テスト (判定8件、生成先の受け渡し3件、HTTP往復6件) とアドオン既存テストがすべて緑。実NEBULA (RTX 3090、WSL `ARDY-22.04` はこの機体の7月の検証済み環境をexport/importしたもの、CUDAはUUIDで3090に固定) へTailscale越しに生成を依頼し、お辞儀の動作が約70秒・80フレームで返り、上半身が中盤で約30°前傾して最後に1〜2°へ戻ることを数値で確認した。載せたままの形では2回目以降が1回約2.6秒 (サーバー側1.5秒) になった。続けて隔離`SAIVERSE_HOME`・合成`e2e_persona`・実WebSocket・Godot 4.6.3で`gesture_dynamic_real --ardy-remote-url`を完走し (モデルを降ろした状態からでは、接続時の事前ロード (warmup) 依頼がサーバーに届いてから生成が続くことも確認)、NEBULA側のログとアセットの書き込み時刻、Godotの`motion_generator=ARDY`・`generated_by_ardy=true`・`completed`を突き合わせた。本番ペルソナ・本番記憶・外部LLMには接触していない。
 - 未検証の境界: 本番SAIVerseの設定画面からのドロップダウン表示と保存、本番のSpell一覧 capture での Building 判定 (単体テストでは実際のSpellモジュールと`persona_context`で確認済み)。NEBULAの生成サーバーはSSHから起動したプロセスとして動いており、SSHが切れても残るが、NEBULAの再起動では消える。起動時の自動開始 (タスクスケジューラ等) は永続設定の追加にあたるため、まはーの判断を待つ。3090を ComfyUI と共有しており、ComfyUI がVRAMを確保している間は生成がGPUメモリ不足で失敗しうる (失敗は理由付きで身体知覚に届く)。
@@ -131,7 +131,7 @@
 
 - 最終成果は「VRMにanimation fieldがあること」ではなく、ペルソナの視界でユーザーがTポーズの物体ではなく、同じ空間に自然に立つ身体として見えること。idleの所有者はVRM exporterではなくVesselのplayer-body runtimeとし、ユーザーが差し替えた任意Humanoid VRMへ同じARDY資産をretargetする。
 - 身体形状やVRM metadataから性別を推測して動きを自動選択しない。初期資産として中立、男性的な例、女性的な例に相当する3種類をARDYで用意するが、runtime IDは`neutral`、`grounded`、`soft`のstyle特性で表し、ユーザーがどのアバターにも自由に選べる。プロンプト由来・生成条件・loop seamをasset metadataとcatalogへ残す。
-- player idle catalogをデータとして所有し、`default_style`と各styleのasset path・表示名・説明を定義する。`PlayerController`は`PlayerAvatar`の既存`AvatarLoader` APIだけを通して選択assetをloadし、loopとcrossfadeを開始する。未知style、catalog破損、asset欠落、loop品質不良は構造化ログへ残し、Tポーズへ黙って戻ったように見せない。
+- player idle catalogをデータとして所有し、`default_style`と各styleのasset path・表示名・説明を定義する。`PlayerController`は`PlayerAvatar`の既存`AvatarLoader` APIだけを通して選択assetをloadし、loopとcrossfadeを開始する。未知style、catalog破損、asset欠落、loop品質不良は構造化ログへ残し、Tポーズへサイレントに戻ったように見せない。
 - 歩行clipが未実装の段階で移動入力時にidleを停止すると、移動中だけTポーズへ戻るため、初期実装ではidleを基礎姿勢として常時維持する。次にplayer locomotionを追加した時点で、入力状態を所有する`PlayerController`が`idle ↔ locomotion`を切り替える。HMDの頭・手trackingを重ねる段階では、trackingを上半身の権威とし、idleはボーンmaskまたはIK後段により呼吸・骨盤・下半身の微動へ縮退させる。
 - 検証はcatalog解決だけで終えず、実`player.vrm`へのretarget、Tポーズからの腕角度変化、root水平移動が実質0であること、loop seam、style切替crossfade、ペルソナcameraからの実描画まで追う。
 - 上記を実装した。ARDY Core8へ英語で指示し、4秒・20 FPS・10 diffusion stepからloopを切り出した`grounded`、`soft`、`neutral`の3 assetとcatalogを追加した。採用clipはいずれも31 frameで、loop seam最大関節差は順に7.192°、5.095°、0.671°、root Y差は最大1.290 mmだった。生成prompt、seed、元frame範囲、loop品質は各asset metadataへ残した。
@@ -158,7 +158,7 @@
 - profileは`saiverse.avatar_expressions.v2`とし、VRMファイルのSHA-256、プリセット説明、channel、fade-in/out、targetを持つ。target解決は旧NodePathの完全一致を第一候補に残すが、再書き出しに耐えるための正式な照合方法は`blend_shape + mesh_name`、それでも一意なら`blend_shape`単独とする。候補が複数なら推測せずunresolvedとし、Studioでユーザーが選び直す。
 - `resolved_target_count=0`のprofileやtargetなしの非neutral表情は成功扱いしない。モデルhash不一致、欠損、曖昧候補、解決方式は構造化ログへ残す。旧v1 profileは読めるが、Studio保存時に現行モデルhashと安定targetへ昇格する。
 - 感情、瞬き、口形、視線を独立channelのまま維持し、表情遷移はchannel内の現在値から次のrecipeへBlend Shape値を補間する。gesture開始前の感情状態を保存し、開始時に指定presetへfade、自然完了・失敗・`body_stop`の全経路で元の状態へfade-backする。
-- `body_gesture`へ任意の`expression_preset`と`expression_intensity`を追加する。ARDYの英語`action_instruction`は身体だけを生成し、顔は別引数で明示する。未指定時は現在表情を維持し、未知presetを黙ってneutralや笑顔へ読み替えない。生成待ちgestureでも同じ表情指定をpending commandへ保持する。
+- `body_gesture`へ任意の`expression_preset`と`expression_intensity`を追加する。ARDYの英語`action_instruction`は身体だけを生成し、顔は別引数で明示する。未指定時は現在表情を維持し、未知presetをサイレントにneutralや笑顔へ読み替えない。生成待ちgestureでも同じ表情指定をpending commandへ保持する。
 - 表情は身体gestureの任意の付加要素とする。引数形式・強度が不正、presetが未知、profile欠損、変形先が未解決、遷移開始不可の場合は、理由を記録して表情だけを省略し、現在の顔を保って身体動作を続行する。判定はSpell入口と実アバターを持つGodot側がそれぞれ所有し、即時・キャッシュ済み・生成待ちの全経路に適用する。Godotでの適用結果はplayingとcompletedへ載せ、実行していない表情を適用済みと報告しない。身体モーション自身の失敗は従来どおり失敗とし、有効な表情の適用・完了/停止/失敗時の復帰は維持する。同一channelに別の使用可能なpresetがあるだけでは、変形先のない非neutral表情を使用可能としない。
 - 自動瞬き、ユーザー追従視線、発話visemeは同じ表情基盤を後から使う常時layerだが、ユーザー制作の感情presetと混ぜて実装しない。最初の通過条件は「Studioで作ったpresetを保存・再読込でき、gesture中だけ適用され、終了後に元の顔へ戻る」こと。
 - 上記を実装した。差し替え後の`persona.vrm`には740個、`player.vrm`には291個のBlend Shapeが残っていた。旧profileのmesh pathは外れていたが、23 target全件を`blend_shape`の一意解決で復旧し、17表情を再び利用可能にした。旧モデルhashとの不一致は隠さず、Studioで次に保存した時点で現VRM hashとv2 targetへ昇格する。
@@ -202,7 +202,7 @@
 - Spring Bone 39チェーン、Collider Group 13、Collider 53を確認した。髪、上着、猫耳、尻尾の揺れ物定義が含まれる。
 - 顔メッシュには546個のBlend Shapeがあり、口形、瞬き、視線、感情に使える形状が十分含まれる。
 - 一方、VRM内の17個の `blendShapeGroups` は全て `binds=[]` / `materialValues=[]` だった。このためインポーターが作る標準表情Animationは名前だけで、顔のBlend Shapeを駆動しない。デモではモデル内の `vrc.v_aa`、`vrc.Blink`、`eye_happy` などを明示マッピングする表情プロファイルを別途持つ。
-- VRM内メタデータは `Everyone` / commercial `Allow` / redistribution `Disallow` / `Redistribution_Prohibited`。映像・配信利用の文言はVRM内にないが、VISION TOKYOの公式BOOTH商品ページがVtuber・VRM形式のゲーム・動画配信利用を明示的に許可している。商品ページとそこからリンクされた日本語版規約URLを外部証跡として別記録した。
+- VRM内メタデータは `Everyone` / commercial `Allow` / redistribution `Disallow` / `Redistribution_Prohibited`。映像・配信利用の文言はVRM内にないが、VISION TOKYOの公式BOOTH商品ページがVtuber・VRM形式のゲーム・動画配信利用を明示的に許可している。商品ページとそこからリンクされた日本語版規約URLを外部の根拠記録として別に残した。
 - モデル本体はGit除外を維持し、SHA-256と利用条件の確認記録だけを `assets/avatars/LICENSE-NOTES.md` に残した。
 - `persona.expressions.json` と汎用 `avatar_expression_controller.gd` を追加した。感情・瞬き・口形・視線を独立チャンネルとして扱い、同じチャンネルの前状態だけをクリアして重ね合わせられる。
 - ランタイムから17表情を解決し、欠損ターゲット0件を確認した。`happy=0.8` で `eye_happy=0.52` / `eyebrow_joy=0.4` / `mouth_smile_1=0.6`、`neutral` で全て0、`aa=0.5` で `vrc.v_aa=0.5` になることを実値で検証した。
@@ -236,7 +236,7 @@
 ### 2026-07-17: Embodiment Gateway v1 最初の縦切り
 
 - 旧 `unity_gateway` へ継ぎ足さず、Godot vesselアドオンのFastAPI WebSocketルートとnative Body Spellが共有するengine非依存brokerを追加した。SEAのSpell loop本体には変更を加えていない。
-- `body_gesture(intent="friendly_wave")` を最初のBody Spellとした。既に実機検証済みのARDY waveだけをallowlistし、未知のintentをwaveへ黙って読み替えない。
+- `body_gesture(intent="friendly_wave")` を最初のBody Spellとした。既に実機検証済みのARDY waveだけをallowlistし、未知のintentをwaveへサイレントに読み替えない。
 - 全命令に `command_id` / `session_id` / `persona_id` / `vessel_id` を付け、Godotから `accepted → playing → completed`（または `failed` / `cancelled`）を同じ相関IDで返す契約にした。
 - 短いgestureはSpellがterminal eventまで待つ。Godot切断・送信失敗・timeout・明示的失敗を成功扱いにせず、客観的な結果としてSpell loopへ戻す。
 - `body_stop(reason)` を同時に追加した。進行中commandを `cancelled` にし、stop command自身も `completed` を返す。
@@ -255,7 +255,7 @@
 - 実Godot 4.6.3 E2Eでは開始距離2.0mから1.213秒で0.727m進み、最終距離1.273mで停止した。lifecycleは `accepted → playing → completed`、知覚種別は `embodiment`、Godot exit 0だった。
 - 実中断E2Eでは移動開始0.25秒後の `body_stop` により、移動commandが `cancelled(body_stop)`、stop commandが `completed`、ペルソナ知覚が中止1件となった。既存gesture E2Eも再実行し、2.95秒の実ARDY waveが同じ三段階lifecycleで完走した。
 - Python単体10件、変更Pythonへの`ruff check`、Godot headless editor parse、通常ツール自動探索での `body_gesture` / `body_move_to` / `body_stop` 登録を通過した。
-- 現段階の移動は `AvatarAnchor` の空間移動であり、歩行モーションはまだ重ねていない。このため契約・距離制御・中断・知覚配送は実証済みだが、可視品質としては滑走に見える。次はARDYの歩行クリップをloopし、停止時に立位へ遷移させる。
+- 現段階の移動は `AvatarAnchor` の空間移動であり、歩行モーションはまだ重ねていない。このため契約・距離制御・中断・知覚への送信は実証済みだが、可視品質としては滑走に見える。次はARDYの歩行クリップをloopし、停止時に立位へ遷移させる。
 
 ### 2026-07-17: 移動中loopと立位遷移
 
@@ -305,7 +305,7 @@
 - 生成gestureは永続Motion Styleではなく、`persona_id + motion_kind=gesture + revision 0 + 固定されたその場動作base + action_instruction`からpersona別のcontent-addressed asset IDを作る。入力原文は翻訳・要約せずmetadataへ保存する。
 - 未生成assetでは、移動と同じ1-worker/coalescing生成サービスと `accepted → generating → ready → playing → completed` lifecycleを使う。Spellは長いGPU生成を待たずに返し、terminal eventを後からembodiment知覚へ積む。cache済みassetとpresetは短いgestureとして従来どおりGodotの完了まで待つ。
 - ARDY promptは「その場に留まる短い表現動作」という英語の構造文へ、本人が書いた英語指示をverbatimで埋める。変換時は水平root移動を固定し、locomotion/Idle用のloop trimを行わない。
-- Godotはサーバー指定のpathを受け取らない。64文字lowercase SHA-256 IDからローカル`styles/<asset-id>.json`だけを解決し、asset metadataのIDと`motion_kind=gesture`が一致する場合だけ再生する。欠損・不一致を既存waveへ黙ってfallbackしない。
+- Godotはサーバー指定のpathを受け取らない。64文字lowercase SHA-256 IDからローカル`styles/<asset-id>.json`だけを解決し、asset metadataのIDと`motion_kind=gesture`が一致する場合だけ再生する。欠損・不一致を既存waveへサイレントにfallbackしない。
 - `body_stop`は生成待ちgestureと再生中gestureの双方を中断できる。発話内`/emote`との同期はこのSpell実装へ混ぜず、後から同じBodyCommand executorをfire-and-forgetで共有する。
 - 上記を実装し、まずfake generatorで実WebSocket→Godot E2Eを完走した。生成assetの選択、`motion_kind=gesture`検証、非loop再生、五段階lifecycle、terminal embodiment知覚、fakeをARDYと表示しないmetadata判定を確認した。
 - 続けて合成`e2e_persona`へ `A person happily raises both hands in celebration, then lowers them naturally.` を与え、RTX 3090 / ARDY Core8で約74秒の実生成を行った。asset `328ec335…0eecc`は80 frames / 3.95秒で、左右のArm/ForeArm/Handはいずれも初期姿勢から最大139–150°変化し、水平root移動は変換後`0.000000 m`だった。Godotは`motion_generator=ARDY`として同assetを再生し、五段階lifecycle、terminal知覚、exit 0まで完走した。外部API、本番ペルソナ、本番記憶には接触していない。
@@ -408,7 +408,7 @@ ARDY Service (WSL / RTX 3090)         Godot Client (Windows / OpenXR)
 
 ## ペルソナ発話の音声と字幕 (2026-10-11)
 
-ペルソナが発話した内容を、同じBuildingのGodotアバターから聞き、頭上の字幕で読めるようにする。発話生成・記憶・世界状態は既存SAIVerseが所有し、この経路は公開用の `text_for_voice` の配送と再生だけを担う。
+ペルソナが発話した内容を、同じBuildingのGodotアバターから聞き、頭上の字幕で読めるようにする。発話生成・記憶・世界状態は既存SAIVerseが所有し、この経路は公開用の `text_for_voice` の送信と再生だけを担う。
 
 `persona_speak` → アドオンのFIFOワーカー → voice-tts に一切れずつ合成を依頼 → 認証済みGatewayの `persona.speech` → ペルソナ別AudioStreamPlayer3D/Label3D、の順に流す。
 
@@ -417,9 +417,9 @@ ARDY Service (WSL / RTX 3090)         Godot Client (Windows / OpenXR)
 テキストチャットの画面と VR 空間では、TTS がやるべきことが違う。画面では発話全体を一本の声で読めば足りるが、VR では全身エモート記法の位置で声を切り、動きとタイミングを合わせる必要がある。だからペルソナが VR の部屋にいる間、voice-tts は画面向けの作り方をやめ、VR 向けの依頼だけに応える。
 
 - **声を切るのは Godot アドオンだけ。** アドオンは今までどおり記法の前後で発話を区切り、区切った文を一つずつ voice-tts の `synthesize_piece` に渡して WAV を受け取る。voice-tts は自分では切らない。切る役を一つに限るのは、二つの切り方がずれると声と動きが合わなくなるため。
-- **VR の部屋にいる間、声は VR のアバターからだけ鳴る。** アドオンは voice-tts に「この発話は仮想身体が引き受ける」と知らせる判定を登録する (`register_voice_claim`)。判定はアドオンの配送条件と同じで、アドオンが有効・`vessel_building_id` が発話元と現在地に一致・Vessel が接続中のときだけ真になる。真の発話では、voice-tts はブラウザ・サーバーのスピーカーで鳴らす合成をしない。判定は message_id ごとに最初の断片で一度だけ決め、途中で変えない。Godot を起動していないときは今までどおりブラウザで鳴る。
+- **VR の部屋にいる間、声は VR のアバターからだけ鳴る。** アドオンは voice-tts に「この発話は仮想身体が引き受ける」と知らせる判定を登録する (`register_voice_claim`)。判定はアドオンの送信条件と同じで、アドオンが有効・`vessel_building_id` が発話元と現在地に一致・Vessel が接続中のときだけ真になる。真の発話では、voice-tts はブラウザ・サーバーのスピーカーで鳴らす合成をしない。判定は message_id ごとに最初の断片で一度だけ決め、途中で変えない。Godot を起動していないときは今までどおりブラウザで鳴る。
 - **合成は一切れにつき一回。** 同じ文を画面用と VR 用で二回合成しない。依頼は voice-tts の既存の合成ワーカーへ並ぶので、エンジンを同時に二重に使わない。声の種類・話速・読み方の辞書・読み上げ前の整形は voice-tts のペルソナ設定がそのまま効く。voice-tts でそのペルソナの自動発話 (`auto_speak`) が OFF なら、VR でも声を作らず字幕だけにする。
-- **話し終わったら、吹き出しに一続きの声を付ける。** voice-tts は VR 用に作った切れ端を message_id ごとに取っておく。アドオンはその発話の最後の区切りを配送し終えたら `finish_message` で知らせ、voice-tts は切れ端を順につないで保存し、吹き出しの「音声を再生」を出す。ブラウザで勝手に鳴らさないため、知らせには自動再生が反応しない `audio_completed` を使う。途中の一切れでも作れなかった発話 (合成の失敗・時間切れ、アドオンが溢れて区切りを受け付けられなかった回) は、抜けのある声になるのでつながず、「音声なし」を知らせる。VR へ流したかどうかは関係しない (次項)。手動の「音声を再生成」は今までどおり使える。
+- **話し終わったら、吹き出しに一続きの声を付ける。** voice-tts は VR 用に作った切れ端を message_id ごとに取っておく。アドオンはその発話の最後の区切りを送信し終えたら `finish_message` で知らせ、voice-tts は切れ端を順につないで保存し、吹き出しの「音声を再生」を出す。ブラウザで勝手に鳴らさないため、知らせには自動再生が反応しない `audio_completed` を使う。途中の一切れでも作れなかった発話 (合成の失敗・時間切れ、アドオンが溢れて区切りを受け付けられなかった回) は、抜けのある声になるのでつながず、「音声なし」を知らせる。VR へ流したかどうかは関係しない (次項)。手動の「音声を再生成」は今までどおり使える。
 - **引き受けた発話は、区切りを全部合成する。VR へ流すかは区切りごとに決める。** VR が引き受けると決まった発話 (voice-tts の `claim_message_voice` が message_id ごとに一度だけ決める) は、途中でペルソナが部屋を出ても、接続が切れたり置き換わったりしても、残りの区切りを最後まで合成する。VR へ流すのは、発話の最初の区切りを受け付けた接続がまだ繋がっていて、ペルソナがまだ部屋にいるときだけ (置き換え後の新しい接続には、前の接続で始まった発話を流さない)。こうすると吹き出しの声は「合成できたか」だけで決まり、アドオンが「どの区切りを届けられなかったか」を数える必要が無い。VR のクライアントが区切りを捨てた (再生待ちが溢れた等) ときも、吹き出しには発話全体の声が付く。
 - **引き受けた発話の結末は、アドオンが必ず一度知らせる。** アドオンは受け付けた発話を `finish_message` で必ず締める (最後の断片が 600 秒来なければ自分で `complete=False` で締める)。voice-tts は締めの来ない発話を期限切れにする前に、アドオンに「まだこの発話を持っているか」を聞き (`register_voice_claim` の `holds`)、持っている間は閉じない。voice-tts の期限切れ (1 時間) は、アドオンが答えなくなった (落ちた・外れた) ときだけの最後の網。混んで長く待っている正常な発話を時間で閉じない。
 - **待ち時間の上限は `tts_timeout_sec`。** 一切れの声がこの秒数までに返らなければ字幕だけで届け、その発話の吹き出しの声は付けない。voice-tts が入っていない環境では、待たずに字幕だけで届ける。
@@ -427,11 +427,11 @@ ARDY Service (WSL / RTX 3090)         Godot Client (Windows / OpenXR)
 
 経緯: 2026-10-14 の初版 (Gemini 作) は、voice-tts がブラウザ用に作る発話全体の PCM 配信 (`subscribe_pcm`) を、アドオンの区切りごとに丸ごと受け取っていた。区切りが N 個あると発話全体の声が N 回流れ、記法も読み上げられ、自動発話 OFF のペルソナでは区切りごとに上限まで待って字幕が遅れた。テストの偽物が「発話全体で一本」という本物の配信の形を真似ていなかったため、テストは全部すり抜けた。
 
-- アドオンが有効、`vessel_building_id` が設定済みで発話元/現在地と一致、指定Vesselが接続中、の時だけ受信する。空欄は音声入力と同様に配送先未設定として扱う。
-- フックでは合成を待たず、有限のFIFOへ投入する。streamingの断片をそのまま順次配送し、空のfinal通知は読み上げない。`message_id` と断片番号から発話IDを付け、同一断片の重複を抑止する。
-- voice-tts 未導入・合成失敗・時間切れ・不正/過大WAV (4 MiB 超) は字幕のみで配送する。本文や音声base64はログへ書かない。
+- アドオンが有効、`vessel_building_id` が設定済みで発話元/現在地と一致、指定Vesselが接続中、の時だけ受信する。空欄は音声入力と同様に送信先未設定として扱う。
+- フックでは合成を待たず、有限のFIFOへ投入する。streamingの断片をそのまま順次送信し、空のfinal通知は読み上げない。`message_id` と断片番号から発話IDを付け、同一断片の重複を抑止する。
+- voice-tts 未導入・合成失敗・時間切れ・不正/過大WAV (4 MiB 超) は字幕のみで送信する。本文や音声base64はログへ書かない。
 - 接続のsession_idを受信時に固定し、合成後もBuilding・有効状態・接続を照合する。退室・無効化・接続置換後に古い音声を新しい接続へ流さない。
-- Godotは該当アバターへだけ配送し、読込中のアバター宛ては有限のキューへ保持する。退室・接続断で音声/字幕/キューを消去する。ポーズ中も通信と再生完了処理を進める。
+- Godotは該当アバターへだけ届け、読込中のアバター宛ては有限のキューへ保持する。退室・接続断で音声/字幕/キューを消去する。ポーズ中も通信と再生完了処理を進める。
 - 音声は頭部へ追従し、字幕は頭上へ置く。字幕は改行折返し・縁取り・ビルボードでデスクトップ/両眼XRから読めるようにする。音声終了時、字幕だけなら文字数に応じた時間後に非表示にする。
 
 検証は合成人格・隔離SAIVERSE_HOME・ローカルfake TTSを使用する。実フック、HTTP、実WebSocket、実Godotのデコード/再生終了/字幕の表示と消去を横断し、失敗・順序・退室・切断・ポーズも確認する。本番会話、外部LLM、NEBULAの音声生成、実HMD/聴覚評価は自動テストの成立へ混ぜない。
@@ -440,12 +440,12 @@ ARDY Service (WSL / RTX 3090)         Godot Client (Windows / OpenXR)
 
 発話原文は保存し、表示・合成・身体再生の各消費側で `{"body_emote": "smile"}` を解釈する。smile/nod/joy/hug/happy/wave/think/surprised/laughをすべて全身エモートとし、表情だけの動作にはしない。
 
-- Godotアドオンは記法の前後で発話を分割し、前の音声→記法位置のエモート開始＋後の音声の順に配送する。JSONをTTSへ渡さず、streaming断片を跨いだ記法も保留・結合して解釈する。末尾の記法だけでも実行する。
+- Godotアドオンは記法の前後で発話を分割し、前の音声→記法位置のエモート開始＋後の音声の順に送信する。JSONをTTSへ渡さず、streaming断片を跨いだ記法も保留・結合して解釈する。末尾の記法だけでも実行する。
 - ブラウザ等で鳴る voice-tts も記法を読み上げない (2026-10-15)。voice-tts は読み上げ前の整形で記法を消す。本体は話している途中の文を「、」「:」などで切って voice-tts へ渡すため、`{` から `}` の間 (64 文字以内で閉じるもの) では切らないようにした。切ると記法が二つに割れて届き、voice-tts が記法と気づけない。
 - GodotはWAVの現在再生位置に対応する短時間RMSを口の開きへ写す。字幕だけなら発話タイマーで開閉する。表情のmouth/emotionチャンネルを区別し、終了・切断・退室で開始前の値へ戻す。
 - 全身モーションはSkeletonModifier3Dで既存ARDY/idleの上へ加えるプロシージャル姿勢。頭だけでなく体幹・腕・腰・脚を含み、別骨格の服・髪も既存のfollower機構で追従させる。既存のBodyCommandを偽って完了させず、エモート終了で追加姿勢を消し、baseline/rest idleへ戻す。
 - チャットは描画時だけ記法をCSS付きの小さいグレーの `(smile)` に置換する。生テキスト・DB・記憶は書き換えない。置換はMarkdownを解析した後の構文木の上で行い (`frontend/src/lib/rehypeBodyEmote.ts`)、コード (インラインコード・フェンス・インデント形式のコードブロック・ストリーミング途中の閉じていないフェンス) の中は置き換えない。ペルソナが記法そのものをコードで説明したとき、そのまま読めるようにするため。9種類以外の名前や壊れたJSONも置き換えない。
-- アドオンが有効で、設定済みvessel_building_idが現在地と一致するときだけ、9種類の記法を案内する。案内はBuilding固有のスペルと同じ道で届く — headの「## アドオンからの案内」に載り、部屋の出入り・アドオンの有効化と無効化・設定の変更で案内が現れた・消えた・変わったことは、知覚の「[システム通知]」として届く。部屋を出たときは「この案内にあった書き方は使わないでください」と伝わるので、過去に自分が書いた記法を使い続けない。アドオンのcontext_providerは発話hookと同じ有効化/無効化の生命周期で登録する。(2026-10-11 の初版は揮発性のリアルタイム情報で案内していたが、案内が消えたことが出来事として残らないため 2026-10-12 に改めた。[addon_speak_hooks.md](addon_speak_hooks.md))
+- アドオンが有効で、設定済みvessel_building_idが現在地と一致するときだけ、9種類の記法を案内する。案内はBuilding固有のスペルと同じ道で届く — headの「## アドオンからの案内」に載り、部屋の出入り・アドオンの有効化と無効化・設定の変更で案内が現れた・消えた・変わったことは、知覚の「[システム通知]」として届く。部屋を出たときは「この案内にあった書き方は使わないでください」と伝わるので、過去に自分が書いた記法を使い続けない。アドオンのcontext_providerは発話hookと同じ有効化/無効化のライフサイクルで登録する。(2026-10-11 の初版は揮発性のリアルタイム情報で案内していたが、案内が消えたことが出来事として残らないため 2026-10-12 に改めた。[addon_speak_hooks.md](addon_speak_hooks.md))
 
 検証は合成人格・ローカルfake TTS・隔離Godot/フロントエンド描画で行う。マーカー除去、分割と再生開始順、9種類の全身姿勢、静音/大小音量/字幕口パク、終了時の復元、部屋限定の案内とその増減の通知を実コードで照合する。外部LLM・本番ペルソナ・本番永続データは使わない。
 
@@ -532,7 +532,7 @@ accepted → generating → ready → playing → completed
 - 一回限りの指示はbase styleを消さず、`base_instruction` と `action_instruction` を別フィールドのままARDYへ渡す。生成ログにも両者と最終prompt、seed、model、asset hashを区別して記録する。
 - 可変距離の移動は `start → loop → stop/arrival` のmotion setとして扱い、GodotのNav移動と速度同期する。長さの異なる目的地ごとに一枚のclipを生成しない。
 - `嬉しそうに駆け寄る` のような表現は、走行速度だけでなく接近中の姿勢、減速、到着時の身体表現を含むcomposite behaviourへ発展できる。初期実装では同じ一回限りinstructionをlocomotion set全体へ適用する。
-- 動的生成が間に合わない、または失敗した場合は、無関係なmotionへ黙って読み替えず、同じペルソナのbase assetへfallbackしたことをlifecycleとログへ明記する。
+- 動的生成が間に合わない、または失敗した場合は、無関係なmotionへサイレントに読み替えず、同じペルソナのbase assetへfallbackしたことをlifecycleとログへ明記する。
 
 ### Idleの扱い
 
@@ -586,7 +586,7 @@ Idleも一枚の無限loopへ固定しない。呼吸・瞬き・視線は軽量
 
 - 旧 `unity_gateway` を継ぎ足さず、engine非依存の Embodiment Gateway 契約を定義する。
 - 接続時に user / building / persona / vessel / session を確定する。
-- Body Spellから高水準意図をARDY・Godotへ配送する。
+- Body Spellから高水準意図をARDY・Godotへ送信する。
 - Godotから位置、速度、接触、可視状態、完了・失敗イベントをSAIVerseへ返す。
 
 **通過条件**: ペルソナ自身の判断で「ユーザーへ近づく→止まる→見る→手を振る」が一続きに成立する。
@@ -645,7 +645,7 @@ Idleも一枚の無限loopへ固定しない。呼吸・瞬き・視線は軽量
 3. ~~実際のVRMを一体読み込み、Humanoid BoneMapを確定する。~~ 完了（Misaki 1.01。標準表情の空bindは別プロファイルで補う）。
 4. ~~ARDYの保存済みPoseをGodotへ再生する最小ブリッジを作る。~~ 完了（Core27契約、NPZ変換、23ボーンのリターゲット、補間、root motionに加え、RTX 3090で実生成した60フレームをMisakiへ適用して数値検証済み）。
 5. ~~その結果をもとにEmbodiment Gatewayのv1契約を確定する。~~ 完了（engine非依存broker、Body Spell、WebSocket、相関ID付きlifecycleを隔離E2Eで実証済み。本番会話Pulseへの無承認接触は同意違反事故であり、検証証拠から除外）。
-6. ~~`body_move_to(user)` を最初の長時間behaviourとして追加し、`started(command_id)` 後の非同期進行・中断・terminal event知覚を実証する。~~ 完了（距離制御・自然完了・`body_stop`中断・知覚バッファ配送を実Godot E2Eで確認）。
+6. ~~`body_move_to(user)` を最初の長時間behaviourとして追加し、`started(command_id)` 後の非同期進行・中断・terminal event知覚を実証する。~~ 完了（距離制御・自然完了・`body_stop`中断・知覚バッファへの送信を実Godot E2Eで確認）。
 7. ~~`MotionStyleProfile` とBody Commandの一回限り `action_instruction` を契約へ追加し、現在の単一 `misaki_walk.json` 優先をペルソナ別asset解決へ置き換える。~~ 完了（本人だけが更新できる永続profile Spell、決定論的asset ID、Godotのaction→base→legacy→synthetic解決、理由付きfallbackを隔離E2Eで実証）。
 8. 一体分のbase walk/run/idleを実ARDYで生成して合成fixtureから差し替え、移動中loop・立位遷移・root移動速度の整合と足滑りを実映像で検証する（実base walk/action/idle生成、loop trim、実測速度同期、Idle遷移、自然完了・中断E2Eまで完了。残りは実HMD映像での接地・足滑り確認）。
 9. ~~一回限りinstructionからARDY派生assetを動的生成し、生成待ちlifecycle、base styleとのprompt合成、速度metadata、到着時表現までをE2Eで検証する。~~ 完了（1-worker生成キュー、同一asset coalescing、`accepted→generating→ready→playing→completed`、生成中stop、fake/実ARDY action asset、到着Idleを隔離E2Eで実証）。日本語/英語A/Bの結果を受け、当面はSpell説明でARDY向け指示の英語記述を求め、品質不明の自動翻訳は行わない。
@@ -654,7 +654,7 @@ Idleも一枚の無限loopへ固定しない。呼吸・瞬き・視線は軽量
 
 > 記録テーブルの構造見直し (次アクション欄=前向きのみ) に伴い、それまで記録テーブルのセルに積もっていた経緯の全文をここへ移した。時系列の生の堆積であり、整理はしていない。
 
-Godot 4.6.3 + OpenXR + VRM/MToon、Core27→Humanoid、RTX 3090実ARDY、Gateway/Body Spell、`body_move_to`距離制御・中断・知覚配送を隔離E2E済み。
+Godot 4.6.3 + OpenXR + VRM/MToon、Core27→Humanoid、RTX 3090実ARDY、Gateway/Body Spell、`body_move_to`距離制御・中断・知覚への送信を隔離E2E済み。
 `MotionStyleProfile` v1に加え、1-workerの動的ARDY生成キュー、同一asset要求のcoalescing、生成待ち`accepted→generating→ready→playing→completed`、生成中`body_stop`を実装。
 fake generatorとRTX 3090実生成の双方で合成`e2e_persona`のaction asset選択・約0.73m移動・到着Idleを実Godotで完走した。
 日本語原文E2Eは実測速度`0.0256 m/s`、同条件の英語指示は`1.3722 m/s`で、ARDYの英語指示優位を確認。

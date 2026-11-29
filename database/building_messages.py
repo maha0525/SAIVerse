@@ -296,7 +296,7 @@ def mark_ingested(
     Returns True if updated (= 新規追加された)、 False if skipped (= 既に登録済み /
     該当行なし / session_factory が None)。
 
-    DB エラーは **raise する** (W5/M8): マーク失敗を False に潰すと、呼び出し元
+    DB エラーは **raise する** (W5/M8): マーク失敗を無視して False を返すと、呼び出し元
     (Building→個人記憶の転記) が失敗を跨いで cursor を確定し、未マークの
     メッセージが再試行されないまま取り込み済み扱いになる。「既に登録済み /
     該当行なし」は決着 (False)、「書けなかった」は失敗 (例外) — 二つは別物。
@@ -993,7 +993,7 @@ def _withdraw_building_message_in_db_locked(
                 try:
                     parsed = json.loads(obj.ingested_by)
                 except json.JSONDecodeError:
-                    # 読めない = 判断できない。消さない方へ倒す。
+                    # 読めない = 判断できない。消さない側にフォールバックする。
                     LOGGER.warning(
                         "withdraw_building_message: ingested_by is malformed; "
                         "refusing to withdraw bid=%s msg_id=%s",
@@ -1004,7 +1004,7 @@ def _withdraw_building_message_in_db_locked(
                     # JSON としては読めたが、配列ではない (``{}`` / ``null`` /
                     # 数値など)。この列の意味が壊れている状態で、**「空の配列」と
                     # 同じには扱えない** — 誰が読んだのかを判断できないのだから、
-                    # 読めなかったときと同じく消さない方へ倒す。
+                    # 読めなかったときと同じく消さない側にフォールバックする。
                     LOGGER.warning(
                         "withdraw_building_message: ingested_by is not a list "
                         "(%r); refusing to withdraw bid=%s msg_id=%s",

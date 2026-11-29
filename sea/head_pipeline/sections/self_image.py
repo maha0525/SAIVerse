@@ -1,6 +1,6 @@
 """SelfImageSection — ① 常在の自己像 + 記法の教示を head に常駐注入する。
 
-life_concept_map.md §15 の自己像四層のうち **① 常在の自己像** の器。
+life_concept_map.md §15 の自己像四層のうち **① 常在の自己像** を担当するセクション。
 (persona, model) 固定・全ペルソナ・全モードで同一に出す (出し分けは prefix
 キャッシュを壊す — feedback_head_fixed_per_persona_model_no_gating)。
 
@@ -22,9 +22,9 @@ life_concept_map.md §15 の自己像四層のうち **① 常在の自己像** 
 - **生きる目的 (AI.LIFE_PURPOSE) の掲示は退役した** (autonomous_behavior_v3.md
   §9-5「LIFE_PURPOSE 列は丸ごと退役」)。purpose の一文はコア記憶へ、
   interests / vocations は手帳のアクティビティへ世代交代する。本 Section の
-  旧名は ``life_purpose`` だったが、目的を落とした後に残るのは自己像の定数
+  旧名は ``life_purpose`` だったが、目的を外した後に残るのは自己像の定数
   だけなので、中身に合わせて改名した (2026-08-21)。
-- **Track 操作と欲求機構の教示を落とした** (2026-08-21)。Track 操作スペル 7 種と
+- **Track 操作と欲求機構の教示を削除した** (2026-08-21)。Track 操作スペル 7 種と
   欲求プールが機構ごと退役したため (track_retirement.md §7.2 ④群 /
   autonomous_behavior_v3.md §8)。存在しない操作の手順を head に置き続けると、
   ペルソナは打てない手を前提に考える。

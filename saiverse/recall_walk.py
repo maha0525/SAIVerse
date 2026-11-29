@@ -30,7 +30,7 @@ SQL と既存のローカル埋め込み検索 (sai_memory の Embedder、ONNX�
 再訪回数は上限つき加点。実運用の手応えで調整されることを前提とする。
 
 本モジュールは P4 時点ではどこからも呼ばれない (休眠)。配線先は随意想起
-(memory_recall ツールの系譜のタグ鍵拡張 §9.2) と再開手続きの第二手。
+(memory_recall ツールの系譜のタグキー拡張 §9.2) と再開手続きの第二手。
 
 木の構造辺が読む「目的ノード」の写像 (:func:`_resolve_purpose_node` /
 :func:`_list_node_children`) は、2026-08-21 まで ``saiverse/purpose_tree.py``
@@ -158,7 +158,7 @@ def _score(cand: _Candidate, now_epoch: int) -> float:
 
 
 def _snippet(text: Optional[str]) -> str:
-    """本文先頭 SNIPPET_CHARS 文字の決定論切り出し (改行は空白に潰す)。"""
+    """本文先頭 SNIPPET_CHARS 文字の決定論切り出し (改行は空白に変換する)。"""
     return " ".join((text or "").split())[:SNIPPET_CHARS]
 
 
@@ -319,7 +319,7 @@ def walk(
         persona_id: 歩く主体のペルソナ。
         seed_refs: 種 (目的ノード参照＋机メモの ref)。統一文法の短縮参照
             (``track:N`` / ``task:N`` 等)。目的ノードに解決できない参照も
-            タグ辺の鍵としては使われる (exact match)。
+            タグ辺の検索キーとしては使われる (exact match)。
         budget: 歩行予算。None なら既定 (:class:`WalkBudget`)。
         manager: ``SessionLocal`` を持つ world 側の入口 (episodes と同じ流儀)。
         adapter: ペルソナの SAIMemoryAdapter (memory.db = タグ・mark・
@@ -368,7 +368,7 @@ def walk(
     # --- 辺 1: タグ直撃 + 2 ホップ共起 (purpose_tags) ---
     if has_memory:
         with lock:
-            tags_store.init_purpose_tags_tables(conn)  # 冪等 (adapter 未配線のため)
+            tags_store.init_purpose_tags_tables(conn)  # 再実行しても安全 (冪等。adapter 未配線のため)
         for s in seeds:
             with lock:
                 direct = tags_store.list_by_purpose(conn, s)[:MAX_PER_EDGE]

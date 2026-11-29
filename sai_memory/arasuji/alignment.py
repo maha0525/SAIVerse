@@ -11,7 +11,7 @@ docs/intent/arasuji_levels.md の実装。旧「episode 整列 + 恒等圧縮 + 
 
 規則:
 
-- 渡された Chronicle 生成対象を、約 ``target_chars`` (U) ずつのチャンクに刻む。
+- 渡された Chronicle 生成対象を、約 ``target_chars`` (U) ずつのチャンクに分割する。
 - Chronicle 生成済み (processed) メッセージを跨いで統合しない (run 分割)。呼び出し側が
   古い会話の圧縮 (eviction) 範囲を ``run_groups`` で群に分けて渡した場合は、群をまたぐ統合もしない
   (離れた範囲を一つのあらすじにまとめる「偽の隣接」の禁止)。
@@ -172,7 +172,7 @@ def plan_alignment(
     #    範囲の群 (run_groups) が変わるところでも切る。
     #    群は「境界になる id」ではなく **所属**で持つ — 群の先頭 id を境界に
     #    使う形は、その先頭が Chronicle 除外対象で messages に居ないと境界が
-    #    一度も立たず、離れた範囲が黙って一つのあらすじに混ざる
+    #    一度も立たず、離れた範囲がサイレントに一つのあらすじに混ざる
     #    (docs/issues/archive/chronicle_run_boundary_lost_by_excluded_tag.md)。
     #    さらに **thread 境界でも必ず切る** — created_at 一列化で並走スレッドの
     #    発話が交互に並んでいても、別スレッドの発話を一つのあらすじに統合しない

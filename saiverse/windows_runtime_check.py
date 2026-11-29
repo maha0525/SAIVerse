@@ -7,7 +7,7 @@
 利用者には原因が分からない (docs/issues/archive/clean_windows_missing_vc_runtime_blocks_startup.md)。
 
 setup.bat は scripts/install_vc_redist.ps1 でこの部品を自動で入れる。ここは、それでも
-無いまま起動されたとき (導入を断った、古い setup で入れた) の受け皿。
+無いまま起動されたとき (導入を断った、古い setup で入れた) のフォールバック先。
 """
 from __future__ import annotations
 
@@ -77,7 +77,7 @@ def exit_if_vc_runtime_missing(
 ) -> None:
     """部品が無くて onnxruntime が読み込めないときだけ、案内を出して終了する。
 
-    部品の有無の見立てだけでは止めない。見立てが外れていて onnxruntime が読み込める
+    部品の有無の事前判定だけでは止めない。判定が外れていて onnxruntime が読み込める
     PC を、ここで起動できなくしてはいけないので、実際に読み込めないことまで確かめる。
     """
     missing = missing_dlls()

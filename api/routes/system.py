@@ -470,7 +470,7 @@ class LegacyLogArchiveResponse(BaseModel):
 async def archive_unreadable_legacy_log(building_id: str):
     """読めなくなった旧形式の履歴ファイルを脇へ退避し、警告を閉じる。
 
-    毎起動の検算は ``log.json`` という名前のファイルだけを見るので、名前を変えて
+    毎起動時の検証は ``log.json`` という名前のファイルだけを見るので、名前を変えて
     しまえば対象から外れ、警告は次の起動から出なくなる。**確認済みのフラグは
     持たない** — ファイルが移っていること自体が「ユーザーが認識した」の記録に
     なる (フラグを別に持つと、いつ消すか / いつ復活させるかの規則が増える)。
@@ -479,7 +479,7 @@ async def archive_unreadable_legacy_log(building_id: str):
     として残るので、後から救う手が見つかれば使える。
 
     対象は「今この瞬間、読めないと報告されている部屋」だけ。任意のパスを動かせる
-    口にはしない。
+    API にはしない。
     """
     manager = app_state.manager
     if manager is None or not hasattr(manager, "startup_alerts"):

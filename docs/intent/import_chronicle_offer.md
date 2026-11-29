@@ -69,8 +69,8 @@
 
 チュートリアルの StepChronicle の保存（`saveChronicleSettings`）は
 `chronicle_generation_active` というキーで PATCH `/config` に送っているが、受け側
-`UpdateAIConfigRequest`（api/routes/people/models.py）にその欄は無く、黙って
-捨てられている — **チェックを外しても Chronicle 自動生成は無効にならず対象なし (no-op) になる**。
+`UpdateAIConfigRequest`（api/routes/people/models.py）にその欄は無く、エラーを出さずに
+無視されている — **チェックを外しても Chronicle 自動生成は無効にならず対象なし (no-op) になる**。
 実在のキー `chronicle_enabled` に直す。
 
 ## 帰結（この変更がうまくいったとき、残るもの）

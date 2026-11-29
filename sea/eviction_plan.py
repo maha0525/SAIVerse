@@ -4,11 +4,11 @@ docs/intent/arasuji_levels.md §3 / §4 の実装 (レベル0 の並び)。
 **純関数のみ** — DB も LLM も触らない。呼び出し側 (sea/session_lifecycle.py) が
 提示中の提示コンテキストを渡し、返った計画を適用する。
 
-設計の芯 (arasuji_levels.md):
+設計の要点 (arasuji_levels.md):
 
 - 規則は全レベル共通の一本 — 「予算の上限を超えたら発火し、古い側を
   『残す量』に収まるまで圧縮して 1 つ上のレベル (一次あらすじ) へ送る」。
-- 圧縮材料は約 U (一次あらすじの標準要約範囲、既定 1 万字) ずつに刻む。切り位置は
+- 圧縮材料は約 U (一次あらすじの標準要約範囲、既定 1 万字) ずつに分割する。切り位置は
   発言の切れ目 (関節) に寄せる — エピソードには**圧縮を止める権利は無い**
   (開いているエピソードも圧縮する。守っていた需要の引受先は
   docs/issues/open_episode_context_after_veto_removal.md)。
@@ -17,8 +17,8 @@ docs/intent/arasuji_levels.md §3 / §4 の実装 (レベル0 の並び)。
   短縮される (sai_memory/arasuji/generator.py の長さ規則) — 生の字数で測ると、
   スペルを呼ぶ流れだけで「圧縮の意義が薄いあらすじ区間」が量産される。
   一方、**残す量 (保護境界) と削減見込み (projected_chars) は生の提示字数で
-  数える** — こちらは提示コスト経済の水位であって、材料の勘定ではない
-  (残す量はさらに「どの行を数えるか」の絞りを持つ — 下の 2026-09-03 /
+  数える** — こちらは提示コスト経済の閾値であって、材料の勘定ではない
+  (残す量はさらに「どの行を数えるか」のフィルタ条件を持つ — 下の 2026-09-03 /
   2026-09-04 設計決定)。
 - **スペルの群は圧縮 (eviction) の境目で割れない** — 「唱え → 結果 → 結果を読んだ発話」の
   ひとまとまり (``spell_origin_id`` の印) の内側に、保護境界も fold の切れ目も
@@ -40,7 +40,7 @@ docs/intent/arasuji_levels.md §3 / §4 の実装 (レベル0 の並び)。
   docs/issues/protection_quota_consumed_by_perception_blocks.md)。ブロックの
   重さが効くのは合計 (``total_chars``) と削減見込み (``projected_chars``) だけ。
 - **機構名義の保存行 (スペル結果・ツール結果・通知) も残す量を消費しない**
-  (2026-09-04 まはー設計決定 — 知覚ブロックと同じ理屈の同族適用。
+  (2026-09-04 まはー設計決定 — 知覚ブロックと同じ理屈の適用。
   docs/issues/watermarks_unsatisfiable_when_perception_is_large.md 設計決定 8)。
   本番実測でスペル結果 3 件 18,010 字が残す量 4 万の保護枠の 4 割超を
   消費していた。機構行は圧縮の対象範囲には**含まれたまま** (圧縮される期間の
@@ -62,11 +62,11 @@ LOGGER = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class Watermarks:
-    """Metabolism の水位 (文字数)。arasuji_levels.md §9。
+    """Metabolism の閾値 (watermarks, 文字数)。arasuji_levels.md §9。
 
-    水位は二つ (旧三水位の低水位 = ``low`` は 2026-09-04 に廃止 — 初期読み込みは
+    閾値は二つ (旧 3 閾値の低閾値 = ``low`` は 2026-09-04 に廃止 — 初期読み込みは
     残す量を流用する。docs/issues/watermarks_unsatisfiable_when_perception_is_large.md
-    設計決定 5)。**水位ごとに基準 (何を数えた量と比べるか) が違う** (2026-09-03
+    設計決定 5)。**閾値ごとに基準 (何を数えた量と比べるか) が違う** (2026-09-03
     まはー設計決定。docs/issues/protection_quota_consumed_by_perception_blocks.md):
 
     - ``target``: **残す量** — 基準は**会話の行の量**
@@ -140,7 +140,7 @@ class EvictionPlan:
     #: 保護範囲 (残す量) の開始インデックス (この位置以降は圧縮 (eviction) しない)。
     protected_from: int = 0
     #: 保護範囲に入る**会話の行**の文字数 = 圧縮した後に残る会話の行の量。残す量の
-    #: 契約 (``>= watermarks.target``、関節スナップの例外を除く) を検算する値。
+    #: 契約 (``>= watermarks.target``、関節スナップの例外を除く) を検証する値。
     protected_rows_chars: int = 0
     #: 末尾に畳まず残した端数 (次回持ち越し分) の**材料字数**。fold が一つも
     #: 閉じなかったとき、「あと材料何字たまれば畳めるか」を UI (context-status)
@@ -296,7 +296,7 @@ def _reduction_basis(pending: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     (次回 Chronicle 生成の回収処理が拾うまで一巡残る。Codex 指摘 2026-09-02 一巡目 =
     末尾側・四巡目 = 先頭側)。それを「消える側」に数えると削減見込みが過大に
     なり、圧縮したのに実送信が見込みほど減らない。時刻の読めないブロックも
-    安全側 (残る側) に倒す。
+    安全側 (残る側) として扱う。
     """
     row_epochs = [
         e for e in (
@@ -359,11 +359,11 @@ def _spell_spans(messages: Sequence[Dict[str, Any]]) -> List[tuple]:
 def _spell_group_key(
     messages: Sequence[Dict[str, Any]], lo: int, hi: int,
 ) -> str:
-    """区間 ``[lo, hi]`` が表すスペル群の鍵 (= 起点行の message id)。
+    """区間 ``[lo, hi]`` が表すスペル群の識別キー (= 起点行の message id)。
 
     起点行自身の ``spell_origin_id`` は NULL なので、区間の中で最初に
     ``spell_origin_id`` を持つ行からその値を読む。1 件も無い (起点行しか
-    区間に居ない) 場合は区間先頭の id を鍵として返す。ログ用。
+    区間に居ない) 場合は区間先頭の id をキーとして返す。ログ用。
     """
     for i in range(lo, hi + 1):
         origin = messages[i].get("spell_origin_id")
@@ -453,7 +453,7 @@ def _protection_boundary(
 
     境界が関節の単位 (:func:`_joint_units` — pulse の run にスペルの群を併合
     したもの) の途中に落ちたら **古い側へ** 単位の先頭まで下げる — メッセージ
-    単位でぶつ切りにせず、保護範囲を広げる方向に倒す (「刻むときは pulse を
+    単位でぶつ切りにせず、保護範囲を広げる方向に寄せる (「区切るときは pulse を
     丸ごと」experience_structure.md §6)。
 
     **脱出弁** — 古い側へ寄せると境界が消える (素の境界を含む単位が提示の先頭
@@ -622,12 +622,12 @@ def plan_eviction(
     Args:
         messages: 提示中の提示コンテキスト (created_at 昇順、既に圧縮した区間は
             digest に置換済み)。**送信直前に差し込まれる知覚ブロックを時刻順に
-            マージした列**を渡す — 水位も削減見込みも「実際に送る中身」で測る
+            マージした列**を渡す — 閾値 (watermarks) も削減見込みも「実際に送る中身」で測る
             (2026-09-02 まはーの設計決定)。ブロックは重さだけが効き、fold の中身には
             入らない (:func:`is_injected_perception`)。
         open_episode_refs: 旧設計 (エピソード単独圧縮) の名残り。現設計では
             使わない — エピソードによって圧縮を止める仕様は無い (intent §4-1)。
-        watermarks: 水位。``target`` = 残す量だけを使う (発火判定 ``high`` は
+        watermarks: 閾値設定。``target`` = 残す量だけを使う (発火判定 ``high`` は
             呼び出し側の責務)。
         target_chars: 一次あらすじの標準要約サイズ U。1 つの fold が目指す大きさ。
             **達したかは材料字数で測る** (2026-08-29 まはーの設計決定 —
@@ -635,13 +635,13 @@ def plan_eviction(
         close_undersized_tail: 非常経路 (§14-3 の返答前の緊急圧縮) 専用。True なら、
             fold が一つも閉じられなかったときに限り、末尾の端数 (材料 U 未満)
             をそのまま 1 fold として閉じる — 「生は巨大だが材料が薄い」期間で
-            提示が痩せないまま高水位超過が続く併走を断つための最後の手段
+            提示が痩せないまま上限閾値 (high) の超過が続く併走を断つための最後の手段
             (小粒のあらすじは非常時にのみ許す)。ただし閉じるのは**提示が実際に
             減るとき** (端数の生字数が置き換えの見込みを上回るとき) だけ —
             減らないのに閉じると、LLM を呼んで entry を作るのに提示が 1 字も
             痩せない無駄骨になる (Codex 指摘 2026-08-29)。既定 False。
 
-    計画: 残す量より古い側を、古い順に U (材料字数) ずつの範囲に刻んで全部圧縮する。
+    計画: 残す量より古い側を、古い順に U (材料字数) ずつの範囲に分割して全部圧縮する。
 
     - 切り位置は関節 (発言の切れ目) に寄せる — U に達したら、いまの関節の単位
       (:func:`_joint_units`: pulse の run + スペルの群) を最後まで含めてそこで
@@ -798,14 +798,14 @@ def compile_groups_from_folds(
 
     ``Fold`` の契約は「時系列順・互いに重ならない連続範囲」で、正しい計画なら
     fold と範囲は一対一。この関数はその契約を**提示コンテキストの実際の並びで
-    検算**し、破れていたら範囲を割ってから渡す。
+    検証**し、破れていたら範囲を割ってから渡す。
 
     割る理由 (experience_structure.md §4-5 連続統合 (consolidation) のみ): fold の内側に
     「今回圧縮 (eviction) しないメッセージ」が挟まっていると、そのメッセージは生ログの
     まま提示コンテキストに残る。前後を一つのあらすじにすれば、間に生ログが
     あるのに地続きに語る**偽の隣接** = 時系列の嘘になる。
 
-    検算をここで行うのは、**提示コンテキストの完全な並びを持っているのがこの層
+    検証をここで行うのは、**提示コンテキストの完全な並びを持っているのがこの層
     だけ**だから。Chronicle 生成側 (generate_chronicle) が見るのは Chronicle 除外
     (除外タグ / line_role / Stelis) を落とした後の列で、除外メッセージが
     圧縮されずに残る形の漏れは原理的に見えない。

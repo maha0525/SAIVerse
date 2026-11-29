@@ -51,7 +51,7 @@ UI にカテゴリ別のドロップ枠と手順ガイドを置き、どの枠�
 | `conversations-*.zip` | 会話を選んでスレッドとして取り込み (ChatGPT 公式と同等の UX)。text ブロックのみ採用し、thinking / tool_use / tool_result / injected_prompt_block は捨てる。添付は `【添付: ファイル名】` の印だけ残す (中身は取り込まない — 肥大防止) |
 | `claude_code_cloud-*.zip` | `channel_session_transcripts.json` をセッション単位で、`channels/messages.json` をチャンネル単位でスレッドに再構成。text を持つ発言のみ。ツール実行だけのセッションはスレッドにしない |
 | `projects-*.zip` | プロジェクト指示 (prompt_template) を**スレッド冒頭の system メッセージ**に、資料 (docs) を続く system メッセージにしたスレッド。希望すれば選択プロジェクトの指示を**ペルソナのシステムプロンプト末尾に追記**できる (チェックボックス、既定 OFF) |
-| `memories-*.zip` | 項目単位で選んで転記。**conversations_memory (全体記憶) はコア記憶**へ: Claude が常に参照していた記憶なので、`**見出し**` ごとに 1 件、`*小見出し*` があれば「見出し - 小見出し」で 1 件 (例「Brief history - Recent months: …」)。確認済み (confirmed=1) で追加し、同じ本文があればスキップ、追加した事実は知覚バッファでペルソナへ通知する (§5.1 のユーザー訂正と同じ扱い — 本人の記憶を黙って書き足さない)。容量目安を超えても切り詰めず、結果画面で知らせるだけ (コア記憶の原則)。**project_memories / memory_files は Memopedia**「Claude引っ越し」幹の下へ: 記憶ファイルの frontmatter は name → ページ名 (aliases は「name (別名, …)」で後置)、description → 概要、sources は捨て、その後ろを本文にする |
+| `memories-*.zip` | 項目単位で選んで転記。**conversations_memory (全体記憶) はコア記憶**へ: Claude が常に参照していた記憶なので、`**見出し**` ごとに 1 件、`*小見出し*` があれば「見出し - 小見出し」で 1 件 (例「Brief history - Recent months: …」)。確認済み (confirmed=1) で追加し、同じ本文があればスキップ、追加した事実は知覚バッファでペルソナへ通知する (§5.1 のユーザー訂正と同じ扱い — 本人の記憶を通知なしで書き足さない)。容量目安を超えても切り詰めず、結果画面で知らせるだけ (コア記憶の原則)。**project_memories / memory_files は Memopedia**「Claude引っ越し」幹の下へ: 記憶ファイルの frontmatter は name → ページ名 (aliases は「name (別名, …)」で後置)、description → 概要、sources は捨て、その後ろを本文にする |
 | `frames-*.zip` | **取り込み対象外** (生成された HTML 等の成果物)。UI では無効の行として明示 |
 | manifest / `light_metadata-*.zip` | 取り込み対象外。アップロードされたら何であるか・どうすべきかを案内する |
 
@@ -61,7 +61,7 @@ UI にカテゴリ別のドロップ枠と手順ガイドを置き、どの枠�
   (実データで確認: users.json は氏名・メール・電話のみ)。そのため「指示をシステム
   プロンプトへ追記」はプロジェクト指示 (prompt_template) に対してのみ提供する。
   ユーザー設定の指示を移したい場合は手で貼るしかない旨を user-guide に書いた。
-- どの枠に落とされてもカテゴリは中身から自動判定する (`detect_category`)。枠と
+- どの枠にドロップされてもカテゴリは中身から自動判定する (`detect_category`)。枠と
   中身が食い違えば 400 + `detected_category` で正しい枠を案内する。ファイル名は
   判定に使わない (リネームされても壊れない)。
 - **古い形の 1 つの ZIP** (2026-07 頃まで。最上位に conversations.json・
@@ -69,11 +69,11 @@ UI にカテゴリ別のドロップ枠と手順ガイドを置き、どの枠�
   `[{conversations_memory, project_memories, account_uuid}]` の配列。形は SAIVerse
   Lite が 2026-07-15 に実物で記録したもの、projects.json の形は記録が無く、今の
   1 件 1 ファイルと同じ要素の配列として読む) も受ける (2026-11-17)。ZIP に入って
-  いる種類を全部数え、落とされた枠の種類が入っていればそれを読む。読まなかった
+  いる種類を全部数え、ドロップされた枠の種類が入っていればそれを読む。読まなかった
   ほかの取り込める種類はプレビューの `also_contains` で返し、画面が「このファイル
   には○○も入っています。同じファイルをその枠にも入れると取り込めます」と知らせる。
   それまでは、名前の並びで最初に当たった一つに決め打ちしていたので、記憶と
-  プロジェクトはどの枠からも読めず (記憶の枠に落とすと「会話の枠へ」と断られた)、
+  プロジェクトはどの枠からも読めず (記憶の枠にドロップすると「会話の枠へ」と断られた)、
   最上位の users.json が先頭に来ると ZIP ごと「アカウント情報のみ」として断って
   いた。展開した memories.json / projects.json を単体で投げ込んだ場合も、最上位の
   配列を見て判定する。
@@ -81,7 +81,7 @@ UI にカテゴリ別のドロップ枠と手順ガイドを置き、どの枠�
 ## 検証の旅程
 
 - 合成データ: `tests/test_claude_importer.py` (カテゴリ判定・各カテゴリの解析・
-  frames/manifest の案内・Memopedia 転記の冪等性)。
+  frames/manifest の案内・Memopedia 転記を再実行しても二重にならないこと (冪等性))。
 - 実データ: まはーの実エクスポート (2026-10-30 版、全 6 ZIP) で解析を通し、
   conversations 99 件 / claude_code 2 スレッド / projects 2 件 (指示 1 件) /
   memories 17 項目が出ることを確認。隔離 `SAIVERSE_HOME` で conversations 1 件

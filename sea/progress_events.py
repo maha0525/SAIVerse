@@ -18,7 +18,7 @@ from typing import Any, Callable, Dict, Optional
 
 LOGGER = logging.getLogger(__name__)
 
-#: 返事に使う文脈 (履歴・記憶・head) を組み立てて、LLM に送るデータを作っている。
+#: 返事に使うコンテキスト (履歴・記憶・head) を組み立てて、LLM に送るデータを作っている。
 PHASE_BUILDING_REQUEST = "building_request"
 #: LLM に送り終え、最初の応答を待っている。
 PHASE_AWAITING_RESPONSE = "awaiting_response"
@@ -26,7 +26,7 @@ PHASE_AWAITING_RESPONSE = "awaiting_response"
 PHASE_RUNNING_TOOL = "running_tool"
 
 # 表示名の末尾の補足 ("LM Studio (local)" の "(local)" など) と、「サーバー」と
-# 重なる語。画面では「<名前>サーバー」と続けるので落とす。
+# 重なる語。画面では「<名前>サーバー」と続けるので削除する。
 _TRAILING_NOTE = re.compile(r"\s*[（(][^()（）]*[)）]\s*$")
 _TRAILING_SERVER = re.compile(r"\s+server$", re.IGNORECASE)
 

@@ -20,10 +20,10 @@ LOGGER = logging.getLogger(__name__)
 def _validate_input_param(playbook_name: str, param: Any, value: Any) -> Any:
     """Validate/coerce one provided input value against its InputParam declaration.
 
-    Spell 監査 P2 (入力 contract の実行時検証) の消し込み。判定そのものは
-    ``sea.playbook_models.coerce_param_value`` が持ち (ロード時の ``default``
-    検証と同じ関数)、ここはそれを実行時の失敗の形 = ``LLMError`` に着せ替える
-    だけ。
+    Spell 監査 P2 (入力 contract の実行時検証) への対応。判定そのものは
+    ``sea.playbook_models.coerce_param_value`` が担い (ロード時の ``default``
+    検証と同じ関数)、ここではその結果を実行時の例外型である ``LLMError`` へ
+    変換するだけ。
     """
     param_name = getattr(param, "name", "?")
     try:
@@ -160,21 +160,21 @@ def compile_with_langgraph(
     else:
         activity_trace = []
 
-    # リアルタイムスペルの実行済みの状態と、その結果 (本文と画像) の器
+    # リアルタイムスペルの実行済み状態と、その結果 (本文と画像) を保持するコンテナ
     # (docs/intent/persist_realtime_and_recall.md §4.1)。**リアルタイム情報と
-    # 自動想起を残すモデルの列だけ**で使う。器は Pulse に一つで、PulseContext
+    # 自動想起を残すモデルの列だけ**で使う。コンテナは Pulse ごとに一つで、PulseContext
     # (``realtime_spells_once``) に置く — 子の入口 (SUBPLAY ノード・run_playbook
     # スペル・spell_args_decider・TOOL ノードからの run_playbook) がどれでも、
-    # 親の state にある PulseContext から同じ器に届く。同じ Pulse の中で一度だけ
-    # 実行し、実行していない側 (親・子、line='main' / 'sub'、実行順は問わない) の
-    # 最初の LLM ノードは、器の結果を自分の列のそのターンのまとまりに入れて
-    # 届ける (sea/runtime_llm の _deliver_realtime_spell_result) — 実行済みの印
-    # だけを共有すると、実行していない側の送信から結果が消える (Codex 二巡目 #3)。
-    # 列ごとの状態 (残すモデルの列か・結果をもう持っているか) は、呼び出し元の
+    # 親の state にある PulseContext から同じコンテナを参照できる。同じ Pulse 内で一度だけ
+    # 実行し、未実行側 (親・子、line='main' / 'sub'、実行順は問わない) の
+    # 最初の LLM ノードは、コンテナ内の結果を自分の列のそのターンのメッセージ群に
+    # 組み込んで渡す (sea/runtime_llm の _deliver_realtime_spell_result) — 実行済みフラグ
+    # だけを共有すると、未実行側の送信から結果が欠落する (Codex 二巡目 #3)。
+    # 列ごとの状態 (残すモデルの列か・結果を既に保持しているか) は、呼び出し元の
     # 列から parent の ``_persist_realtime_and_recall`` / ``_realtime_spells_executed``
-    # で受け取る (sea/runtime_context.realtime_spell_handover)。
-    # OFF のモデルの列は器を使わず、実行の仕方は今までどおり (Playbook ごとに
-    # 自分で実行する)。
+    # で引き継ぐ (sea/runtime_context.realtime_spell_handover)。
+    # OFF のモデルの列はこのコンテナを使わず、従来どおり Playbook ごとに
+    # 個別実行する。
     persists_turn_block = bool(parent.get("_persist_realtime_and_recall", False))
     realtime_spells_once: Optional[Dict[str, Any]] = None
     if persists_turn_block:
@@ -219,9 +219,9 @@ def compile_with_langgraph(
         pulse_ctx.model_binding = _model_binding
     if _model_binding is None:
         _model_binding = getattr(pulse_ctx, "model_binding", None)
-    # リアルタイムスペルの器 (上) も、この実行の PulseContext に載せる。分離した
-    # PulseContext を作る子 (subagent / line='sub' の SUBPLAY) の中から唱える
-    # run_playbook にも、同じ Pulse の器が届くようにする (model_binding と同じ形)。
+    # リアルタイムスペル用の共有コンテナ (上) も、この実行の PulseContext に載せる。
+    # 分離した PulseContext を作る子 (subagent / line='sub' の SUBPLAY) の中から呼び出す
+    # run_playbook でも、同じ Pulse のコンテナを参照できるようにする (model_binding と同様)。
     if (
         realtime_spells_once is not None
         and getattr(pulse_ctx, "realtime_spells_once", None) is None
@@ -308,10 +308,10 @@ def compile_with_langgraph(
         "_persist_realtime_and_recall": bool(
             parent.get("_persist_realtime_and_recall", False)
         ),
-        # リアルタイムスペルの器 (上 — 残すモデルの列だけ) と、「この列は
-        # リアルタイムスペルの結果をもう持っている」の印。印は Playbook ごとに
-        # 新しく始まる (OFF のモデルでは今までどおり子も自分で実行する)。
-        # 残すモデルで親の列を写したサブラインだけは、親の印を引き継ぐ。
+        # リアルタイムスペル用の共有コンテナ (上 — 残すモデルの列だけ) と、「この列は
+        # リアルタイムスペルの結果を既に保持している」ことを示すフラグ。フラグは Playbook ごとに
+        # 新規初期化される (OFF のモデルでは従来どおり子も自分で実行する)。
+        # 残すモデルで親の列をコピーしたサブラインだけは、親のフラグを引き継ぐ。
         "_realtime_spells_once": realtime_spells_once,
         # ターンの最初の LLM 呼び出しの直前に、送る列の後ろ側を記録から読み直して
         # 揃える材料 (sea/runtime_context.FirstSendRecordSource — run_playbook が
@@ -323,11 +323,11 @@ def compile_with_langgraph(
             persists_turn_block and forked_sub_line
             and parent.get("_realtime_spells_executed", False)
         ),
-        # 前駆刻印の材料 (sea/message_stamp.py): _prepare_context が実際に
-        # プロンプトへ組み込んだ履歴メッセージの ID 列。生成メッセージの
-        # metadata へ「見ていた最後のメッセージ」として刻む。サブライン
-        # (line='sub') は親の prefix をコピーする = 親と同じものを見ている
-        # ので、anchor と同じく親の値をそのまま継承する。
+        # メッセージスタンプ (前駆刻印) の材料 (sea/message_stamp.py): _prepare_context が
+        # 実際にプロンプトへ組み込んだ履歴メッセージの ID 列。生成メッセージの
+        # metadata へ「参照していた最後のメッセージ」として記録する。サブライン
+        # (line='sub') は親の prefix をコピーする = 親と同じ履歴を参照している
+        # ため、anchor と同じく親の値をそのまま継承する。
         "_presented_message_ids": parent.get("_presented_message_ids"),
         # UI-triggered pre-spells: executed once at the entry of the first LLM node.
         # Only seeded for top-level Pulses; sub-pulses (sub_play / run_playbook)

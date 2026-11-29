@@ -7,7 +7,7 @@
 (:func:`compose_timetable_from_template`。呼び出し元は
 ``builtin_data/tools/judgment_finalize.py`` の day_open 適用)。
 
-データの器は world DB の ``persona_timetable_template``
+データの保存先は world DB の ``persona_timetable_template``
 (``database.models.PersonaTimetableTemplate``、1 ペルソナ 1 行)。SLOTS_JSON は
 コマ雛形の配列で、各要素:
 
@@ -174,8 +174,8 @@ def validate_template_slots(
         # 種別×場所の整合 (issue timetable_template_kind_facility_consistency):
         # 「自室で過ごす」系 (execution_type=stay_home) の場所は自室のみ。
         # 矛盾した予定 (自室で過ごす + 図書館) を書けると、実行が律儀に
-        # 図書館へ移動して「部屋に戻れず」と演じる。UI はセレクトを鎖すが、
-        # API 直書きにも保存の口で効かせる (器の原則: 不正値は書ける口をなくす)。
+        # 図書館へ移動して「部屋に戻れず」と演じる。UI はセレクト選択肢を制限するが、
+        # API 直書きにも保存経路で強制する (データ構造の原則: 不正値を書き込める経路をなくす)。
         if entry.get("kind") is not None and "facility" in entry:
             from saiverse.slot_kind_catalog import (
                 EXECUTION_STAY_HOME,

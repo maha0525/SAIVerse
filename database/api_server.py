@@ -26,7 +26,7 @@ MY_CITY_ID = None
 # 未接続で、inter-city 移動は実質機能していなかった (一次監査
 # docs/handoff/2026-07-15_persona_city_building_separation_audit.md)。
 # 修正ではなく機能凍結とし、入口は「封鎖されている」ことを明示するため
-# 404 ではなく 503 + このメッセージで応答する。環境変数等での再有効化の口は
+# 404 ではなく 503 + このメッセージで応答する。環境変数等での再有効化の手段は
 # 意図的に作らない。復活時は上記監査の修正方針 (dispatch state machine /
 # 署名付き handshake) を基準仕様 (正) として git から再設計する。
 MULTI_CITY_FREEZE_DETAIL = (

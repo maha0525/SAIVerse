@@ -59,11 +59,11 @@ SCHEDULE_DISPATCH_LEDGER_KIND = "schedule.dispatch"
 SCHEDULE_DISPATCH_RETRY_BACKOFF_SECONDS = 120.0
 SCHEDULE_DISPATCH_MAX_ATTEMPTS = 3
 
-#: waiting (勝者の judgment の終端待ち — attempt 非消費) の failed 行に刻む
+#: waiting (勝者の judgment の終端待ち — attempt 非消費) の failed 行に付与する
 #: ERROR 接頭辞。mark_failed と揮発 backoff 予約の間で crash した waiting 行を、
-#: 回収 (_collect_failed_periodic_schedule_dispatch) が通常の失敗と区別して
-#: attempt を据え置いたまま refire するための durable な印 —
-#: 印なしだと回収の attempt+1 が待機を失敗として数え、上限到達で当日
+#: 回収処理 (_collect_failed_periodic_schedule_dispatch) が通常の失敗と区別して
+#: attempt を据え置いたまま refire するための永続的な印 —
+#: 印なしだと回収時の attempt+1 が待機を失敗として数えてしまい、上限到達で当日の
 #: occurrence を失う (Codex 四巡目 high1)。
 SCHEDULE_DISPATCH_WAITING_ERROR_PREFIX = "waiting:"
 
@@ -324,23 +324,23 @@ class ScheduleManager:
     # ------------------------------------------------------------------
 
     def _reconcile_schedules(self) -> Dict[str, int]:
-        """DB (宣言的な基準 [正]) と EventScheduler 予約の同期を照合・修復する (A12 の核)。
+        """DB (宣言的な基準 [正]) と EventScheduler 予約の同期を照合・修復する (A12 の中核)。
 
         回復 tick (:mod:`saiverse.execution_ledger_wiring` の 60 秒周期) から
         呼ばれる。LLM を直接起動しない — やるのは予約の登録・除去だけで、
-        register/unregister の失敗 (CRUD 側の握り潰し・callback 例外による
+        register/unregister の失敗 (CRUD 側でのエラー無視・callback 例外による
         予約 drop) を再起動なしに自己回復させる。
 
         - **復元**: ENABLED 全件について「予約が無い」または「登録世代 ≠ DB
           世代」なら再登録候補。ただし計算した次回 occurrence が execution_ledger で
           ブロックされている (:data:`_OCCURRENCE_BLOCKING_STATUSES`) 間は
           登録しない — 実行中への二重登録と unknown で対処判断待ちの oneshot の
-          自動再実行をここで塞ぐ。execution_ledger の無い manager (テストスタブ) では
-          確認を飛ばして登録する (発火側の degrade と同じ流儀)。
+          自動再実行をここで防ぐ。execution_ledger の無い manager (テストスタブ) では
+          確認を飛ばして登録する (発火側の degrade と同じ方針)。
         - **除去**: 登録 map にあるが DB に無い / disabled の予約は cancel
           (delete / disable 時の unregister 失敗の回復)。
         - 手動モード persona も特別扱いしない (handoff D6-3): 予約の復元は
-          宣言的な基準 (正) の同期であって発火ではない。発火時ゲートは W9 の所掌。
+          宣言的な基準 (正) の同期であって発火ではない。発火時ゲートは W9 の責務。
 
         Returns:
             ``{"registered": int, "cancelled": int}`` (ログ用の集計)。
@@ -480,11 +480,11 @@ class ScheduleManager:
 
         schedule_id = schedule.SCHEDULE_ID
         # closure には (schedule_id, instance_token, occurrence_token, generation)
-        # を焼き込む (W3 D2 + Codex 第三陣)。schedule オブジェクト自体を閉じ込める
+        # をキャプチャする (W3 D2 + Codex 第三陣)。schedule オブジェクト自体を保持する
         # と ORM session の寿命とずれるため、発火時は DB から最新状態を読み直す。
-        # instance_token はこの登録が狙う「行そのもの」の識別子 (SCHEDULE_ID
-        # 再利用との分離)、occurrence_token はこの登録が狙う occurrence の識別子
-        # (冪等キーの素材、初回 interval は世代付き sentinel "first@g{N}")、generation は
+        # instance_token はこの登録が対象とする「行そのもの」の識別子 (SCHEDULE_ID
+        # 再利用との分離)、occurrence_token はこの登録が対象とする occurrence の識別子
+        # (冪等キーの構成要素、初回 interval は世代付き sentinel "first@g{N}")、generation は
         # 登録時の SYNC_GENERATION (旧世代予約の発火を無害化する照合トークン)。
         instance_token = _instance_token(schedule)
         occurrence_token = _occurrence_token(schedule, next_fire)
@@ -760,9 +760,9 @@ class ScheduleManager:
                         "generation": generation,
                         "meta_playbook": schedule.META_PLAYBOOK,
                         # 何回目の試行か (Codex W3 第九陣): failed 回収が
-                        # 「上限到達の意図的放棄」と「crash で retry を失った」を
-                        # 区別するための永続証跡 (予約の有無では再起動後に区別
-                        # できない — start() が翌回を先に登録するため)
+                        # 「上限到達による意図的な打ち切り」と「crash で retry を失った」を
+                        # 区別するための永続的な記録 (予約の有無では再起動後に区別
+                        # できない — start() が次回を先に登録するため)
                         "attempt": attempt,
                     },
                 )
@@ -826,7 +826,7 @@ class ScheduleManager:
                     )
                 session.commit()
                 if ledger is not None:
-                    # outbox を持たないので即 completed (配送待ちなし)
+                    # outbox を持たないので即 completed (送信待ちなし)
                     ledger.mark_completed(exec_id)
                 if not advanced:
                     LOGGER.info(
@@ -840,16 +840,16 @@ class ScheduleManager:
                 # 最新行 (実行中の再設定を含む) を反映する。
                 self._do_register(schedule, session)
             elif outcome_class in ("failed", "waiting"):
-                # どちらも副作用ゼロ確定 — schedule 状態は前進させず backoff
-                # 再試行 (D5)。waiting (勝者の judgment が実行中 / 席が
+                # どちらも副作用ゼロ確定 — schedule 状態は進めず backoff
+                # 再試行 (D5)。waiting (勝者の judgment が実行中 / スロットが
                 # indeterminate) は実処理の失敗ではないので attempt を消費しない
                 # — 通常の上限で待機を打ち切ると、勝者が長時間 running のまま
                 # attempt が尽き、勝者 failed 後の当日 occurrence を失う
                 # (Codex 三巡目 high2)。待機の終端は execution_ledger の running 期限監視
                 # (1 時間で unknown 化 → duplicate:unknown → unknown 終端)。
                 if ledger is not None:
-                    # waiting は ERROR に接頭辞を刻む — crash 後の failed 回収が
-                    # attempt を据え置いたまま refire できるように (durable な印)
+                    # waiting は ERROR に接頭辞を付与する — crash 後の failed 回収が
+                    # attempt を据え置いたまま refire できるように (永続的な印)
                     ledger.mark_failed(
                         exec_id,
                         detail if outcome_class == "failed"
@@ -1145,17 +1145,17 @@ class ScheduleManager:
                 # LLM が動いたか不明 — 自動再実行禁止 (intent §2.5)
                 return "unknown", reason
             return "settled_skip", reason
-        # indeterminate = 判断の席を放棄できなかった (別 claimant が同じ判断を
+        # indeterminate = 判断スロットを放棄できなかった (別 claimant が同じ判断を
         # LLM 実行中 / execution_ledger が応答しない)。この dispatch 自身は副作用ゼロだが、
         # 実処理の失敗ではないので waiting — 再試行の claim が上の duplicate
-        # 分類で勝者の終端を照合する。settled_skip (前進) にしてはならない。
+        # 分類で勝者の終端を照合する。settled_skip (進行扱い) にしてはならない。
         from saiverse.judgment_points import OUTCOME_INDETERMINATE, OUTCOME_RAN
 
         if result.get("outcome") == OUTCOME_INDETERMINATE:
             return "waiting", reason or "judgment seat indeterminate"
         if result.get("outcome") == OUTCOME_RAN:
-            # メタレーンが走った後、成功の証跡なく戻った = LLM が動いたか不明。
-            # 自動再実行禁止 (intent §2.5) — failed (再試行安全) に落とさない。
+            # メタレーンが走った後、成功の記録なく戻った = LLM が動いたか不明。
+            # 自動再実行禁止 (intent §2.5) — failed (再試行安全) にフォールバックしない。
             return "unknown", reason or "judgment ran without success evidence"
         if (
             reason in cls._JUDGMENT_GATE_REASONS
@@ -1272,7 +1272,7 @@ class ScheduleManager:
                     params=parsed_params if isinstance(parsed_params, dict) else None,
                 )
             except Exception as e:
-                # fire_judgment_point は例外を戻り dict に落とすので、ここに届く
+                # fire_judgment_point は例外を戻り値の dict に変換して返すので、ここに届く
                 # 例外は submit 前の経路 (変換・ゲート) — 副作用ゼロで再試行安全
                 LOGGER.exception(
                     "[ScheduleManager] Judgment schedule %d raised", schedule.SCHEDULE_ID,

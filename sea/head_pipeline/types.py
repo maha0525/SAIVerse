@@ -111,8 +111,8 @@ class NotificationLabel:
     media: list[MediaRef] = field(default_factory=list)  # 必要なら新コンテンツを tail に attach
     metadata: dict = field(default_factory=dict)  # Section 固有の付加情報 (occupant_id 等)
     # False = 検知はするが、ペルソナに文としては届けない。基準 (last_notified) を
-    # 前進させるためだけに存在するラベル。部屋を移ったときの同席者がこれ —
-    # 顔ぶれは「部屋の様子」が運ぶので文は要らないが、基準を新しい部屋まで
+    # 進めるためだけに存在するラベル。部屋を移ったときの同席者がこれ —
+    # 誰がいるかは「部屋の様子」が伝えるので文は要らないが、基準を新しい部屋まで
     # 進めないと以後の入退室の差分が出ない
     # (2026-09-07、docs/issues/perception_state_pushed_at_event_time.md)。
     deliver: bool = True
@@ -205,9 +205,9 @@ class HeadSection(Protocol):
     (Memopedia のページ別通知。Protocol の登録条件には含めない)。
 
     任意メソッド ``compact_notified_snapshot(old, new)``: since-aware な全差分走査が
-    未通知差分ゼロだった時に、既読記録を安全な基準へ圧縮する。通常の配送経路で
+    未通知差分ゼロだった時に、既読記録を安全な基準へ圧縮する。通常の通知送信経路で
     model ごとの未通知差分をそれぞれ確かめ、read-only preview は呼ばない。差分があった走査では
-    配送確定まで呼ばず、merge_notified_snapshot が配送後に同じ圧縮を使える。
+    通知の送信確定まで呼ばず、merge_notified_snapshot が送信後に同じ圧縮を使える。
 
     詳細: docs/intent/cached_head_architecture.md §3.1
     """

@@ -61,7 +61,7 @@ _NOTICE_BODIES: Dict[str, str] = {
     # ③ スペルの結果を受け取った後、それを受けて話す前に切られた。
     #    書けるのは、受け取り済みの結果が必ず行に残っているときだけ。
     SAVED_FORM_SPELL_RESULTS: "スペルの結果を受け取った後、続きの発言の前に中断されました",
-    # ④ 言い切った後、続きが始まる前に切られた (一般の受け皿)
+    # ④ 言い切った後、続きが始まる前に切られた (一般的なフォールバック先)
     SAVED_FORM_COMPLETE: "この発言の後、続きが始まる前に中断されました",
 }
 
@@ -71,9 +71,9 @@ _USER_CAUSE = "ユーザーの操作により、"
 
 
 def interruption_notice_text(form: Optional[str], *, by_user: bool) -> str:
-    """発言の形と原因から、中断の通告の一行を組む。
+    """発言の形と原因から、中断通知の 1 行を組み立てる。
 
-    形が分からないときは一般の受け皿 (④) に倒す — 証明できない方の文面
+    形が分からないときは一般的なフォールバック先 (④) にフォールバックする — 証明できない方の文面
     (① の「途中で切れた」や ③ の「結果を受け取った」) を推測で書かない。
     """
     body = _NOTICE_BODIES.get(form or "", _NOTICE_BODIES[SAVED_FORM_COMPLETE])
@@ -83,11 +83,11 @@ def interruption_notice_text(form: Optional[str], *, by_user: bool) -> str:
 def _stopped_by_user(
     exc: Optional[BaseException], cancellation_token: Any,
 ) -> bool:
-    """止めたのがユーザーかを、取り消しに刻まれた原因から判定する。
+    """止めたのがユーザーかを、取り消しに記録された原因から判定する。
 
     例外の型では判定しない (schedule / auto の割り込みも同じ取り消しの例外で
-    届く)。LLM ノードは取り消しを LLMError に包み直すので、例外の連鎖をたどって
-    原因の刻まれた取り消しを探す。見つからなければ、返事の取り消しの札を見る
+    届く)。LLM ノードは取り消しを LLMError でラップし直すので、例外チェーンをたどって
+    原因の記録された取り消しを探す。見つからなければ、返事の取り消しフラグを見る
     (例外なしで閉じた回 — スペル無効のペルソナの途中停止など)。
     """
     seen = set()

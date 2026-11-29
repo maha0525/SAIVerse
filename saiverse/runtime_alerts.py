@@ -169,7 +169,7 @@ def post_runtime_alert(
 
     Raises:
         ValueError: ``level`` か ``title`` / ``message`` の形が契約と違う (呼び出し側の
-            書き間違い。黙って直さない)。
+            書き間違い。エラーを出さずに補正しない)。
     """
     global _warned_unconfigured
     if level not in LEVELS:
@@ -199,10 +199,10 @@ def post_runtime_alert(
         return None
 
     now = int(time.time())
-    # 保存と配信を同じ鍵の中で行う。鍵の外で配ると、同じ知らせの「更新」と
+    # 保存と配信を同じロックの中で行う。ロックの外で配信すると、同じ知らせの「更新」と
     # 「閉じた」が保存した順と逆の順で画面に届き、閉じた知らせが開いている
     # 画面に戻ってくる。配信 (broadcast_event) は待たずに積むだけなので、
-    # 鍵の中で呼んでも詰まらない。
+    # ロックの中で呼んでも詰まらない。
     with _upsert_lock:
         try:
             try:
@@ -262,7 +262,7 @@ def dismiss_runtime_alert(alert_id: int) -> Optional[bool]:
     from database.models import RuntimeAlert
 
     factory = _require_factory()
-    # post_runtime_alert と同じ鍵の下で閉じる。鍵の外で閉じると、同じ key の
+    # post_runtime_alert と同じロックの下で閉じる。ロックの外で閉じると、同じ key の
     # 再発が「閉じる前の行」を読んで更新し、閉じた行へ回数を足して消えてしまう
     # (再発は閉じた後なら新しい行になる、という約束が破れる)。
     with _upsert_lock:
@@ -282,6 +282,6 @@ def dismiss_runtime_alert(alert_id: int) -> Optional[bool]:
             db.close()
 
         LOGGER.info("runtime_alerts: dismissed id=%s", alert_id)
-        # 保存と同じ鍵の中で配る (post_runtime_alert と同じ理由)。
+        # 保存と同じロックの中で配信する (post_runtime_alert と同じ理由)。
         _broadcast({"type": "runtime_alert", "action": "dismiss", "id": alert_id})
     return True

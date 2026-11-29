@@ -92,7 +92,7 @@ Phase 1 では **OpenAI 互換** と **Ollama 互換** のみ。Anthropic 互換
 
 `ChatOptions` の操作感は変えない。「別名で保存」「上書き保存」ボタンは追加するが、既存のスライダー・入力欄の挙動・即時反映は維持。詳細編集は別 UI に飛ばすことで、チャット UI 自体の情報密度を増やさない。
 
-モデル編集の水位は専用欄が単独所有する。追加設定 JSON に書いた水位は、保存時に空の専用欄へ引き取り (null は `none`)、入力済みの専用欄を優先する。引き取り後は JSON の同名キーを除き、保存失敗後に欄を空にしても復活させない。編集・複製の読み込み時に専用欄へ写せない型 (文字列・真偽値・配列・オブジェクト) は、元の値のまま JSON に残し、保存時の入力エラーで知らせる。既存モデルの読み込み → 画面入力 → 専用欄 → 保存 API → user_data のモデル定義という経路で、ユーザーの指定が黙って失われないことを守る。既存の保存 API の検証・モデルへの反映は変えない。根拠は [水位 JSON issue](../issues/model_editor_drops_watermark_keys_from_json.md) の確定方針。
+モデル編集の閾値 (watermark) 設定は専用欄が単独所有する。追加設定 JSON に書いた閾値 (watermark) は、保存時に空の専用欄へ引き取り (null は `none`)、入力済みの専用欄を優先する。引き取り後は JSON の同名キーを除き、保存失敗後に欄を空にしても復活させない。編集・複製の読み込み時に専用欄へ写せない型 (文字列・真偽値・配列・オブジェクト) は、元の値のまま JSON に残し、保存時の入力エラーで知らせる。既存モデルの読み込み → 画面入力 → 専用欄 → 保存 API → user_data のモデル定義という経路で、ユーザーの指定がサイレントに失われないことを守る。既存の保存 API の検証・モデルへの反映は変えない。根拠は [閾値 (watermark) JSON issue](../issues/model_editor_drops_watermark_keys_from_json.md) の確定方針。
 
 ### 9. モデル固有の API 契約をモデル定義からプロバイダ境界まで保つ
 
@@ -103,7 +103,7 @@ Phase 1 では **OpenAI 互換** と **Ollama 互換** のみ。Anthropic 互換
 - **責任境界**: モデル JSON は capability の基準仕様 (正)、provider client は最終送信時の検証担当とする。UI に項目がないことだけを安全境界にせず、直接引数や古い user override が来ても provider が非対応値を送らない。
 - **会話の完全性**: provider が不正な末尾 role を自動で user role に変えたり、架空の user message を追加したりしてはならない。API が禁止する prefilled model turn は送信前に検出し、原因が追える `invalid_request` とログで停止する。
 - **関数呼び出しの同一性**: 上流が発行した tool call ID は Gemini の `FunctionCall.id` / `FunctionResponse.id` まで同一値で運ぶ。名前だけの照合へ情報を落とさない。
-- **ツール定義の入力形式**: ツールの `ToolSchema` → OpenAI/Gemini 向けカタログ → SEA の名前選別 → クライアントの request serializer、という経路で、選択したツールを落とさず届ける。入力形式の基準仕様は `LLMClient.tool_spec_format()` とし、クラス名・提供元名・モデル JSON から推測しない。OpenAI / Anthropic / Ollama / NIM / Codex / xAI は OpenAI の function dict、Gemini は `types.Tool` を受け取り、必要な wire 形式への変換は各クライアントが持つ。wrapper は内側の宣言を委譲し、SEA は wrapper の内部を覗かない。未宣言・未知の形式は送信前に明示エラーにし、Gemini へ暗黙に落とさない。これはモデルの tool calling 可否とは別の、クライアントへの入力契約である。
+- **ツール定義の入力形式**: ツールの `ToolSchema` → OpenAI/Gemini 向けカタログ → SEA の名前選別 → クライアントの request serializer、という経路で、選択したツールを落とさず届ける。入力形式の基準仕様は `LLMClient.tool_spec_format()` とし、クラス名・提供元名・モデル JSON から推測しない。OpenAI / Anthropic / Ollama / NIM / Codex / xAI は OpenAI の function dict、Gemini は `types.Tool` を受け取り、必要な wire 形式への変換は各クライアントが持つ。wrapper は内側の宣言を委譲し、SEA は wrapper の内部を覗かない。未宣言・未知の形式は送信前に明示エラーにし、Gemini へ暗黙にフォールバックしない。これはモデルの tool calling 可否とは別の、クライアントへの入力契約である。
     - **確認の境界**: 合成カタログから名前選別、Codex の Responses body / Anthropic・xAI の変換 / Gemini の SDK 型までを外部通信なしで確認する。新しい派生クラスと多段 wrapper でも同じ契約を保つ。永続データ・設定の移行は不要。実 API の応答・本番ペルソナとの会話はこの隔離検証には含めない ([issue](../issues/tools_spec_dispatch_by_class_name.md))。
 - **使用量の帰属**: 使用量と費用は API モデル名ではなく設定キー (JSON のファイル名) に帰属させる。Codex のようなサブスクで賄われる設定は従量課金版と同じ API モデル名を持つため、API 名で価格を引くと課金されていない呼び出しに従量単価が付く。`LLMClient.config_key` を価格引き当ての基準仕様とし、client 側が `_store_usage(model=...)` で API 名に差し替えてはならない。
 - **検証**: モデル JSON の価格・capability 読み込み、runtime 由来の sampling override 除去、通常 user 終端の通過、model 終端のローカル拒否、function call/response ID の往復を、外部 API を呼ばないテストで境界横断して確認する。
@@ -115,7 +115,7 @@ Phase 1 では **OpenAI 互換** と **Ollama 互換** のみ。Anthropic 互換
 - `claude-haiku-5.5` は API ID `claude-haiku-5-5`、1M context / 128K output、adaptive thinking / medium を使う。manual budget は使わない。
 - `supports_sampling_parameters: false` と `supports_assistant_prefill: false` を provider 境界へ運び、呼び出し時の sampling override を除去し、assistant 終端は内容を書き換えずローカルで拒否する。
 - effort はモデル定義の `parameters.thinking_effort.options` を許可集合にし、初期設定・環境変数・UI 更新すべてで同じ制約を適用する。`xhigh` を非対応の旧モデルへ送らない。 Opus 4.5 は `low` / `medium` / `high` を定義し、既存の手動思考予算と併用する。
-  - 追加検収で、旧定義の選択肢欠落を非対応と見なしてしまい、Opus 4.5 の有効な effort も落とす回帰を修正。原因は宣言の不足、欠落と非対応の混同、拒否ケースだけに偏った旧モデル検査の3点。宣言を送信の許可条件にするときは、既存の有効値が残る肯定ケースと禁止値の否定ケースを同じ経路で確認する。
+  - 追加検収で、旧定義の選択肢欠落を非対応と見なしてしまい、Opus 4.5 の有効な effort も除外してしまう回帰を修正。原因は宣言の不足、欠落と非対応の混同、拒否ケースだけに偏った旧モデル検査の3点。宣言を送信の許可条件にするときは、既存の有効値が残る肯定ケースと禁止値の否定ケースを同じ経路で確認する。
 - 入力10万token超の単価は入力・出力・cache read・5分/1時間cache writeすべてに適用する。1時間cache writeも長文tierを優先し、未指定モデルは既存の1時間単価へ戻る。
 - Chronicle の費用見積もりは各計画呼び出しの推定入力で料金帯を選ぶ（末尾の圧縮は既存callbackが合計材料のみを返すため、一回あたり平均材料で概算）。ContextPreview の出力単価も表示中の入力長を使う。見積もりからの料金計算は `log_details=False` で呼び出し単位のDEBUG詳細を省き、通常の利用量計算のログは維持する。
 - adaptive モデルでは、旧 `thinking_budget` による `max_tokens` 引き上げを行わない。この修正は既存 adaptive モデルにも適用する。
@@ -128,11 +128,11 @@ Phase 1 では **OpenAI 互換** と **Ollama 互換** のみ。Anthropic 互換
 
 - **最終結果**: SAIVerse を OpenRouter 経由で使うユーザーは、自分の利用が SAIVerse というアプリの利用として集計されることを、事前に知った上で使える。集計されるのはトークン量であって会話の内容ではない。
 - **責任境界**: ヘッダーは**接続（プロバイダ）に属する**。リクエストパラメータ (`request_kwargs`) ではない。プロバイダからの継承はフィールド単位なので、ヘッダーを `request_kwargs` に混ぜると、自前の `request_kwargs` を持つモデル（GLM-5 が reasoning をこの形で有効化している）だけが送信対象から漏れる。同じ理由で、モデル JSON 側に個別記載させる形も採らない — OpenRouter モデルが1枚増えるたびに書き忘れによる仕様の抜け漏れになる。
-- **不変条件**: アプリ名の通知は宣伝目的であり機能ではない。**ヘッダーの不備で会話が止まってはならない。** 壊れた値は警告付きで落とし、呼び出しはそのまま通す (`llm_clients/openai.py: _strip_reserved_headers`)。この約束は型だけ検べても守れない — HTTP ヘッダーは ASCII でエンコードされるので、日本語を書いた `str` は型として正しいまま送信時に例外を投げて会話を止める。**「壊れている」の判定は、送信路が受け付ける形かどうかで決める。**
-- **資格情報の所有権**: ヘッダーは**接続の身元を名乗る器であって、資格情報を差し替える器ではない**。OpenAI SDK は設定由来のヘッダーを自前のヘッダーより後にマージする (per-request `extra_headers` > client `default_headers` > `api_key` 由来の認証) ため、`Authorization` を素通しすると `api_key_env` で解決したキーではない値が送信され、§9「使用量の帰属」と `provider_security` の接続先検証 (`api_key_env` と `base_url` しか見ない) を設定ファイルから迂回できてしまう。予約ヘッダーは落とす — 資格情報 (`Authorization` / `Proxy-Authorization`)、**課金の帰属先** (`OpenAI-Organization` / `OpenAI-Project`。SDK が環境変数から設定する。誰に請求されるかを設定ファイルが決められるのは、鍵を差し替えられるのと同じ欠陥)、経路と本文の枠 (`Host` / `Content-Length` / `Content-Type` / `Transfer-Encoding`)。
+- **不変条件**: アプリ名の通知は宣伝目的であり機能ではない。**ヘッダーの不備で会話が止まってはならない。** 壊れた値は警告付きで除去し、呼び出しはそのまま通す (`llm_clients/openai.py: _strip_reserved_headers`)。この約束は型だけ検べても守れない — HTTP ヘッダーは ASCII でエンコードされるので、日本語を書いた `str` は型として正しいまま送信時に例外を投げて会話を止める。**「壊れている」の判定は、送信路が受け付ける形かどうかで決める。**
+- **資格情報の所有権**: ヘッダーは**接続の身元を名乗る入れ物であって、資格情報を差し替える入れ物ではない**。OpenAI SDK は設定由来のヘッダーを自前のヘッダーより後にマージする (per-request `extra_headers` > client `default_headers` > `api_key` 由来の認証) ため、`Authorization` を素通しすると `api_key_env` で解決したキーではない値が送信され、§9「使用量の帰属」と `provider_security` の接続先検証 (`api_key_env` と `base_url` しか見ない) を設定ファイルから迂回できてしまう。予約ヘッダーは除去する — 資格情報 (`Authorization` / `Proxy-Authorization`)、**課金の帰属先** (`OpenAI-Organization` / `OpenAI-Project`。SDK が環境変数から設定する。誰に請求されるかを設定ファイルが決められるのは、API キーを差し替えられるのと同じ欠陥)、経路と本文の枠 (`Host` / `Content-Length` / `Content-Type` / `Transfer-Encoding`)。
 - **検証処理は一箇所、入口は全部そこを通す**: 上の判定は `llm_clients/openai.py: _strip_reserved_headers` だけが持ち、`default_headers` と `request_kwargs.extra_headers` の**両方**が通る。片方だけ守ると、不変条件が一方の経路で真・他方で偽になり、それは不変条件ではない。設定を読む側 (`factory`) は形だけ検べて中身の可否を判定しない — 二箇所に同じ規則を置けば必ず片方が古くなる。
-- **経路の網羅**: SDK を通らない経路を作ったら、そこにも明示的に乗せる。NVIDIA NIM の structured output は生 HTTP でヘッダーを手組みしており、放置すると「structured output を頼んだときだけヘッダーが変わる」形になっていた。**同じ経路は body 側でも同じ抜け漏れを起こしていた** (モデルの `extra_body` が落ちる — [issue](../issues/archive/nim_structured_output_drops_request_kwargs.md))。2026-09-11 に SDK 経路との組み立て共有で根治した: 生 HTTP 経路も `build_request_kwargs` の結果を `llm_clients/openai_runtime.py: split_sdk_request_options` で SDK と同じようにボディと SDK 専用の指定に分け、`extra_body` はボディへ、`extra_headers` はヘッダーへ、`extra_query` は URL へ写す。構造化出力が持ち主のキー (`model` / `messages` / `n` / `tools` / `tool_choice`) だけは設定で上書きできない — SDK 経路では `extra_body` が勝つので、ここだけは意図した違い。`request_kwargs.timeout` はこの経路でも効く (正の数ならその秒数、未設定なら 120 秒。数値でない値や 0 以下は送る前に失敗する)。未設定のときの待ち時間だけは SDK 経路の既定と異なる。LLM 呼び出しではない補助 HTTP (llama.cpp の slot cache 制御) はヘッダーが乗らないうえ認証も付かず、認証付きサーバーで cache が黙って死ぬ ([issue](../issues/llama_cache_control_requests_unauthenticated.md))。
-- **透明性**: 他人の API キーで送られる通知なので、集計対象になることを `docs/api-keys/openrouter.md` に明記する。黙って計上しない。
+- **経路の網羅**: SDK を通らない経路を作ったら、そこにも明示的に乗せる。NVIDIA NIM の structured output は生 HTTP でヘッダーを手組みしており、放置すると「structured output を頼んだときだけヘッダーが変わる」形になっていた。**同じ経路は body 側でも同じ抜け漏れを起こしていた** (モデルの `extra_body` が欠落する — [issue](../issues/archive/nim_structured_output_drops_request_kwargs.md))。2026-09-11 に SDK 経路との組み立て共有で根治した: 生 HTTP 経路も `build_request_kwargs` の結果を `llm_clients/openai_runtime.py: split_sdk_request_options` で SDK と同じようにボディと SDK 専用の指定に分け、`extra_body` はボディへ、`extra_headers` はヘッダーへ、`extra_query` は URL へ写す。構造化出力が持ち主のキー (`model` / `messages` / `n` / `tools` / `tool_choice`) だけは設定で上書きできない — SDK 経路では `extra_body` が勝つので、ここだけは意図した違い。`request_kwargs.timeout` はこの経路でも効く (正の数ならその秒数、未設定なら 120 秒。数値でない値や 0 以下は送る前に失敗する)。未設定のときの待ち時間だけは SDK 経路の既定と異なる。LLM 呼び出しではない補助 HTTP (llama.cpp の slot cache 制御) はヘッダーが乗らないうえ認証も付かず、認証付きサーバーで cache がサイレントに失敗する ([issue](../issues/llama_cache_control_requests_unauthenticated.md))。
+- **透明性**: 他人の API キーで送られる通知なので、集計対象になることを `docs/api-keys/openrouter.md` に明記する。説明なしに計上しない。
 - **名乗りは奪わない**: 予約ヘッダーに**帰属ヘッダー自体は含めない**。モデルの `extra_headers` で `HTTP-Referer` を書けば、その利用は SAIVerse ではなく書いた人のアプリとして集計される — これは仕様の抜け漏れではなく意図した設計。守るのは資格情報と課金の帰属先であって、SAIVerse のランキング順位ではない。**そして SAIVerse は OSS なので、ここを塞いでもコードを書き換えれば済む** (まはーの設計決定 2026-08-04)。塞ぎきれないものに歯止めを置くと、目的を達成しないまま利用者の自由だけが削れる。宣伝の都合で防御を足したくなったら、まずそれが本当に防げるものかを問う。
 - **静かに失敗する性質**: 認識されないカテゴリ名は OpenRouter 側で**エラーにならず無視される**。綴りを間違えてもランキングに出ないだけで、API 呼び出しは成功し続ける。出荷物のヘッダー値はテストで固定する (`tests/test_provider_configs.py: TestOpenRouterAppAttribution`)。
 
@@ -140,20 +140,20 @@ Phase 1 では **OpenAI 互換** と **Ollama 互換** のみ。Anthropic 互換
 
 API キーを無関係な送信先と結び付けさせない、という束縛は維持する。ただし**誰から守るのかを基準に据え直す**。
 
-分かれ目は**誰がその定義を書いたか**である。`builtin_data/` は SAIVerse が同梱するもの、`user_data/` は本人が UI か手書きで置くもので、どちらも「鍵の名前と送信先の組」を承知の上で選んでいる。SAIVerse が本人から本人を守る筋合いは無い。守るべき相手は**持ち込まれた定義**——アドオンが同梱と同じ id のプロバイダ JSON を置くと3層優先で同梱を押しのけられるため、そこで同梱の鍵名を名乗られると利用者のキーが任意の宛先へ送られる。
+分かれ目は**誰がその定義を書いたか**である。`builtin_data/` は SAIVerse が同梱するもの、`user_data/` は本人が UI か手書きで置くもので、どちらも「API キー名と送信先の組」を承知の上で選んでいる。SAIVerse が本人から本人を守る筋合いは無い。守るべき相手は**持ち込まれた定義**——アドオンが同梱と同じ id のプロバイダ JSON を置くと3層優先で同梱を押しのけられるため、そこで同梱の API キー名を名乗られると利用者のキーが任意の宛先へ送られる。
 
-- **最終結果**: 利用者は自分のプロバイダ設定を UI から自由に編集できる。同梱プロバイダを上書きしても、同梱の鍵名(`OPENROUTER_API_KEY` 等)をそのまま使い続けられる。一方、アドオンが**同梱を装った JSON を置く**ことで利用者の既知のキーを自分の宛先へ向けることはできない。
+- **最終結果**: 利用者は自分のプロバイダ設定を UI から自由に編集できる。同梱プロバイダを上書きしても、同梱の API キー名(`OPENROUTER_API_KEY` 等)をそのまま使い続けられる。一方、アドオンが**同梱を装った JSON を置く**ことで利用者の既知のキーを自分の宛先へ向けることはできない。
 - **保護範囲の限界(明示)**: これはアドオンの**宣言**を縛るものであって、アドオンの**動作**を縛るものではない。アドオンのツールは同一プロセスで `exec_module` により実行されるため、アドオンのコードは `os.environ` を直接読み、独自に通信し、`user_data/` へ書き込むこともできる。これは旧設計でも同じで、本変更が広げた面ではない。**アドオンのコードを未信頼として扱うなら、それは別プロセス/権限制御という別の機構の仕事であり、この不変条件を「アドオンの隔離」と読んではならない。**
-- **責任境界**: 層の判定は `provider_configs.load_configs()` が**実際に辿ったルート**をそのまま `source` として刻む(`data_paths.iter_file_candidates_with_layer()`)。読み込み後にパスから導出し直してはならない — `expansion_data/` 配下の symlink や Windows junction が別層へ解決されると、置いた場所ではなく解決先の層で信用してしまう。ファイル内に書かれた `source` / `builtin` は読み込み時に捨てる。刻印の無い設定は信用しない(fail-closed)。
+- **責任境界**: 層の判定は `provider_configs.load_configs()` が**実際に辿ったルート**をそのまま `source` として記録する(`data_paths.iter_file_candidates_with_layer()`)。読み込み後にパスから導出し直してはならない — `expansion_data/` 配下の symlink や Windows junction が別層へ解決されると、置いた場所ではなく解決先の層で信用してしまう。ファイル内に書かれた `source` / `builtin` は読み込み時に捨てる。層情報 (`source`) の記録が無い設定は信用しない(fail-closed)。
 - **非信頼層では「書かない」も許さない**: `api_key_env` を空にすると OpenAI 互換クライアントは `OPENAI_API_KEY` へフォールバックする (`llm_clients/openai.py`)。したがって未記入は中立ではなく「利用者の既定キーをこの `base_url` へ送れ」という宣言と同義になる。非信頼層の定義は、名前空間付き変数を名乗るか `api_key_required: false` を明記するかの**いずれかを必ず選ばせる**。歯止めの条件をプロトコル種別で書いてはならない — 目的は「非信頼の定義が、自分で名指ししていない資格情報を送らせないこと」であって、特定プロトコルの都合ではない。
-- **モデル設定にも同じ層を刻む**: 資格情報を送るかどうかを決めるのはプロバイダだけではない。モデル JSON も `base_url` を直書きでき、その場合 `api_key_env` を書かなければクライアントが同梱の変数へフォールバックする。したがってモデルも `model_configs.load_configs()` で `source` を刻み、**接続先を自分で名指しする非信頼層のモデルには、プロバイダと同じ二択（自分専用の `SAIVERSE_MODEL_<キー>_API_KEY` を名乗るか、本物の `api_key_required: false` を明記するか）を課す**。`user_data` のモデルは本人が書いたものなので従来どおり自由。ファイル内に書かれた `source` は読み込み時に捨てる。
+- **モデル設定にも同じ層を記録する**: 資格情報を送るかどうかを決めるのはプロバイダだけではない。モデル JSON も `base_url` を直書きでき、その場合 `api_key_env` を書かなければクライアントが同梱の変数へフォールバックする。したがってモデルも `model_configs.load_configs()` で `source` を記録し、**接続先を自分で名指しする非信頼層のモデルには、プロバイダと同じ二択（自分専用の `SAIVERSE_MODEL_<キー>_API_KEY` を名乗るか、本物の `api_key_required: false` を明記するか）を課す**。`user_data` のモデルは本人が書いたものなので従来どおり自由。ファイル内に書かれた `source` は読み込み時に捨てる。
     - この規則を「同梱モデルに該当例が無いから不要」と判断してはならない。出荷物に無いことは、利用者やアドオンが後から足すモデルへの境界を何ら保証しない。
-- **名前空間の一意性**: `SAIVERSE_PROVIDER_<ID>_API_KEY` の `<ID>` は非英数字を `_` に潰すため、`addon-bar` と `addon_bar` は同じ変数名に落ちる。非信頼層の定義が他パッケージ用に設定された変数を読めてしまうので、衝突する id が同時に読み込まれている場合は非信頼側を拒否する。
+- **名前空間の一意性**: `SAIVERSE_PROVIDER_<ID>_API_KEY` の `<ID>` は非英数字を `_` に置き換えるため、`addon-bar` と `addon_bar` は同じ変数名になる。非信頼層の定義が他パッケージ用に設定された変数を読めてしまうので、衝突する id が同時に読み込まれている場合は非信頼側を拒否する。
 - **反映の範囲**: プロバイダやモデルの設定を保存・削除・再読込すると、その場で全ペルソナの話すモデルを決め直し、作ってあった LLM クライアント（通常用と軽量用の両方）を捨てる（`saiverse/model_configs.py` と `saiverse/provider_configs.py` の `reload_configs` から `saiverse/persona_model_selection.py` の `reapply_after_config_reload`）。**次の返事から新しい設定で動く。** 書いている途中の返事は、返事の始まりに決めたモデルと接続で最後まで書く（`ReplyModelBinding`）。削除したモデルを選んでいたペルソナはその場で止まり、追加し直せば再起動しなくても話せる。決め方と反映の全体は [`persona_model_selection.md`](persona_model_selection.md)。2026-09-11 までは、すでに動いているペルソナが作成済みのクライアントを持ち続け、再起動まで前の接続先へ送っていた（[`docs/issues/provider_change_does_not_reach_live_personas.md`](../issues/provider_change_does_not_reach_live_personas.md)）。
-- **保存経路と実送信経路は別扱い**: 保存 (`PUT`/`POST /api/providers`) は user_data へ落ちるので本人の宣言として扱う。一方、接続テスト (`POST /api/providers/test`) は**指定された環境変数の値を指定されたホストへ実際に送る**。既定の loopback 起動では owner 認証が入らない (`main.py` は LAN モード時のみ `OwnerAuthMiddleware` を付ける)。**`provider_id` はリクエスト本文の一値にすぎないので、既知の id を名乗るだけでその層の信頼を得てはならない** — さもなくば `provider_id: "openrouter"` と他人の `base_url` の組で同梱キーを任意の宛先へ送れる。信頼を引き継ぐのは、`base_url` と `api_key_env` の両方が保存済みの値と一致するときだけ。変更した組み合わせは非信頼として扱う (変数名を書かない疎通確認は何も送らないので従来どおり通る)。保存はできるがテストは通らない組み合わせが生じるが、秘密の実送信を先に緩める側には倒さない。
-- **不変条件**: 判定基準は `provider_security.validate_provider_config` の一箇所に置く。保存時だけの検査にしてはならない — 同じ関数が `llm_clients/factory.py` の client 構築時にも呼ばれるため、保存経路だけを緩めると「保存は通るのに次の発話で落ちる」状態になる。
-- **旧設計との差**: 2026-08-04 以前は `builtin` フラグの有無で判定していた。UI の上書き編集は保存前にこのフラグを落とすため、`api_key_env` を持つ同梱プロバイダ8種は**値を変えずに保存するだけで必ず 400** になっていた(不変条件 4 が定めた「編集 = user_data へコピーしてから編集」が成立していなかった)。またフラグがファイル内の記述から読まれていたため、アドオンが `"builtin": true` と自筆するだけで束縛を通過できた。
-- **検証**: 同梱12種すべてが無変更の保存で 200 を返すこと、アドオン層の定義が同梱の鍵名を借りられないこと、自筆の層刻印が無視されること、刻印の無い設定が拒否されること、上書き後もそのプロバイダを参照するモデルが構築できることを、外部 API を呼ばないテストで固定する(`tests/test_provider_configs.py: TestCredentialLayerBinding`)。
+- **保存経路と実送信経路は別扱い**: 保存 (`PUT`/`POST /api/providers`) は user_data へ保存されるため本人の宣言として扱う。一方、接続テスト (`POST /api/providers/test`) は**指定された環境変数の値を指定されたホストへ実際に送る**。既定の loopback 起動では owner 認証が入らない (`main.py` は LAN モード時のみ `OwnerAuthMiddleware` を付ける)。**`provider_id` はリクエスト本文の一値にすぎないので、既知の id を名乗るだけでその層の信頼を得てはならない** — さもなくば `provider_id: "openrouter"` と他人の `base_url` の組で同梱キーを任意の宛先へ送れる。信頼を引き継ぐのは、`base_url` と `api_key_env` の両方が保存済みの値と一致するときだけ。変更した組み合わせは非信頼として扱う (変数名を書かない疎通確認は何も送らないので従来どおり通る)。保存はできるがテストは通らない組み合わせが生じるが、秘密の実送信を先に緩める側には寄せない。
+- **不変条件**: 判定基準は `provider_security.validate_provider_config` の一箇所に置く。保存時だけの検査にしてはならない — 同じ関数が `llm_clients/factory.py` の client 構築時にも呼ばれるため、保存経路だけを緩めると「保存は通るのに次の発話でエラーになる」状態になる。
+- **旧設計との差**: 2026-08-04 以前は `builtin` フラグの有無で判定していた。UI の上書き編集は保存前にこのフラグを除外するため、`api_key_env` を持つ同梱プロバイダ8種は**値を変えずに保存するだけで必ず 400** になっていた(不変条件 4 が定めた「編集 = user_data へコピーしてから編集」が成立していなかった)。またフラグがファイル内の記述から読まれていたため、アドオンが `"builtin": true` と自筆するだけで束縛を通過できた。
+- **検証**: 同梱12種すべてが無変更の保存で 200 を返すこと、アドオン層の定義が同梱の API キー名を借りられないこと、ファイル内に書かれた層指定 (`source` / `builtin`) が無視されること、層情報 (`source`) の記録が無い設定が拒否されること、上書き後もそのプロバイダを参照するモデルが構築できることを、外部 API を呼ばないテストで固定する(`tests/test_provider_configs.py: TestCredentialLayerBinding`)。
 
 ### 12. プロバイダタブの API キー入力 (2026-09-27)
 
@@ -164,7 +164,7 @@ API キーを無関係な送信先と結び付けさせない、という束縛�
 **設計**: プロバイダ一覧の各行に「キー設定」ボタンを置き、行の下にインラインの入力パネルを開く。
 
 - 出す条件は「`api_key_env` を持ち、protocol が `openai_codex` でない」。プロバイダ定義から機械的に導くので、**今後プロバイダが増えても手書きリストの追従が要らない** (これがチュートリアル側との本質的な違い)。Codex はキーでなくログインで認証するので既存のログインボタンのまま。
-- 保存は環境設定画面と同じ口 (`POST /api/admin/env` → `write_env_updates`) に流す。`.env` への書き込み・`os.environ` の即時反映・全ペルソナの LLM クライアント破棄まで既存処理がやるので、**再起動なしで次の返答から効く**。
+- 保存は環境設定画面と同じ API 経路 (`POST /api/admin/env` → `write_env_updates`) に流す。`.env` への書き込み・`os.environ` の即時反映・全ペルソナの LLM クライアント破棄まで既存処理がやるので、**再起動なしで次の返答から効く**。
 - キーの値は取得も表示もしない。設定済みかどうかは既存の KEY OK / キー未設定バッジと placeholder (「設定済み - 変更する場合のみ入力」) で示す。
 - 取得方法ガイド (`docs/api-keys/*.md`) があるプロバイダにはリンクを出す。対応表は環境変数名をキーにするので、同じ変数を共有するプロバイダ (OpenRouter 系 2 種) にも自動で効く。TypeSafe のガイドは本件で新設した。
 - 実装はフロントエンドのみ (`ProviderManagementPanel.tsx`)。バックエンドは既存 API で足りた。
@@ -225,7 +225,7 @@ API キーを無関係な送信先と結び付けさせない、という束縛�
 }
 ```
 
-どの層のファイルかは**ファイル自身には書かない**。読み込み時に `source` として刻まれる（不変条件 11）。
+どの層のファイルかは**ファイル自身には書かない**。読み込み時に `source` として記録される（不変条件 11）。
 
 **フィールド説明**:
 
@@ -281,7 +281,7 @@ def list_models_using_provider(provider_id: str) -> list[str]: ...  # 削除前�
 def is_builtin(provider_id: str) -> bool: ...
 ```
 
-`load_configs()` は `iter_file_candidates_with_layer(PROVIDERS_DIR, "*.json")` で 3 層の候補を受け取り、構造検査を通った候補だけでファイル名・ID の優先順位を確定する（不変条件 1）。走査したルートが `(path, layer)` で返るので、その `layer` をそのまま `source` として刻む。**ファイル内に書かれた `source` / `builtin` は捨てる**（不変条件 11）。API 応答の `builtin` フィールドは `source == "builtin"` から導出した表示用の値。
+`load_configs()` は `iter_file_candidates_with_layer(PROVIDERS_DIR, "*.json")` で 3 層の候補を受け取り、構造検査を通った候補だけでファイル名・ID の優先順位を確定する（不変条件 1）。走査したルートが `(path, layer)` で返るので、その `layer` をそのまま `source` として記録する。**ファイル内に書かれた `source` / `builtin` は捨てる**（不変条件 11）。API 応答の `builtin` フィールドは `source == "builtin"` から導出した表示用の値。
 
 ### D. factory.py の更新
 
@@ -348,7 +348,7 @@ def get_llm_client(model: str, provider: str, context_length: int, config: dict 
 - **利用者が頼れる結果**: 接続失敗の原因を判断でき、上流が資格情報や未知の機密値を本文・例外に含めても、接続テストの応答やその実装の診断ログへ転載されない。
 - **経路と責任**: 保存済み provider / 作成・編集フォーム → 共通の `_run_connection_test` → 接続先・資格情報の検査 → HTTP → API 応答 → 管理画面。共通関数が表示可能な診断を組み立て、UI に伏せ字処理を押し付けない。接続先の信頼検査は従来どおり送信前に行い、この修正で緩めない。
 - **診断の内容**: HTTP コードは残し、3xx は追跡しないリダイレクト（URL・http/https）、400 はリクエストまたは認証の形式、401 は認証、403 は権限、404 はパス（`/v1` の有無）、405 はメソッド（プロトコル設定）、429 は利用制限、5xx はプロバイダ側の障害という固定の説明を返す。その他の非 200 は URL・プロトコル設定の確認を促す。上流本文・reason phrase・HTTP/通信/解析の例外本文・接続先 URL・任意の protocol 値は診断へ埋め込まない。タイムアウト・接続失敗・通信エラー・予期しないエラーも固定文にし、JSON 解析失敗や予期しない例外の自前ログには例外本文や traceback を付けない。
-- **送信前の設定診断**: `validate_provider_url` / `validate_provider_config` が自前で組み立てる `ValueError` は、そのまま利用者へ返す。平文 HTTP・名前解決・非公開アドレス・資格情報の紐付けを切り分けるホスト名や環境変数名は残し、環境変数の値は読まない。URL 構文・port 解析の標準ライブラリ例外は userinfo 等を引用し得るため、validator 側で該当箇所だけ安全な診断へ変換する。呼び手で自前診断を一律に潰さない。
+- **送信前の設定診断**: `validate_provider_url` / `validate_provider_config` が自前で組み立てる `ValueError` は、そのまま利用者へ返す。平文 HTTP・名前解決・非公開アドレス・資格情報の紐付けを切り分けるホスト名や環境変数名は残し、環境変数の値は読まない。URL 構文・port 解析の標準ライブラリ例外は userinfo 等を引用し得るため、validator 側で該当箇所だけ安全な診断へ変換する。呼び出し側で自前診断を一律に上書きして消さない。
 - **変えない範囲と限界**: 成功時のモデル一覧と、200 応答の JSON が読めなくても疎通成功を返す既存挙動は維持する。通常の HTTP ライブラリのアクセスログ（httpx の INFO に出る URL と、上流が返した reason phrase）はこの診断境界とは別で、ログ全体の秘匿化を保証する変更ではない。全体の logger 設定を一時変更して並行リクエストのログを消すことはしない。
 - **検証する旅程**: 隔離した保存済み / フォームの両 API に、OpenAI / Ollama 互換の fake HTTP 応答を通す。ダミー資格情報と未知の機密マーカーの反射、3xx/400/401/403/404/405/429/5xx・その他ステータスの固定文、実 validator の診断到達と不正 URL の秘密非反射、接続・通信・JSON 解析・予期しない例外を確認する。本物の資格情報、外部サーバー、本番ペルソナは使わない。実ブラウザ表示は 2026-10-08 に隔離環境の画面で確認した (作成フォームと保存済みの編集画面)。実プロバイダへの疎通は別の実機確認とする。
 

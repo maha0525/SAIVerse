@@ -14,13 +14,13 @@
 
 基準定義は `scripts/searxng_pin.json`。取得は Git の有無によらず、完全な SHA を指定した公式 ZIP に一本化した。初回採用コミットは `ff8f5ddcc9f2c58d8b0276ec030f6a3adfa17525`、追加する tzdata は本体と同じ `2025.3`。上流の requirements.txt を使い、Windows 用の pwd と URL パス区切りの互換処理を施す。全推移依存を固定した lockfile を新設したものではない。
 
-既存のソースは破棄・上書きせず、コミット別の管理ディレクトリを使う。既存 venv の導入先が違う場合は、セットアップで固定版へ切り替える。ユーザーの設定・エンジン選択は従来の保存先を使い続ける。起動時は完了記録と実際の依存を確認し、不足時はセットアップを実行する。SAIVerse の更新のときも、`update_engine.py` の `update_dependencies` が同じ確認とセットアップを行う。画面の「Update」ボタンの更新では、その前に SearXNG のサーバーを止め、終わったら起動し直す (2026-10-23、[update_completes_with_new_code.md](update_completes_with_new_code.md))。別の Python の系列で作られた venv は退避して作り直し、失敗したら退避した venv を元に戻す。セットアップの失敗は SAIVerse のフォルダの `.searxng_setup_failed.json` に書き、本体の画面のバナーに出す (次の成功で消える。[dependency_management.md](dependency_management.md) §2-7)。退避の直後に窓を閉じるなどで止まり、退避先の記録 (`.setup_in_progress/searxng-venv.json`) だけが残ったときも、起動時のバナーに出し、次の更新・start.bat での起動が本体の Python で入れ直しを引き継ぐ (2026-10-23)。
+既存のソースは破棄・上書きせず、コミット別の管理ディレクトリを使う。既存 venv の導入先が違う場合は、セットアップで固定版へ切り替える。ユーザーの設定・エンジン選択は従来の保存先を使い続ける。起動時は完了記録と実際の依存を確認し、不足時はセットアップを実行する。SAIVerse の更新のときも、`update_engine.py` の `update_dependencies` が同じ確認とセットアップを行う。画面の「Update」ボタンの更新では、その前に SearXNG のサーバーを止め、終わったら起動し直す (2026-10-23、[update_completes_with_new_code.md](update_completes_with_new_code.md))。別の Python の系列で作られた venv は退避して作り直し、失敗したら退避した venv を元に戻す。セットアップの失敗は SAIVerse のフォルダの `.searxng_setup_failed.json` に書き、本体の画面のバナーに出す (次の成功で消える。[dependency_management.md](dependency_management.md) §2-7)。退避の直後にウィンドウを閉じるなどで止まり、退避先の記録 (`.setup_in_progress/searxng-venv.json`) だけが残ったときも、起動時のバナーに出し、次の更新・start.bat での起動が本体の Python で入れ直しを引き継ぐ (2026-10-23)。
 
 ### 依存の下限の上書き (2026-10-22)
 
 上流の requirements.txt は、pip install の前に `searxng_install.py` の `prepare_requirements()` が書き換える。`REQUIREMENT_FLOORS` の各パッケージについて、その行を `名前>=下限` に置き換え、行が無ければ末尾に足す。二回適用しても結果は変わらず、書き込みは一時ファイルから `os.replace` で差し替える。SearXNG の setup.py は requirements.txt から install_requires を作るので、`pip install -e` のメタデータにも同じ下限が入り、最後の `pip check` と食い違わない。
 
-- certifi は `>=2026.10.19`。コミット `ff8f5ddcc` は `certifi==2026.7.22` を固定していて、鍵漏えいで外された emSign のルート CA (GHSA-6q48-6c7w-9gw2) をまだ信頼する。SSL_CERT_FILE などの指定が無いとき、curl_cffi は外部の検索エンジンへの TLS 接続を certifi の CA で検証する。
+- certifi は `>=2026.10.19`。コミット `ff8f5ddcc` は `certifi==2026.7.22` を固定していて、秘密鍵の漏えいで外された emSign のルート CA (GHSA-6q48-6c7w-9gw2) をまだ信頼する。SSL_CERT_FILE などの指定が無いとき、curl_cffi は外部の検索エンジンへの TLS 接続を certifi の CA で検証する。
 - anyio は `>=4.14.2` (CVE-2026-63374、TLS の証明書なりすまし)。コミット `ff8f5ddcc` は anyio を要求しないが、古い SearXNG ソースから最初に導入した venv には httpx と anyio が残る (pip install -r は既存のパッケージを消さない) ので、その残りを引き上げる。
 
 この上書きは `installer_revision` を `2` に上げて入れた。完了記録の `installer_revision` が一致しない既存の導入は、次の setup・起動で依存を入れ直す。`searxng_pin.json` のコミット自身が修正済みの版を要求するようになったら、その項目を `REQUIREMENT_FLOORS` から外す (2026-10-22 時点で上流 master も certifi 2026.7.22 のまま)。
@@ -64,7 +64,7 @@ OS の証明書ストアが空の macOS (python.org 版 Python の既知の挙�
 
 ## 経緯
 
-最初の HTTP 試験で CSS が404になり、ファイルの存在を確かめる前に「ZIPに配布CSSがない」と進捗で述べた。実ファイルとHTMLのURLを照合するとCSSは存在し、Windowsの `\\` を含む資源一覧と `/` のURLの比較が不一致になることが原因だった。ファイル不足という説明は訂正し、列挙側を POSIX 形式に統一した同じ版で実HTTPの200を確認した。HTTPステータスだけを特定の原因の証拠にせず、生成したURLと配置先を照合する。
+最初の HTTP 試験で CSS が404になり、ファイルの存在を確かめる前に「ZIPに配布CSSがない」と進捗で述べた。実ファイルとHTMLのURLを照合するとCSSは存在し、Windowsの `\\` を含むリソース一覧と `/` のURLの比較が不一致になることが原因だった。ファイル不足という説明は訂正し、列挙側を POSIX 形式に統一した同じ版で実HTTPの200を確認した。HTTPステータスだけを特定の原因の証拠にせず、生成したURLと配置先を照合する。
 
 ## 今回の対象外
 

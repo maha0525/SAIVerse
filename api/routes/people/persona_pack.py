@@ -15,8 +15,8 @@
 - ``POST /persona-pack/import-new``                  — 新しいペルソナを作って取り込む (mode="new")。
 
 見比べも適用も ``/api/`` の下なので、Next.js の中継の無活動の上限は
-frontend/next.config.ts の ``experimental.proxyTimeout`` (1 時間) に従う。取り込みの口と同じく、
-返事の最初のバイトまで黙っていても 30 秒では切られない。
+frontend/next.config.ts の ``experimental.proxyTimeout`` (1 時間) に従う。取り込み用エンドポイントと同じく、
+レスポンスの最初のバイトを返すまで無応答でも 30 秒では切られない。
 
 取り込みは同期で行い、結果の内訳 (PersonaPackImportResult) を JSON で返す。
 合流と新規作成は、ペルソナを問わずプロセス内で一度に一つだけ走らせる (_claim_import)。

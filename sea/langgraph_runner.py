@@ -130,9 +130,9 @@ def compile_playbook(
         logger.debug("[langgraph] Compiling playbook '%s' with %d nodes", playbook.name, len(playbook.nodes))
 
         # 書き込み時の機械刻印 (sea/message_stamp.py): state["last"] を生成以外の
-        # 本文に書き換えうるノードは、終わった後に刻印の材料を落とすよう包んで
-        # 登録する。経路ごとに落とす書き方だと早期 return で落とし忘れるので、
-        # ノードを登録するこの一か所で包む。
+        # 本文に書き換えうるノードは、終わった後に刻印用のデータをクリアするよう
+        # ラップして登録する。経路ごとにクリアする書き方だと早期 return で消し忘れるので、
+        # ノードを登録するこの一か所でラップする。
         def _add_node(node_def: Any, node_fn: Callable[[dict], Any]) -> None:
             if _may_rewrite_last_with_non_generated_text(node_def):
                 node_fn = _drop_stamp_material_after(node_fn)

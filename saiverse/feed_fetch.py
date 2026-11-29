@@ -9,7 +9,7 @@ feedparser で解消し、エントリを guid / title / summary / link / publis
   ユーザーが与えた site_url 起点のみ — 記事の中身等が購読先を注入する経路は
   作らない (intent 不変条件 5)
 
-DB やマネージャには依存しない。永続化・配送は saiverse/feed_manager.py が担う。
+DB やマネージャには依存しない。永続化・配信は saiverse/feed_manager.py が担う。
 """
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ import feedparser
 import requests
 # HTML autodiscovery (discover_feed) 用。モジュール先頭で import する理由:
 # 関数内 import だと依存欠落 (clean install で beautifulsoup4 が無い) が
-# discovery の広い except に吸われて黙って死ぬ — import 時に騒がしく失敗させる。
+# discovery の広い except に吸われてエラーを出さずに失敗する — import 時に明示的に失敗させる。
 from bs4 import BeautifulSoup
 
 LOGGER = logging.getLogger(__name__)
@@ -75,7 +75,7 @@ _SUMMARY_MAX_CHARS = 5000
 _LINK_MAX_CHARS = 512  # DB 列 FeedItem.LINK の宣言長 String(512) と一致させる
 # guid の上限 (DB 列 feed_item.GUID の宣言長 String(512) と揃える)。guid は
 # 重複判定キーなので切り詰めではなくハッシュ置換 (_entry_guid 参照) — 末尾を
-# 落とすと別記事同士が同一 guid に潰れる。
+# 切り詰めると別記事同士が同一 guid として同一視されてしまう。
 _GUID_MAX_CHARS = 512
 
 # discover_feed が返す候補タイトルの上限。HTML の <link title=...> は外部入力で
@@ -466,7 +466,7 @@ def _safe_link(raw: str) -> str:
 
     フィードは外部入力であり、link は最終的に UI の href とペルソナへの
     提示テキストに流れる。javascript: / data: 等のスキームをここ (供給側の
-    正規化) で落とす — 下流の表示層それぞれに検証を散らさない。
+    正規化) で除外する — 下流の表示層それぞれに検証を散らさない。
 
     urlparse が解釈できない悪性リンク (不正な IPv6 ブラケット等で ValueError)
     も空文字に無害化する — 記事 1 件の壊れた link でフィード全体の取得を
@@ -645,12 +645,12 @@ def _probe_feed_url(url: str, timeout_s: int, deadline: float) -> bool:
     """URL がフィードらしいか、先頭バイトだけ読んで確認する。
 
     候補固有の失敗 (network / http_error / not_a_feed / forbidden_url) は
-    「フィードではない」= False に落とす。ただし予算切れ (kind="timeout") は
-    この候補の性質でなく探索全体の中断なので再送出する — False に丸めると
+    「フィードではない」= False として扱う。ただし予算切れ (kind="timeout") は
+    この候補の性質でなく探索全体の中断なので再送出する — False として扱うと
     discover_feed が「候補なし」を返し、API 層で 422 (サイトにフィードなし)
-    に化けてしまう。requests 層の Timeout (iter_content 中の ReadTimeout 等)
+    として返ってしまう。requests 層の Timeout (iter_content 中の ReadTimeout 等)
     も同じ理由で timeout として再送出する — 汎用 RequestException に吸わせて
-    False に丸めない。SSRF ガード・リダイレクト再検査は _checked_get 側。
+    False にフォールバックしない。SSRF ガード・リダイレクト再検査は _checked_get 側。
     """
     try:
         response, _final_url = _checked_get(

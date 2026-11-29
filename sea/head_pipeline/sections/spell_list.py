@@ -341,9 +341,9 @@ class SpellListSection:
         # 効かせる — 再起動後まだ一度も Pulse していないペルソナのコンテキスト
         # プレビューが、未取得のツールを「使えなくなりました」と偽表示した
         # (実機所見、docs/issues/perception_state_pushed_at_event_time.md)。
-        # 実 Pulse への影響: 頭の取得が成功した回は名前が登録簿にあるので除外は
-        # 不発で、本物の剥奪はそのまま出る。取得が失敗した回は §I「fetch 失敗の
-        # 扱い (失敗 ≠ 消滅)」が直前の一覧を維持して剥奪を発火させない側で既に
+        # 実 Pulse への影響: 開始時の取得が成功した回は名前が登録簿にあるので除外は
+        # 働かず、本物の剥奪はそのまま出る。取得が失敗した回は §I「fetch 失敗の
+        # 扱い (失敗 ≠ 消滅)」が直前の一覧を維持して剥奪を発生させない側で既に
         # 守っているので、ここの除外と役割が重ならない。
         registered_names = new.registered_names
         if registered_names is None:

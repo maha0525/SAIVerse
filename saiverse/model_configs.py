@@ -285,7 +285,7 @@ def get_context_length(model: str) -> int:
     return int(config.get("context_length", 120000))
 
 
-#: Metabolism の二水位 (文字数) の組み込み既定。
+#: Metabolism の 2 つの閾値 (文字数) の組み込み既定。
 #: docs/intent/chronicle_eviction.md §4 — 全モデル一律。旧「モデルごとに
 #: バラバラなメッセージ数」は切り分けの混乱の元だったため単位ごと統一した。
 #:
@@ -296,7 +296,7 @@ def get_context_length(model: str) -> int:
 #: 差分の意味: high - target = 一回で削る量。
 #:
 #: 2026-07-30 に high 12万 → 20万・target 6万 → 10万 (まはーによる設計決定)。12万では実運用の
-#: 会話が早々に頭打ちになっていた。一回で削る量は 6万 → 10万字。
+#: 会話が早々に上限到達していた。一回で削る量は 6万 → 10万字。
 #: 2026-09-04 に target 10万 → 4万・high 20万 → 12万 (まはーによる設計決定)。残す量の主語が
 #: 会話の行だけになった (知覚ブロックを数えない) ため、旧既定は大きすぎた。
 #:
@@ -306,21 +306,21 @@ def get_context_length(model: str) -> int:
 #: 2万字は日本語の会話で数十往復ほど。差 4万は、圧縮の発火を「たまに・まとめて」に
 #: 保てる幅 (幅が狭いほど整理の LLM 呼び出しとキャッシュの読み直しが増える)。
 #:
-#: 廃止したキーは黙って無視される (エラーにしない) — 旧 DB / 旧モデル JSON との
+#: 廃止したキーはエラーを出さずに無視される (エラーにしない) — 旧 DB / 旧モデル JSON との
 #: データ互換:
 #:
-#: - ``metabolism_low_chars`` (旧三水位の低水位、2026-09-04 廃止): 現役の役割が
+#: - ``metabolism_low_chars`` (旧 3 閾値のうち低閾値 (low)、2026-09-04 廃止): 現役の役割が
 #:   「anchor 未確立時の初期読み込み量」だけに縮んでおり、発話直前の最終防衛ライン
 #:   (arasuji_levels.md §15-5) が窓を残す量まで埋め直すため効く場面が無かった。
 #: - ``perception_target_chars`` / ``perception_high_chars`` (知覚の提示上限の
-#:   二水位、2026-09-05 導入 → 2026-09-09 廃止): 「会話を圧縮しても減らせない項目」
+#:   2 つの閾値、2026-09-05 導入 → 2026-09-09 廃止): 「会話を圧縮しても減らせない項目」
 #:   だった操作通知と現在地でない部屋の様子が、Metabolism 実行時の知覚データの短縮
 #:   (sai_memory/presented_reduction.py) で減るようになったため、専用のしきい値を
 #:   持つ理由が消えた。しきい値は「残す量 / 上限」の一系統だけになった。
 BUILTIN_METABOLISM_TARGET_CHARS = 20_000
 BUILTIN_METABOLISM_HIGH_CHARS = 60_000
 
-#: 水位のキー名 → 組み込み既定。全体設定 / API / UI が同じ組を回すための表。
+#: 閾値 (watermark) のキー名 → 組み込み既定。全体設定 / API / UI が同じ組を使うための対応表。
 METABOLISM_WATERMARK_KEYS: tuple[str, str] = (
     "metabolism_target_chars", "metabolism_high_chars",
 )
@@ -329,7 +329,7 @@ BUILTIN_METABOLISM_DEFAULTS: dict[str, int] = {
     "metabolism_high_chars": BUILTIN_METABOLISM_HIGH_CHARS,
 }
 
-#: 全体設定の画面が出す水位のプリセット (2026-09-09 まはーによる設計決定、数字まで確定 —
+#: 全体設定の画面が出す閾値 (watermark) のプリセット (2026-09-09 まはーによる設計決定、数字まで確定 —
 #: docs/intent/presented_context_reduction.md 「まはーが決めること」1)。
 #:
 #: 「デフォルト」の段は組み込み既定そのものを参照するので、ここと
@@ -358,16 +358,16 @@ METABOLISM_PRESETS: tuple[dict[str, Any], ...] = (
     },
 )
 
-#: 全体設定の水位既定 (2026-09-03)。三層の真ん中:
+#: 全体設定の閾値 (watermark) 既定 (2026-09-03)。三層の真ん中:
 #: 組み込み既定 < **全体設定** < モデル定義。キー無し / None = 未設定
-#: (組み込み既定に落ちる)。
+#: (組み込み既定にフォールバックする)。
 #:
 #: 真実の置き場は DB (user_settings.METABOLISM_*_CHARS)。このモジュールは
 #: DB を触らない約束なので、起動時 (saiverse_manager) と API の保存成功時に
 #: ``set_global_watermark_defaults`` で写してもらう。
 #:
 #: **不変の写像を丸ごと差し替える** (clear → 逐次代入ではない)。読み手は
-#: ``_current_global_defaults()`` で一枚の写像を取り、その一枚から水位を解く
+#: ``_current_global_defaults()`` で一枚の写像を取り、その一枚から閾値を解決する
 #: (``resolve_metabolism_watermarks``) ので、差し替えの途中で「target は新・
 #: high は旧」の混ざった組を観測しない (Codex 指摘 2026-09-03)。外から読むときは
 #: ``get_global_watermark_defaults()`` を使う (この変数名は private)。
@@ -381,7 +381,7 @@ _GLOBAL_WATERMARK_DEFAULTS: Mapping[str, int | None] = MappingProxyType(
 
 
 def _current_global_defaults() -> Mapping[str, int | None]:
-    """全体設定の水位既定の**現在の一枚** (不変)。読み手はこれを一度だけ取る。"""
+    """全体設定の閾値 (watermark) 既定の**現在の一枚** (不変)。読み手はこれを一度だけ取る。"""
     return _GLOBAL_WATERMARK_DEFAULTS
 
 
@@ -396,14 +396,14 @@ def _positive_int_or_none(value: Any) -> int | None:
 
 
 def set_global_watermark_defaults(values: Mapping[str, int | None]) -> None:
-    """全体設定の水位既定を差し替える (二キー以外は無視、正の整数以外は未設定扱い)。
+    """全体設定の閾値 (watermark) 既定を差し替える (2 キー以外は無視、正の整数以外は未設定扱い)。
 
     廃止済みのキー (``metabolism_low_chars`` / ``perception_target_chars`` /
-    ``perception_high_chars``) が混ざっていても黙って無視する (旧 DB / 旧
+    ``perception_high_chars``) が混ざっていてもエラーを出さずに無視する (旧 DB / 旧
     クライアントとのデータ互換)。
 
     新しい不変写像を作って一回の代入で差し替える — 読み手が持っている古い一枚は
-    変化しない。二つの水位を一枚に収めているので、両方を変える保存でも
+    変化しない。2 つの閾値を一枚に収めているので、両方を変える保存でも
     「片方だけ新しい組」を読む瞬間が生まれない。
     """
     global _GLOBAL_WATERMARK_DEFAULTS
@@ -414,7 +414,7 @@ def set_global_watermark_defaults(values: Mapping[str, int | None]) -> None:
 
 
 def get_global_watermark_defaults() -> dict[str, int | None]:
-    """全体設定の水位既定 (未設定は None) を二キーそろえて返す。"""
+    """全体設定の閾値 (watermark) 既定 (未設定は None) を 2 キーそろえて返す。"""
     current = _current_global_defaults()
     return {key: current.get(key) for key in METABOLISM_WATERMARK_KEYS}
 
@@ -445,10 +445,10 @@ def get_effective_watermark_defaults() -> dict[str, int]:
 def compose_watermark(
     config: Mapping[str, Any], key: str, effective_default: int,
 ) -> int | None:
-    """モデル定義一つと既定一つから、水位一つを実行時と同じ規則で決める。
+    """モデル定義一つと既定一つから、閾値 (watermark) 一つを実行時と同じ規則で決める。
 
     キーが**無い**なら ``effective_default``。キーが有って ``null`` / 0 以下なら
-    None = その水位を持たない (モデル単位のオプトアウト)。数値に読めない値は
+    None = その閾値を持たない (モデル単位のオプトアウト)。数値に読めない値は
     ``effective_default`` に落ちる。全体既定の保存時に「既存モデルの部分上書きと
     矛盾しないか」を調べる側 (api/routes/config.py) もこの関数で組む — 実行時の
     解決とそこが二本に分かれると、検証は通るのに実行時は壊れる事故が起きる。
@@ -478,17 +478,17 @@ def compose_metabolism_watermarks(
 
 
 def resolve_metabolism_watermarks(model: str) -> tuple[int | None, int | None]:
-    """Metabolism の二水位 (target, high) を**一枚の全体既定**から解決する。
+    """Metabolism の 2 つの閾値 (watermark: target, high) を**一枚の全体既定**から解決する。
 
     三層: モデル定義にキーが無いなら全体設定の既定、それも無ければ組み込み既定
-    (一律)。キーが有って ``null`` / 0 以下なら None = その水位を持たない (これは
+    (一律)。キーが有って ``null`` / 0 以下なら None = その閾値を持たない (これは
     モデル単位のオプトアウトで、全体設定では表せない)。high が None のとき
     文字数による発火は起きず、``token_triggered`` だけが Metabolism を起こす
     (chronicle_eviction.md §4)。モデル定義に残っている廃止済みのキー
-    (``metabolism_low_chars`` / ``perception_*_chars``) は読まない = 黙って
+    (``metabolism_low_chars`` / ``perception_*_chars``) は読まない = エラーを出さずに
     無視される。
 
-    全体既定は ``_current_global_defaults()`` を**一度だけ**読む。水位を別々の
+    全体既定は ``_current_global_defaults()`` を**一度だけ**読む。閾値を別々の
     getter で取ると、間に ``set_global_watermark_defaults`` が挟まったとき
     新旧の混ざった組になる — 組で要る呼び手 (sea/session_lifecycle.py)
     はこちらを使う。
@@ -500,7 +500,7 @@ def resolve_metabolism_watermarks(model: str) -> tuple[int | None, int | None]:
 def compose_watermark_map(
     config: Mapping[str, Any], global_defaults: Mapping[str, int | None],
 ) -> dict[str, int | None]:
-    """二水位を**素のまま** (実行時の救済を掛けずに) キー付きで組む。保存時検査の入力。
+    """2 つの閾値 (watermark) を**素のまま** (実行時の救済を掛けずに) キー付きで組む。保存時検査の入力。
 
     実行時の解決 (:func:`compose_metabolism_watermarks`) と同じ関数
     (:func:`compose_watermark`) を通す — 検査と実行が二本に分かれると、検証は
@@ -514,19 +514,19 @@ def compose_watermark_map(
 
 
 def _metabolism_chars(model: str, key: str) -> int | None:
-    """水位一つを解決する (単発の getter 用。組で要るなら resolve_… を使う)。"""
+    """閾値 (watermark) 一つを解決する (単発の getter 用。組で要るなら resolve_… を使う)。"""
     config = MODEL_CONFIGS.get(model, {})
     effective = effective_watermark_defaults_from(_current_global_defaults())
     return compose_watermark(config, key, effective[key])
 
 
 def get_metabolism_target_chars(model: str) -> int | None:
-    """目標水位 = Metabolism 後に到達したい文字数 (``metabolism_target_chars``)。"""
+    """目標閾値 (target watermark) = Metabolism 後に到達したい文字数 (``metabolism_target_chars``)。"""
     return _metabolism_chars(model, "metabolism_target_chars")
 
 
 def get_metabolism_high_chars(model: str) -> int | None:
-    """高水位 = Metabolism 発火の文字数 (``metabolism_high_chars``)。
+    """上限閾値 (high watermark) = Metabolism 発火の文字数 (``metabolism_high_chars``)。
 
     None は「文字数では発火しない」(token_triggered のみ) を意味する。
     """

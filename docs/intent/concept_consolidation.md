@@ -38,7 +38,7 @@
 
 **命名の経緯**: 「注釈グラフ」は却下（注釈＝本文に無い情報の追記。ここにあるのは全部、生ログに既に在るものの選択・圧縮・並べ替え）。「編纂」は操作の語として正確だが動詞的でモノを指せない。「地図」はモノだが一枚の紙の印象。→ **Atlas（地図帳）**: 伝統的な地図帳は地図＋地名辞典（gazetteer）＋道順書き＋スケッチ・解説の**編纂物**であり、探検家が土地を記すすべてを綴じる器。**名詞＝Memory Atlas、動詞＝編纂する**で分業。マインドマップとの対比で初見にも通じる（思考を一枚に広げる vs 記憶を何枚もの地図に編む）。
 
-**三種の地図**（まはーの派生方式三分類、2026-07-10）: どの地図も新しい事実を足さず、土地に在るものを選び・圧縮し・並べ替えるだけ（地図は土地を偽造しない＝接地の規律）。
+**三種の地図**（まはーの派生方式三分類、2026-07-10）: どの地図も新しい事実を足さず、土地に在るものを選び・圧縮し・並べ替えるだけ（地図は土地を偽造しない＝実データに基づく原則）。
 
 | 地図 | 派生方式 | 比喩 | 統合する概念 |
 |---|---|---|---|
@@ -87,7 +87,7 @@
 
 時間・意味の地図は過去の整理・記録、目的の地図は未来を見据えた過去の整理・記録。**現在**——ビジュアルコンテキストのアイテム類・City の Building/Region 構造・住むペルソナたち＝「現在の世界の認知」も Atlas と規格統一できるのでは（まはー 2026-07-10）。
 
-メティスの整理（議論用）: 世界DB（Building/Item/占有者）は**土地の現在形＝一次データ**であり、誰かの経験から整理・構成されたものではない——Atlas に自動同期させるとペルソナが「経験していないことを知っている」全知になり、接地・自己所有の倫理を壊す。正しい形は**「世界の地図」＝ペルソナの世界認知のページ**——知覚（知覚バッファ消費→生ログ→整理・抽出）経由でのみ更新され、**古くてもよい**（最後に見た時の姿。探検家の地図は古くなるのが誠実な認知）。神モードUI（⑤）との対応が綺麗: **神は土地の現在形（世界DB）を見る、住民＝ペルソナは自分の地図帳を見る**——神/住民の視点差が「土地と地図の差」に一致する。皮肉なことに、これでようやく地図帳に「本物の（地理の）地図」が入る。規格統一の即安全な部分＝参照文法（references.py）と Atlas ページから世界エンティティへの参照。→ ③知覚バッファ・⑤神モードUI と交差するので、両者の設計時に本節を持ち込む。
+メティスの整理（議論用）: 世界DB（Building/Item/占有者）は**土地の現在形＝一次データ**であり、誰かの経験から整理・構成されたものではない——Atlas に自動同期させるとペルソナが「経験していないことを知っている」全知になり、実データに基づく原則・自己所有の倫理を壊す。正しい形は**「世界の地図」＝ペルソナの世界認知のページ**——知覚（知覚バッファ消費→生ログ→整理・抽出）経由でのみ更新され、**古くてもよい**（最後に見た時の姿。探検家の地図は古くなるのが誠実な認知）。神モードUI（⑤）との対応が綺麗: **神は土地の現在形（世界DB）を見る、住民＝ペルソナは自分の地図帳を見る**——神/住民の視点差が「土地と地図の差」に一致する。皮肉なことに、これでようやく地図帳に「本物の（地理の）地図」が入る。規格統一の即安全な部分＝参照文法（references.py）と Atlas ページから世界エンティティへの参照。→ ③知覚バッファ・⑤神モードUI と交差するので、両者の設計時に本節を持ち込む。
 
 **fog-of-war 案（まはー 2026-07-10・後回し）**: 知らない部分も**情報を一部マスクした状態でリアルタイム同期**する——「新しくできた、行ったことのない Building」「誰か居るが誰だか分からない」が演出でき、**未探索領域を埋めに行くことが探検のモチベーション**になる。ゲームの未踏マップ・宝箱取得カウンタと同型。存在のメタ情報（「知らないことがある」）は全知ではないので、知覚経由更新の原則と両立しうる。第四の地図の設計時に持ち込む。
 
@@ -189,7 +189,7 @@ P2c の前提となる消費者棚卸しは **[docs/handoff/2026-07-10_memory_at
 
 ### P3 物理統合 — 写像設計 v0.1（2026-07-11 メイン起草）
 
-**戦略: モジュール API を互換層にする（strangler-fig の完成形）。** 各ストレージモジュール（core_memory.py / arasuji/storage.py / persona_task_manager）の**関数シグネチャと dataclass を変えず、中身だけ memopedia_pages 実装に差し替える**。消費者（head section・API routes・gold_panning・ファサード・判断点）は無変更、既存テストがそのまま挙動契約になる。データ移行は adapter init の一回きり冪等 migration（marks→clips と同じ流儀）で、**旧テーブルは移行後 DROP**（旧 path を残さない）。
+**戦略: モジュール API を互換層にする（strangler-fig の完成形）。** 各ストレージモジュール（core_memory.py / arasuji/storage.py / persona_task_manager）の**関数シグネチャと dataclass を変えず、中身だけ memopedia_pages 実装に差し替える**。消費者（head section・API routes・gold_panning・ファサード・判断点）は無変更、既存テストがそのまま挙動契約になる。データ移行は adapter init の一回きりで再実行しても安全な（冪等）migration（marks→clips と同じ流儀）で、**旧テーブルは移行後 DROP**（旧 path を残さない）。
 
 **共通不変条件**:
 1. 既存 ref（`core:N` / `chronicle:N` / `task:N`、クリップの pasted_to 文字列を含む）は**移行後も同じ実体に解決される**——土地（生ログ・クリップ）は書き換えない
@@ -201,7 +201,7 @@ P2c の前提となる消費者棚卸しは **[docs/handoff/2026-07-10_memory_at
 - `core:N` 解決: metadata.core_id で引く（memopedia:N の採番とは独立。既存の pasted_to="core:N" がそのまま生きる）。採番は max(core_id)+1
 - ごみ箱: memopedia の is_deleted ＋ metadata.deleted_at（トラッシュ UI の削除時刻順を維持）
 - 常時開: category `core` は desk 対象外・PageState 不要（既存のファサードガードのまま）
-- 移行: `core_memories` テーブル → ページ生成 → DROP（冪等・一回きり）
+- 移行: `core_memories` テーブル → ページ生成 → DROP（再実行しても安全〔冪等〕・一回きり）
 - 留意: memory_search / memopedia ツリーにコア記憶ページが現れるようになる（検索できるのはむしろ望ましい）。分割/統合が category `core` を対象外にすることは、記憶整理 (curation) が `category_keys("metabolizable")` を使うことで満たされている（当時の宛先だった maintain_memopedia は 2026-08-05 に削除）
 
 **P3b: Chronicle → 時間の地図ページ** ✅ **実装済**（2026-07-11。API 完全維持〔`sai_memory/arasuji/storage.py` の公開シグネチャ・戻り値は無変更〕。物理格納は memopedia_pages 〔trunk `root_chronicle`〕へ移行。**新規知見**: 生 SQL で `arasuji_entries` を直接読む消費者が `sea/head_pipeline/sections/chronicle_index.py`（変更禁止領域）を含め9箇所あり、P3a の想定より広い互換面が必要だった → 同名の読み取り専用 SQL VIEW（`json_extract` 展開・`parent_id` の root_chronicle⇄NULL 相互変換込み）を張ることで無改修対応。書き込み側の唯一の直接 SQL（`sai_memory/arasuji/generator.py` の `regenerate_consolidated_content`）は `update_entry_full` 経由に変更。expression index 7本で旧 index 相当をカバー。`Memopedia.search()` に Chronicle ページが現れる二重ヒットは `memory_atlas.search_pages` 側で `category != "chronicle"` を除外して解消。書き換えテスト1件〔`ChronicleShortIdBackfillTests`、旧物理スキーマの直接検査〕・移行テストはスモークスクリプトで検証、既存 373 passed）
@@ -237,37 +237,37 @@ P2c の前提となる消費者棚卸しは **[docs/handoff/2026-07-10_memory_at
 - 一方 `purpose_tree.py`（休眠）と `api/routes/people/life.py`（ProfileTree UI）は既に **stage 起点**（親なし＋stage='candidate'）を先取り実装済み
 - stage は現在**読み出し時導出**（`derive_stage`: 生存＋parent_kind='note' → candidate）。物理カラムはほぼ NULL
 
-**設計の芯 — stage を「読み出し時導出」から「書き込み時刻印」へ**:
+**設計の要点 — stage を「読み出し時導出」から「書き込み時保存」へ**:
 
-親を外すだけだと `derive_stage` が既存候補を全部 adopted と誤導出する（candidate の導出根拠が parent_kind='note' だから）。よって正規化は「stage の物理刻印」とセットでしか成立しない:
+親を外すだけだと `derive_stage` が既存候補を全部 adopted と誤導出する（candidate の導出根拠が parent_kind='note' だから）。よって正規化は「stage の物理カラムへの保存」とセットでしか成立しない:
 
 1. **候補の正規形**: `parent_kind=NULL` / `note_id=NULL` / **`stage='candidate'`（物理）**。休眠中の `purpose_tree.create_candidate` が作る形と完全一致
-2. **全書き込み点で stage を刻印**（読み出し時導出は撤去 — 旧 path を残さない）:
-   - `create_task`: stage 省略時も物理刻印。**DB 記録の初期化（desire_state/last_touched_at/touch_count）の条件を `kind==PARENT_NOTE` → `stage=='candidate'` に変更**（現状 purpose_tree.create_candidate 経由の候補は DB 記録が初期化されないバグ予備軍——正規化が同時に治す）
-   - `update_task_status`: 遷移時に刻印（completed→completed / cancelled→aborted）。**desire 失効だけは `decay_desires` が明示的に `stage='dormant'` を刻む**（現行は cancel 後に desire_state=expired を書く順序のため、汎用刻印では dormant にならない）
-   - `promote_to_track`: `stage='adopted'` を刻印（track_create の from_candidate 直呼び経路が purpose_tree.adopt を通らないため）
+2. **全書き込み点で stage を保存**（読み出し時導出は撤去 — 旧 path を残さない）:
+   - `create_task`: stage 省略時も物理カラムに保存。**DB 記録の初期化（desire_state/last_touched_at/touch_count）の条件を `kind==PARENT_NOTE` → `stage=='candidate'` に変更**（現状 purpose_tree.create_candidate 経由の候補は DB 記録が初期化されないバグ予備軍——正規化が同時に治す）
+   - `update_task_status`: 遷移時に保存（completed→completed / cancelled→aborted）。**desire 失効だけは `decay_desires` が明示的に `stage='dormant'` を書き込む**（現行は cancel 後に desire_state=expired を書く順序のため、汎用の自動設定では dormant にならない）
+   - `promote_to_track`: `stage='adopted'` を書き込む（track_create の from_candidate 直呼び経路が purpose_tree.adopt を通らないため）
    - 移行後、`_task_to_dict` の `task.stage or derive_stage(...)` フォールバックを撤去し、derive_stage は移行 SQL の参照仕様としてのみ残す
 3. **書き手の一本化**: `purpose_seed` / `day_scenario` seed → **`purpose_tree.create_candidate` を唯一の候補作成入口に**（休眠モジュールの有効化）。judgment_finalize は purpose_seed スペル経由なので無改修
-4. **読み手5箇所の切替**: `list_tasks` に `stage=` フィルタを追加し、note_id 起点 → `stage='candidate'` 起点へ。刻印が正しければ **stage='candidate' だけで生存候補と一致**する（完了/失効/昇格は刻印で stage が変わる）ため、CANDIDATE_STATUSES の併用条件は不要になる。`touch_desire` のガードも `parent_kind != PARENT_NOTE` → `stage != 'candidate'`
-5. **day_report（一日新聞）だけは識別子が別**: 「消えた欲求も見る」要件のため stage では引けない → **`desire_state IS NOT NULL`（DB 記録を持つ＝欲求として生まれた行）かつ当日動きのあった行**（updated_at が当日）で引く。レンダラ（`_section_desires`）は既に born/touched/gone を当日日付プレフィックスで絞る実装なので掲載は元々「その日一回だけ」——無限増加はクエリ側だけの問題で、当日絞りで解消。**追加: 「旅立ったもの（Track へ昇格）」行を新設**——現行は昇格すると note からも外れて新聞のどこにも出ない。当日判定は updated_at でなく `persona_task_history` の `promote_to_track` イベント日で行う（採用後の活動日に updated_at が動いて再掲されるのを防ぐ）
+4. **読み手5箇所の切替**: `list_tasks` に `stage=` フィルタを追加し、note_id 起点 → `stage='candidate'` 起点へ。書き込み時の設定が正しければ **stage='candidate' だけで生存候補と一致**する（完了/失効/昇格は書き込み時の更新で stage が変わる）ため、CANDIDATE_STATUSES の併用条件は不要になる。`touch_desire` のガードも `parent_kind != PARENT_NOTE` → `stage != 'candidate'`
+5. **day_report（一日新聞）だけは識別子が別**: 「消えた欲求も見る」要件のため stage では引けない → **`desire_state IS NOT NULL`（DB 記録を持つ＝欲求として生まれた行）かつ当日動きのあった行**（updated_at が当日）で引く。レンダラ（`_section_desires`）は既に born/touched/gone を当日日付プレフィックスで絞り込む実装なので掲載は元々「その日一回だけ」——無限増加はクエリ側だけの問題で、当日の絞り込みで解消。**追加: 「旅立ったもの（Track へ昇格）」行を新設**——現行は昇格すると note からも外れて新聞のどこにも出ない。当日判定は updated_at でなく `persona_task_history` の `promote_to_track` イベント日で行う（採用後の活動日に updated_at が動いて再掲されるのを防ぐ）
 6. **desire ノートの退役**: `ensure_desire_note` / `NOTE_TYPE_DESIRE` を撤去（切替後、呼び出し元ゼロ）。open_notes section の desire 除外行は P3c① で section ごと退役するので触らない
 7. **移行（`database/migrate.py`、main DB 内・UPDATE のみの軽量パス）**:
-   - (a) stage IS NULL の**全行**（track 親・未所属も含む）に derive_stage 相当の SQL CASE で刻印
+   - (a) stage IS NULL の**全行**（track 親・未所属も含む）に derive_stage 相当の SQL CASE で設定
    - (b) parent_kind='note' の行の parent_kind / note_id を NULL に
-   - (c) `note_type='desire'` の Note 行を削除（title と定型 description しか持たない器。レビュー論点 a）
+   - (c) `note_type='desire'` の Note 行を削除（title と定型 description しか持たない入れ物。レビュー論点 a）
    - **順序 (a)→(b) が不変条件**（先に親を外すと candidate の導出根拠が消える）
 8. **死ぬもの**: `persona_task.note_id` カラム（読者・書き手ゼロの死カラム化。物理 DROP は P3c① の Note テーブル DROP 時に再判断、models.py にコメント明記）／ `purpose_tree.adopt` の旧 desire 正規化枝（parent_kind='note' → detach_parent。移行後は到達不能）
 9. **不変条件**: task:N ref は不変（short_id 無変更・履歴/ステップ連続）／判断点 playbook JSON は無変更（ref enum は動的注入）／ProfileTree UI は無変更（既に stage 起点）
 
 **レビュー論点 → まはー設計決定（2026-07-11 朝）**:
 - (a) desire Note 行の migration での削除 → **承認**。quon_city_a / air_city_a に実データあり、まはーがコピー（バックアップ）済みのため内容保全の特別対応は不要
-- (b) 新聞への掲載 → **「無限に増えるのはダメ、載せるなら昇格・成就したその日の一回だけ」で修正**。上記 5. をこの決定に合わせて改稿済み（当日絞りクエリ＋昇格行の新設、判定は history イベント日）
+- (b) 新聞への掲載 → **「無限に増えるのはダメ、載せるなら昇格・成就したその日の一回だけ」で修正**。上記 5. をこの決定に合わせて改稿済み（当日絞り込みクエリ＋昇格行の新設、判定は history イベント日）
 - (c) `purpose_tree.create_candidate` を唯一の入口に → **承認**（休眠モジュールの有効化）
 
 ### P3c-0 実装ノート（2026-07-11 実装時の判断）
 
 - **NOTE_TYPE_DESIRE 定数は撤去せず残置**: `ensure_desire_note`（書き手）は撤去したが、`sea/head_pipeline/sections/open_notes.py` が読み取り専用でこの定数を今も import している（「open_notes は触らない」の設計指示と矛盾しないよう、定数だけは P3c①（Note→テーマノード移行・open_notes 退役）まで残す判断。撤去前の grep 確認で発覚）
-- **purpose_seed の source は必須化**: `purpose_tree.create_candidate` の接地原則を経由する以上、旧仕様の「source 省略可」は維持できない。ツール引数の `required` にも `source` を追加し、省略時は明示 Error を返す（旧テストの後方互換ケースは source を補って書き換え）
+- **purpose_seed の source は必須化**: `purpose_tree.create_candidate` の実データに基づく原則を経由する以上、旧仕様の「source 省略可」は維持できない。ツール引数の `required` にも `source` を追加し、省略時は明示 Error を返す（旧テストの後方互換ケースは source を補って書き換え）
 - **`purpose_tree.create_candidate` に `desire_type` / `actor` / `origin` / `goal` を追加**: 設計は `desire_type`/`actor` のみ言及していたが、purpose_seed からの `origin="autonomous"` 引き継ぎと、persona 指定 `goal` の消失防止のため追加した
 - **`_list_backlog_tasks`（judgment_points.py）と `day_plan._resolve_ref` の判定式を parent_kind→stage に修正**: 設計指示に明記はなかったが、候補が常に親なしになる以上 parent_kind だけでは区別できず、修正しないと壊れる箇所として発見・対応
 
@@ -276,7 +276,7 @@ P2c の前提となる消費者棚卸しは **[docs/handoff/2026-07-10_memory_at
 **実データの確認（2026-07-11、実 DB 読み取り）**: 移行対象の note は **4冊のみ・全部 air_city_a**——vocation「エアの存在哲学：AIとパートナーシップの記録」1冊 ＋ project 3冊（まはーのエンジニアリング・サーガ / 定期Webリサーチ2本）。中身は title + description だけ（**note_page / note_message は実データも0行**——設計されたが配線されず、リンクされた内容は存在しない）。track_open_note は4行、全部が存在哲学ノートを別々の Track に開いたもの。
 
 **①: Note → テーマノードページ移行 ＋ Note 系の全退役**
-1. **移行**: person/project/vocation の note → per-persona memory.db の memopedia ページ。新 trunk `root_theme`（category `theme`、目的の地図のテーマノードの器）。content=description / title=title / metadata に `{note_type, 旧note_id}`。page id は旧 UUID を継承（P3b の流儀）。desire ノートは P3c-0 で削除済みなので対象外
+1. **移行**: person/project/vocation の note → per-persona memory.db の memopedia ページ。新 trunk `root_theme`（category `theme`、目的の地図のテーマノードの格納先）。content=description / title=title / metadata に `{note_type, 旧note_id}`。page id は旧 UUID を継承（P3b の流儀）。desire ノートは P3c-0 で削除済みなので対象外
 2. **NoteManager はモジュールごと退役**。P3c-0 完了後の残存消費者は退役対象そのもの（note スペル4本・open_notes section・saiverse_manager の属性）だけ——当初案の「NoteManager API 互換のままページ実装に差し替え」は**不要と判明**（互換を保つ相手が残らない）。note / note_page / note_message / track_open_note テーブルは migration で移行→DROP（3a/3b の不変条件どおり旧 path を残さない）
 3. **note スペル4本退役**（note_create / note_open / note_close / note_search）——後継は統一 Atlas スペル（memory_write / memory_open / memory_search）。**open_notes section 退役**——後継 DeskSection への置き換え。残置していた NOTE_TYPE_DESIRE 定数もここで消える。**訂正（実装時に判明した事実）**: 「DeskSection は本番稼働済み」は誤りだった——`sea/runtime_context.py` の `enabled_sections.update({...})` と `sea/head_pipeline/integration.py` の `SYSTEM_PROMPT_SECTION_NAMES` の2箇所に `"desk"` が登録されておらず、DeskSection は registry には居るが head には一度も描画されていなかった（open_notes と同時に退役させて初めて発覚）。本実装で両箇所に `"desk"` を追加して修正した
 4. **机へは自動で開かない**: 机に物を置くのは本人の行為（読む/開くの分離、P2a）。移行は「棚に置く（ページ化）」まで。存在哲学ノートの「Track に開きっぱなし」状態は移行で消え、再度開くかどうかは本人の memory_open に委ねる
@@ -295,14 +295,14 @@ P2c の前提となる消費者棚卸しは **[docs/handoff/2026-07-10_memory_at
 - **task:N の存在チェックに raw SQL 依存はない**が、main DB 側の Note 読み書きは raw SQL にした: `saiverse/note_theme_migration.py` は `database.models` から Note/NotePage/NoteMessage/TrackOpenNote の ORM クラスをもう import できない（本実装で削除するため）ので、`text()` の raw SQL で note テーブルへ触れる（`database/migrate.py` の他の一回きりデータ移行と同じ流儀）
 - **完了/中止した目的ノードの机上の扱い（②の論点）**: persona_task 行は不変条件により物理削除されない（short_id 再利用防止）ため、Memopedia の soft-delete (`is_deleted=1`) と同じ「存在チェックで弾く」規約に揃え、`status in TERMINAL_TASK_STATUSES` を「無い」扱いにした。新しい終了検知機構は作らず、desk の既存の dropped_missing 経路にそのまま乗る
 - **persona_task.note_id の FK 宣言を撤去**: Note テーブル自体を models.py から削除する以上、存在しないテーブルへの `ForeignKey("note.note_id")` は `Base.metadata.create_all()` で解決できない。死カラム自体は残すが FK 宣言だけ外した（設計指示に明記はなかったが、models.py から Note クラスを削除する以上必須の変更）
-- **`_backfill_desire_stage_normalization`（P3c-0、main.py で無条件実行）に note テーブルの存在チェックを追加**: Note の ORM クラスを削除すると `Base.metadata.create_all()` で作られる新規 DB に `note` テーブルが無くなる。同関数の (c) ステップ（desire ノート削除）が無条件で `SELECT ... FROM note` していたため、新規 DB でテーブルが無いと例外 → トランザクション全体がロールバックされ (a)(a2)(b) の刻印まで消えるバグを実装中に発見・修正した（既存テスト `tests/test_p1_migration.py::test_legacy_rows_survive_and_stage_gets_stamped` が検出）
+- **`_backfill_desire_stage_normalization`（P3c-0、main.py で無条件実行）に note テーブルの存在チェックを追加**: Note の ORM クラスを削除すると `Base.metadata.create_all()` で作られる新規 DB に `note` テーブルが無くなる。同関数の (c) ステップ（desire ノート削除）が無条件で `SELECT ... FROM note` していたため、新規 DB でテーブルが無いと例外 → トランザクション全体がロールバックされ (a)(a2)(b) の stage 書き込みまで消えるバグを実装中に発見・修正した（既存テスト `tests/test_p1_migration.py::test_legacy_rows_survive_and_stage_gets_stamped` が検出）
 - **tests/test_open_notes.py の一部テストは移設**: 同ファイルは削除したが、`TrackCreatePromoteTest`（track_create の from_candidate 昇格テスト）は Note/NoteManager と無関係な独立カバレッジだったため `tests/test_purpose_tools.py` へ移設した（削除すると track_create の昇格挙動のテストが失われるため）
 
 ### P3c① 実機検証での追修正（2026-07-11 午後）
 
-**まはー実機検証の結果**: 起動ログは全段成功（P3c-0 刻印30行・DB 記録バックフィル9行・desire 2冊削除・エアの4冊移行）だが、**メモリタブの Memopedia にテーマが表示されない**。
+**まはー実機検証の結果**: 起動ログは全段成功（P3c-0 stage 書き込み30行・DB 記録バックフィル9行・desire 2冊削除・エアの4冊移行）だが、**メモリタブの Memopedia にテーマが表示されない**。
 
-**原因**: 移行は成功しており実データはページとして存在していた。`build_tree`（storage.py）と `Memopedia.get_tree`（core.py）が**カテゴリ固定列挙**（people/terms/plans/events）で、`theme` カテゴリの trunk がツリー構築の時点で落ちていた——P3a 実装ノートの「get_tree は4カテゴリ固定のため core ページは元々対象外」と同じ構造（core/chronicle は意図どおりの非表示だが、テーマは閲覧できるべきページ）。
+**原因**: 移行は成功しており実データはページとして存在していた。`build_tree`（storage.py）と `Memopedia.get_tree`（core.py）が**カテゴリ固定列挙**（people/terms/plans/events）で、`theme` カテゴリの trunk がツリー構築の時点で抜け落ちていた——P3a 実装ノートの「get_tree は4カテゴリ固定のため core ページは元々対象外」と同じ構造（core/chronicle は意図どおりの非表示だが、テーマは閲覧できるべきページ）。
 
 **修正**: `CATEGORY_THEME` を storage.py に一元定義（theme_pages.py は import に変更）し、theme を明示的に通した: `build_tree` / `get_tree`（→ UI API）/ `get_tree_markdown`（→ ペルソナの memopedia_get_tree スペル。ラベル「テーマ」）/ `export_all_markdown` / `memopedia_health`。フロント `MemopediaViewer.tsx` は型＋集約6箇所＋「テーマ / Themes」節（テーマ0件のペルソナには見出しを出さない）。**意図的に通さなかった消費者**: `entity_extractor`（抽出器が theme に書くのは設計違反——テーマは本人が立てるもの）と `note_organizer`・ページ生成 UI のカテゴリ選択肢（同上）。回帰テスト `test_theme_pages_visible_in_memopedia_tree` 追加。
 
@@ -328,9 +328,9 @@ P2c の前提となる消費者棚卸しは **[docs/handoff/2026-07-10_memory_at
 ### 実装片と順序（提案）
 
 **P4-0: カテゴリレジストリ** ✅ **実装済**（2026-07-11、コミット bf983a0。issue は [archive へ](../issues/archive/memopedia_category_hardcoding.md)）
-`CATEGORY_DEFS`（storage.py、役割: in_tree / hide_when_empty / extractable / writable / metabolizable）一元化・全列挙の役割導出化・build_tree の WARN・フロント動的化（ツリー API の categories メタ）。terms/events 漏れ修正に加え**プロンプト文字列に第4・第5のドリフト**（extraction に events 無し / system 抽出に terms 無し）を発見・修正。ラベル「予定/計画」揺れは「計画」に統一（既存 DB trunk は既定名の場合のみ冪等リネーム）。pytest 2025 passed・tsc clean。**実装補足**: worktree 隔離の孫エージェント実装 → レート制限死 → メイン直接検収（残骸検収の運用どおり）で回収
+`CATEGORY_DEFS`（storage.py、役割: in_tree / hide_when_empty / extractable / writable / metabolizable）一元化・全列挙の役割導出化・build_tree の WARN・フロント動的化（ツリー API の categories メタ）。terms/events 漏れ修正に加え**プロンプト文字列に第4・第5のドリフト**（extraction に events 無し / system 抽出に terms 無し）を発見・修正。ラベル「予定/計画」揺れは「計画」に統一（既存 DB trunk は既定名の場合のみ再実行しても安全な〔冪等〕リネーム）。pytest 2025 passed・tsc clean。**実装補足**: worktree 隔離の孫エージェント実装 → レート制限死 → メイン直接検収（残骸検収の運用どおり）で回収
 
-**P4-a: 記憶整理 (curation) の三層配線** ✅ **実装済**（2026-07-11、a1=検知+判断 265ec60 / a2=実行+報告+新聞窓集計。pytest 2103 passed。**検収での追加**: a1=検知の現在時刻を仮想クロック経由に／a2=背景スレッドの Memopedia を adapter._db_lock と共有ロック化〔別ロックだと同一 conn 上でメインスレッドとトランザクション交錯〕・merge 実行と plan 状態更新をロックで包む〔LLM コール中は持たない〕・survivor_title の報告文修正。**実データ E2E 予行**: エアの実 DB コピーで「まはー」+「まはー (1)」統合 → 紐づけ metadata が残る側へ引き継がれ・閉架・event_message 発行を確認。**関連修正**: 重複の根因だった再会システム ensure_persona_page を「同名未紐づけページの採用」方式に修正 c1b6b53——既存重複は curation で解消し、新規発生は採用方式で防ぐ）
+**P4-a: 記憶整理 (curation) の三層配線** ✅ **実装済**（2026-07-11、a1=検知+判断 265ec60 / a2=実行+報告+新聞窓集計。pytest 2103 passed。**検収での追加**: a1=検知の現在時刻を仮想クロック経由に／a2=背景スレッドの Memopedia を adapter._db_lock と共有ロック化〔別ロックだと同一 conn 上でメインスレッドとトランザクション交錯〕・merge 実行と plan 状態更新をロックで保護する〔LLM コール中は持たない〕・survivor_title の報告文修正。**実データ E2E 予行**: エアの実 DB コピーで「まはー」+「まはー (1)」統合 → 紐づけ metadata が残る側へ引き継がれ・閉架・event_message 発行を確認。**関連修正**: 重複の根因だった再会システム ensure_persona_page を「同名未紐づけページの採用」方式に修正 c1b6b53——既存重複は curation で解消し、新規発生は採用方式で防ぐ）
 （本丸。**命名確定 2026-07-11**: 旧称「庭仕事」は Atlas の命名体系とズレるため廃語。「編纂」は Atlas 命名時から「地図帳を作る動詞」として確定済みで、分割・統合・命名こそその本体——Metabolism の Chronicle 生成・entity 抽出は「自動編纂」と呼び分ける。実装名は curation）
 1. **検知**（決定論・ゼロコール、新設 `saiverse/curation.py`）: 肥大（文字数閾値。memopedia_health の 2000/3000 と maintain の 5000 に散在する閾値もレジストリへ）／~~過小（短小＋last_referenced 古。統合先は実親に限定）~~ **← fold は 2026-08-05 に機構ごと撤去**（下記「記憶整理 (curation) の健全性規則」／landscape §9。当時の設計判断「統合先は実親に限定〔parent_id を読むだけ＝決定論〕。trunk 直下の過小ページは決定論の統合先が無いので類似枠に委ねる」自体が、対象を「分割の子」だけに狭める原因だった）／類似（タイトル・キーワード共起。**LLM 発見は廃止**——発見まで LLM の現行 merge-similar と違い、決定論候補＋判断材料だけ組む。統合の向きは「古い/大きい方が残る」の決定論規則）。提示は最大3件（ノイズ制御）。**新しい親を作ってまとめる操作（旧 maintain の group-shallow）は curation の判断枠では扱わない**——決定論で行き先を作れないケースの塊であり、後継は P4-b 命名（クラスタ検知 → ペルソナが名を与えてまとめる）
 2. **判断**（就寝判断に組み込み）: desire_reviews と同じ3点セットで `curation_reviews` を追加。**ペルソナが何を見るか**（状況テキスト、候補1件＝1行＋根拠）:
@@ -340,7 +340,7 @@ P2c の前提となる消費者棚卸しは **[docs/handoff/2026-07-10_memory_at
    - [類似] memopedia:5「SAIVerse」と memopedia:31「SAIVerseの構造」 — キーワード4語共起（SEA/Playbook/City/Persona）。統合を提案
    ```
    （2026-08-05 の fold 撤去まではここに `[過小] … 親ページへの統合を提案` の行も出ていた）
-   verdict は approve / skip の2値（skip は翌日以降、条件が続く限り再提示）。**approve すると何が起きるか**: 分割＝既存の段落ブロックを子ページ数枚へ**逐語で移動**し、親には残り本文が残る（子への導線は本文に書かず、表示側が親子関係から組み立てる — 2026-08-06 改定）／統合＝残る側の本文に消える側の本文を**逐語で機械結合**し（区切り見出しは書かない — 同改定）、消える側は子ページを付け替えた上で閉架（soft-delete、ごみ箱から戻せる）。**いずれも本文は編集来歴（PageEditHistory）に刻まれ、diff で遡れる**——消えるものはない。finalize は承認分を**curation プラン**として永続化するだけ（実行はしない）
+   verdict は approve / skip の2値（skip は翌日以降、条件が続く限り再提示）。**approve すると何が起きるか**: 分割＝既存の段落ブロックを子ページ数枚へ**逐語で移動**し、親には残り本文が残る（子への導線は本文に書かず、表示側が親子関係から組み立てる — 2026-08-06 改定）／統合＝残る側の本文に消える側の本文を**逐語で機械結合**し（区切り見出しは書かない — 同改定）、消える側は子ページを付け替えた上で閉架（soft-delete、ごみ箱から戻せる）。**いずれも本文は編集来歴（PageEditHistory）に記録され、diff で遡れる**——消えるものはない。finalize は承認分を**curation プラン**として永続化するだけ（実行はしない）
 
    **記憶整理 (curation) の本文保存則（まはー設計決定 2026-07-11・原則）**: **curation は本文を生成しない——移動と結合のみ**。LLM に統合文や節の本文を「生成」させると必ず漏れが出る。既存の記述を新たな自然文で置き換える操作は絶対に許さない:
    - **統合＝完全決定論**（LLM ゼロ）: 残る側本文＋消える側 summary（あれば）＋消える側本文の素の空行連結。キーワード＝和集合、タイトル＝残る側、summary＝残る側。旧仕様の区切り見出し `## 統合: 旧「<タイトル>」より` は 2026-08-06 に廃止（統合したらもう単一のページ、由来は編集来歴が持つ — memopedia_body_to_fragment.md §7 (b)）。消える側に文字が無ければ本文には触れない
@@ -385,10 +385,10 @@ P2c の前提となる消費者棚卸しは **[docs/handoff/2026-07-10_memory_at
 - 検知カウンタ: 完了ノード・休眠欲求の desire_type／キーワード共起クラスタ（決定論）。**クリップの航跡クラスタはスキップ（不採用）確定**（まはー 2026-07-11「今はピンとこない」。pasted_to/時刻はあるがタグも無く材料が薄い）
 - 判断: 就寝判断に「テーマ候補」を提示 → ペルソナが承認＋**名を与える**（自由記述フィールド）→ `theme_pages.create_theme_page`（新設）で root_theme 配下にページ化＋構成ノードの ref を本文に記録。P3c① で立てた root_theme の「移行専用でない最初の住人」
 
-**P4-c: vividness 除去 ＋ vivid→机 移行** ✅ **実装済**（2026-07-11。書き手3/読み手2/運搬/UI 全除去・adapter init の冪等移行・desk API `POST /memopedia/pages/{id}/desk`・メモリタブ「机に開く/閉じる」ボタン・テスト13件・pytest 2038 passed・エア実データ予行済〔memopedia:169→机〕。**検収での発見2つ**: ①冪等チェックが「いま机にあるか」だけだと、本人が閉じたページを次の起動で移行処理が再度開いてしまう——移行時に vivid の印を rough へ落とすことで一回きり性を担保〔行為の上書き防止、回帰テスト付き〕 ②旧 vivid 描画は weave にページ全文を展開していた＝「鮮明メモ」体験の実体。移行後は机が全文を head に載せるので**フラグでなく体験が後継に移る**）
+**P4-c: vividness 除去 ＋ vivid→机 移行** ✅ **実装済**（2026-07-11。書き手3/読み手2/運搬/UI 全除去・adapter init の再実行しても安全な（冪等）移行・desk API `POST /memopedia/pages/{id}/desk`・メモリタブ「机に開く/閉じる」ボタン・テスト13件・pytest 2038 passed・エア実データ予行済〔memopedia:169→机〕。**検収での発見2つ**: ①二重実行防止（冪等）チェックが「いま机にあるか」だけだと、本人が閉じたページを次の起動で移行処理が再度開いてしまう——移行時に vivid の印を rough へ下げることで一回きり性を担保〔行為の上書き防止、回帰テスト付き〕 ②旧 vivid 描画は weave にページ全文を展開していた＝「鮮明メモ」体験の実体。移行後は机が全文を head に載せるので**フラグでなく体験が後継に移る**）
 - **まはー指摘（2026-07-11）で移行を追加**: vivid（鮮明）をメモ＝常設掲示として使う実ユーザーがいる。「鮮明にする」は机が生まれる前から存在した**「開きっぱなしにしたい」需要の先行表現**——データに込められた意図を机へ連れて行く
-- **移行**: per-persona memory.db 内の一回きり冪等 migration（marks→clips / P3a と同じ adapter init 流儀。机と同じ DB 内なので扇形にならない）: `vividness='vivid'` かつ未削除のページを `desk_items` に open（opened_at / last_touched_at＝移行時刻、purpose_ref なし）
-- **決定 (b)「移行は机に置かない」との整合**: あちらは TrackOpenNote＝Track 文脈の付随状態で、再度開くことは本人の行為に委ねた。こちらは**「常に見えるように」と明示的に刻まれた意図そのもの**の移行——意味論が一致する後継へ運ぶのは代筆でなく継承（vividness の意図データはこの移行を最後に消えるので、逃すと二度と回収できない点も違う）
+- **移行**: per-persona memory.db 内の一回きりで再実行しても安全な（冪等）migration（marks→clips / P3a と同じ adapter init 流儀。机と同じ DB 内なので扇形にならない）: `vividness='vivid'` かつ未削除のページを `desk_items` に open（opened_at / last_touched_at＝移行時刻、purpose_ref なし）
+- **決定 (b)「移行は机に置かない」との整合**: あちらは TrackOpenNote＝Track コンテキストの付随状態で、再度開くことは本人の行為に委ねた。こちらは**「常に見えるように」と明示的に記録された意図そのもの**の移行——意味論が一致する後継へ運ぶのは代筆でなく継承（vividness の意図データはこの移行を最後に消えるので、逃すと二度と回収できない点も違う）
 - **予算との整合**: 机は 8000 字予算＋LRU。vivid が多い/大きいユーザーでは溢れる → 次の Metabolism snapshot が正直な通知つきで LRU 追い出し（移行を特別扱いせず机の物理にそのまま従う）
 - faint / buried: 索引が消えた今は単なる通常ページ——**何もしない**（「隠したい」を削除に読み替える等の破壊的再解釈はしない）
 - 除去本体: 書き手3・読み手2・運搬（API パラメータ・get_tree annotate・UI の編集/CSS/ラベル・memopedia_manage の set_vividness action）。weave の buried スキップ廃止＝全ページ平等掲示。**カラムは死置き**（storage コメントに死亡明記）。順序は**移行 → 除去**（同一片内）
@@ -399,7 +399,7 @@ P2c の前提となる消費者棚卸しは **[docs/handoff/2026-07-10_memory_at
 - `MemopediaIndexSection.render` に**深さ制限の目次**を実装（カテゴリ＋上位N階層タイトル＋件数、開いているページと is_important に印。Metabolism のみ更新は既に `refresh_on_events=∅` で整合）
 - **opt-in 実験**: 既存の per-persona フラグ `MEMOPEDIA_INDEX_ENABLED` を再利用し、まずエアだけ ON で観察（per-persona 恒常フラグは (persona,model) 固定の head 規律を壊さない）。weave 側の索引 `_list_pages` は目次 section へ**一本化**（二重掲示を作らない）
 
-**P4-d 追補: 「summary なし・深さ2階層まで」は意図しない回帰と判断・修正**（2026-07-14）。トグル `MEMOPEDIA_INDEX_ENABLED` はそもそも 2026-07-04 に「Memopedia 全ページ一覧の常時表示（旧方式）」への**後方互換**として作られたもの（旧実装 `get_memory_weave_context._get_memopedia_context`: summary あり・深さ制限なし）。P4-d 実装（上記）は器を `MemopediaIndexSection` に一本化する過程で描画内容を summary なし・深さ2階層までの「目次形式」にすり替えており、トグルの意味（旧方式復元）が失われていた。設計決定: **旧方式の描画（summary 表示・深さ無制限）に戻す**。[OPEN]（机基準）・★（is_important）・件数表示は P4-d の改善なので残す。カテゴリは旧実装が使っていた `category_keys("extractable")` を採用（`category_keys("in_tree")` との差分は "theme" のみで、旧方式は theme トランクを掲示していなかったため後方互換を優先）。器（Section の登録・`refresh_on_events=∅` の Metabolism 限定更新規律）は変更していない。**死にコード整理**: 本番から呼ばれていなかった旧実装 `_get_memopedia_context` と `get_memory_weave_context` の `include_memopedia` / `memopedia_index_limit` 引数を削除し、`MemopediaIndexSection` 側の実装に一本化した。影響ファイル: `sea/head_pipeline/sections/memopedia_index.py`（`_build_toc_markdown` に summary 追加・深さ制限撤去・カテゴリ変更）、`builtin_data/tools/get_memory_weave_context.py`（死にコード削除）、`sea/head_pipeline/sections/memory_weave.py`（`include_memopedia` 呼び出し引数を削除）。テストは `tests/test_p4d_memopedia_index_section.py`（summary 表示アサーションを反転）・`tests/test_memopedia_index_toggle.py`（旧経路への直接テストを削除、include_memopedia が TypeError になることを確認するテストへ差し替え）・`tests/test_p4c_vividness_removal.py`（buried ページの平等描画テストを MemopediaIndexSection 経由に移設）を更新。`memory_architecture_v2.md` §7.1 の改訂注記も合わせて訂正。
+**P4-d 追補: 「summary なし・深さ2階層まで」は意図しない回帰と判断・修正**（2026-07-14）。トグル `MEMOPEDIA_INDEX_ENABLED` はそもそも 2026-07-04 に「Memopedia 全ページ一覧の常時表示（旧方式）」への**後方互換**として作られたもの（旧実装 `get_memory_weave_context._get_memopedia_context`: summary あり・深さ制限なし）。P4-d 実装（上記）は出力先のコンテナを `MemopediaIndexSection` に一本化する過程で描画内容を summary なし・深さ2階層までの「目次形式」にすり替えており、トグルの意味（旧方式復元）が失われていた。設計決定: **旧方式の描画（summary 表示・深さ無制限）に戻す**。[OPEN]（机基準）・★（is_important）・件数表示は P4-d の改善なので残す。カテゴリは旧実装が使っていた `category_keys("extractable")` を採用（`category_keys("in_tree")` との差分は "theme" のみで、旧方式は theme トランクを掲示していなかったため後方互換を優先）。コンテナ（Section の登録・`refresh_on_events=∅` の Metabolism 限定更新規律）は変更していない。**死にコード整理**: 本番から呼ばれていなかった旧実装 `_get_memopedia_context` と `get_memory_weave_context` の `include_memopedia` / `memopedia_index_limit` 引数を削除し、`MemopediaIndexSection` 側の実装に一本化した。影響ファイル: `sea/head_pipeline/sections/memopedia_index.py`（`_build_toc_markdown` に summary 追加・深さ制限撤去・カテゴリ変更）、`builtin_data/tools/get_memory_weave_context.py`（死にコード削除）、`sea/head_pipeline/sections/memory_weave.py`（`include_memopedia` 呼び出し引数を削除）。テストは `tests/test_p4d_memopedia_index_section.py`（summary 表示アサーションを反転）・`tests/test_memopedia_index_toggle.py`（旧経路への直接テストを削除、include_memopedia が TypeError になることを確認するテストへ差し替え）・`tests/test_p4c_vividness_removal.py`（buried ページの平等描画テストを MemopediaIndexSection 経由に移設）を更新。`memory_architecture_v2.md` §7.1 の改訂注記も合わせて訂正。
 
 **P4-d 追補: 既定を OFF から ON へ**（2026-09-01 まはー設計決定）。P4-d 当時の「opt-in・既定 OFF」（上記 2 段落）は、索引の常時表示を自動想起（記憶アーキv2 ゾーンC）が置き換える前提に立っていた。その前提がまだ満たされていない——自動想起は索引の常時表示を置き換えられる完成度に達していない——ため、**`MEMOPEDIA_INDEX_ENABLED` の既定を ON へ変更**する。実装: `database/models.py` のカラムデフォルトを `True` に変更（新規ペルソナ）＋ v0.3.1 のアップグレードハンドラ `v0_3_1_memopedia_index_default_on`（`saiverse/upgrade_handlers.py`）で既存ペルソナも一括 ON（SPELL_ENABLED の dev3 と同じ構図——カラムデフォルトは既存行に効かず、スキーマ差分も出ないため）。「明示的に OFF を選んだ」と「触っていないだけの OFF」は DB 上で区別できないので一律 ON に揃え、OFF に戻したいユーザーは設定 UI から個別に戻す。トークン消費が増える点は変わらないので、自動想起が育った時点で既定を再検討する。
 
@@ -453,7 +453,7 @@ P2c の前提となる消費者棚卸しは **[docs/handoff/2026-07-10_memory_at
 **P1〜P2c・landscape v2.0・P3a(コア記憶)・P3b(Chronicle)=完了**(2026-07-11)。
 **P3c=X案決定済**(物理移動せず。
 可搬性は [issue](../issues/persona_memory_not_self_contained.md) へ)——再定義スコープ: **P3c-0 desire 正規化=実装完了+実DBコピーで移行予行済(2026-07-11、コミット dadb866+41ad35e)**。
-stage 書き込み時刻印・読み手6箇所 stage 起点切替・main DB 移行(DB 記録バックフィル込)・ensure_desire_note 撤去。
+stage 書き込み時保存・読み手6箇所 stage 起点切替・main DB 移行(DB 記録バックフィル込)・ensure_desire_note 撤去。
 pytest 203 通過。
 **P3c①②(Note→テーマノード移行+全退役 / task:N 机開閉)=実装完了(2026-07-11)**: Note(person/project/vocation)→per-persona memory.db テーマノードページ(trunk root_theme・参照は通常の memopedia:N)へ`_on_persona_registered`扇形移行、note_manager.py/note スペル4本/open_notes section をモジュールごと削除、DeskSection に task:N 開閉(完了/中止ノードは soft-delete と同じ「無い」扱いで自動closeも実装)、migrate.py に空テーブルDROPステップ追加。
 **副産物の発見**: DeskSection が enabled_sections 系の2箇所に未登録で実は本番描画されていなかった不具合を同時修正。
@@ -474,7 +474,7 @@ pytest 2138 passed。
 Q4 は「全生産者を制御できる」前提が破れただけで判断自体は誤りでない)。
  (c) `clip`/`core` を kind 登記。
  (d) 机(`desk_items.ref`)と `clips.pasted_to` の backfill(実DBコピーで予行 ＝ 12件全移行・旧記法残 0)。
- **副産物で本物のバグ 2 件**: make_clip の touch が `startswith("m:")` で対象なし (no-op)／`sea/runtime.py` が `add_photos` を呼び続け hasattr ガードで**黙ってクリップ 0 枚**(語境界 `\bphoto\b` が `_` を跨げず調査から漏れる型 ＝ 二度目)。
+ **副産物で本物のバグ 2 件**: make_clip の touch が `startswith("m:")` で対象なし (no-op)／`sea/runtime.py` が `add_photos` を呼び続け hasattr ガードで**エラーを出さずにサイレントにクリップ 0 枚**(語境界 `\bphoto\b` が `_` を跨げず調査から漏れる型 ＝ 二度目)。
 恒久検査 `RefGrammarAcceptanceTests` 新設(旧prefix・URI・正規記法 (正)が同じページに着くことを固定)。
 **まはー設計決定で 写真→クリップに全面改名**(カメラ画像と紛らわしい。
 比喩の放棄でなく抽象化。

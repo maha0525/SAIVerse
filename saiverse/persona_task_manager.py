@@ -193,7 +193,7 @@ class PersonaTaskManager:
             "desire_state": task.desire_state,
             "last_touched_at": task.last_touched_at.isoformat() if task.last_touched_at else None,
             "touch_count": task.touch_count,
-            # 成果物参照 (judgment_points.md §6 の接地の証跡)。JSON 配列を list に展開。
+            # 成果物参照 (judgment_points.md §6 における実データに基づく根拠の記録)。JSON 配列を list に展開。
             "artifact_refs": cls._parse_artifact_refs(task.artifact_refs),
             # 目的ノードの段階 (life_concept_map.md §3.1)。P3c-0 以降、stage は
             # 全書き込み点 (create_task/update_task_status/promote_to_track) で
@@ -350,14 +350,14 @@ class PersonaTaskManager:
         ``auto_activate=True`` のとき、そのペルソナに active な Task が無ければ
         作成した Task を active にし最初の未完ステップを active_step にする。
 
-        ``desire_type`` / ``desire_source`` は欲求の六型と接地参照 (自律行動 v2 §5)。
+        ``desire_type`` / ``desire_source`` は欲求の六型と実データに基づく参照元 (自律行動 v2 §5)。
         候補 (実効 stage='candidate') では DB 記録 (last_touched_at / touch_count /
         desire_state) も初期化する。値の検証は呼び出し側の責務 — 本レイヤーは
         priority / origin と同じく永続化のみ担う。
 
         ``stage`` / ``nature`` / ``promoted_from`` は目的ノードの段階・種別・来歴
         (life_concept_map.md §3.1)。**P3c-0 (desire 正規化) 以降、stage は常に
-        物理刻印する** — ``stage`` 引数が None なら
+        DB に明示的に記録する** — ``stage`` 引数が None なら
         ``STAGE_CANDIDATE if kind == PARENT_NOTE else STAGE_ADOPTED``
         (derive_stage() の「生きている行」規則と同じ導出) で確定して書き込む。
         ``promoted_from`` は ref のシーケンスで、JSON 配列として永続化される
@@ -820,8 +820,8 @@ class PersonaTaskManager:
     ) -> Dict[str, Any]:
         """タスクに成果物参照 (Item ID 等) を追記する (重複は無視、履歴つき)。
 
-        セッション終了判断 (judgment_points.md §6) の done 判定が「このセッションが
-        実際に作った成果物」の ref を刻む接地の証跡。起床判断のバックログ提示
+        セッション終了判断 (judgment_points.md §6) の done 判定で「このセッションが
+        実際に作った成果物」の ref を残す、実成果物に基づく根拠記録。起床判断のバックログ提示
         (§4「成果物参照の有無つき」) がここを読む。
         """
         if not artifact_ref:
@@ -869,7 +869,7 @@ class PersonaTaskManager:
         旧 ``update_task_status`` → ``append_artifact_ref`` の 2 連 commit は
         後段失敗で「証拠のない completed」(completed かつ成果物なし) を確定させ、
         終了済みガードにより通常経路では補修不能だった (2026-07-14 監査 A9)。
-        本メソッドは全か無か — 失敗時はタスクは一切変更されない。
+        本メソッドはアトミック (all-or-nothing) であり、失敗時はタスクは一切変更されない。
 
         冪等/補修 (audit 修正方針):
         - 既に completed で、履歴に**同一 execution_id** の complete_with_artifact
@@ -880,7 +880,7 @@ class PersonaTaskManager:
 
         履歴は既存様式 (update_task_status 相当 + append_artifact_ref 相当) の
         2 行で、payload に ``execution_id`` と ``via='complete_with_artifact'``
-        マーカーを含める (補修判定の読み口)。
+        マーカーを含める (補修判定用の参照マーカー)。
         """
         if not artifact_ref:
             raise ValueError("artifact_ref is required")
@@ -988,7 +988,7 @@ class PersonaTaskManager:
         db: Session, task_id: str, execution_id: str
     ) -> bool:
         """この task を complete_with_artifact で完了させた履歴に、指定の
-        execution_id が記録されているか (補修判定の読み口)。"""
+        execution_id が記録されているか (補修判定用の読み取り関数)。"""
         rows = (
             db.query(PersonaTaskHistory)
             .filter(
