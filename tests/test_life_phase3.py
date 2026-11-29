@@ -196,13 +196,17 @@ def _save_anchor_rows(lifecycle, anchors):
 
 
 # ---------------------------------------------------------------------------
-# is_keepalive_allowed: 3 状態 + 後方互換 + 失敗時フォールバック
+# is_keepalive_allowed: 3 状態 (未宣言 / ライフの中 / 谷) + 失敗時フォールバック
 # ---------------------------------------------------------------------------
 
 
-def test_keepalive_allowed_true_when_no_lives_declared(manager):
+def test_keepalive_not_allowed_when_no_lives_declared(manager):
+    """lives 未宣言のペルソナでは keep-alive は動かない (life.md §10 不変条件 2)。
+
+    True に戻ると、自律 ON でライフ未設定のペルソナの keep-alive の連鎖が止まらなくなる。
+    """
     clock.enable_virtual(BASE + timedelta(hours=15))
-    assert day_plan.is_keepalive_allowed(manager, PERSONA_ID) is True
+    assert day_plan.is_keepalive_allowed(manager, PERSONA_ID) is False
 
 
 def test_keepalive_allowed_true_inside_declared_life(manager):
@@ -463,17 +467,21 @@ def test_keepalive_skips_in_valley_between_lives(_mock_cache, manager):
 
 
 @patch("saiverse.model_configs.get_cache_config", return_value={"type": "explicit"})
-def test_keepalive_without_lives_declared_is_unaffected(_mock_cache, manager):
-    """lives 未宣言のペルソナ/日は従来どおり keep-alive が走る (後方互換)。"""
+def test_keepalive_without_lives_declared_does_not_call_the_llm(_mock_cache, manager):
+    """lives 未宣言のペルソナ/日では keep-alive は LLM を呼ばず、anchor も touch しない。
+
+    自律 ON (新規ペルソナの既定) でライフを設定していないペルソナの keep-alive の連鎖が、
+    ここで止まる (life.md §10 不変条件 2)。touch しないので次の予約も入らない。
+    """
     persona = manager.personas[PERSONA_ID]
     clock.enable_virtual(BASE + timedelta(hours=15))
 
     client = FakeLLMClient()
     touched = _wire_keepalive(manager.sea_runtime, persona, client)
 
-    assert manager.sea_runtime.run_cache_keepalive(PERSONA_ID) is True
-    assert len(client.calls) == 1
-    assert len(touched) == 1
+    assert manager.sea_runtime.run_cache_keepalive(PERSONA_ID) is False
+    assert client.calls == []
+    assert touched == []
 
 
 # ---------------------------------------------------------------------------
