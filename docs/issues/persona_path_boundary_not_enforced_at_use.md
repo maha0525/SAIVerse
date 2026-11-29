@@ -19,7 +19,7 @@
 
 ## なぜ作成時の検査では足りないか
 
-2026-08-09 に `_create_persona` と `spawn_entity_from_blueprint` へ
+2026-08-09 に `_create_persona` と `spawn_entity_from_blueprint` (Blueprint の削除で 2026-11-29 に無くなった) へ
 `is_safe_path_component` を入れた (2026-08-16 にさらに強い文字種契約
 `is_valid_identifier` へ載せ替え — building_id_no_charset_constraint 論点 3)。
 **これは新しく作る ID を狭めただけで、境界を保証していない。** 通らない経路が残る:

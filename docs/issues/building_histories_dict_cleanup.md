@@ -22,7 +22,7 @@ Phase 2+3 で source of truth が `building_messages` テーブル (DB) に移�
 | `saiverse/saiverse_manager.py:1764` | `_reload_buildings` で削除済 building の `building_histories.pop(bid, None)` | 空 dict から pop するだけなので no-op。 削除可 |
 | `saiverse/saiverse_manager.py:1781-1782` | `_reload_buildings` で新規 building の `building_histories[bid] = []` 初期化 | 空 dict なので不要。 削除可 |
 | `manager/persona.py:399` | persona 新規作成時の `building_histories[new_building_id] = []` | 同上、 削除可 |
-| `manager/blueprints.py:254` | blueprint 経由 persona 作成時の同様の初期化 | 同上、 削除可 |
+| `manager/blueprints.py:254` | blueprint 経由 persona 作成時の同様の初期化 | 2026-11-29 に、Blueprint の削除と一緒にファイルごと無くなった |
 | `api/routes/chat.py:111` | debug log `manager.building_histories.keys()` で空 dict を出力 | 削除 or 「DB ベースの履歴数」 の debug log に置換 |
 | `api/routes/system.py:257, 310` | quarantine restore/reset 経路の `manager.building_histories[bid] = data` | **別 issue の撤去差分で解消、PR レビュー待ち**: `quarantine_path_dead_code_removal.md` |
 | `persona/mixins/history.py:176` | `_save_conscious_log` メソッド名 (= 中身は `persona_pulse_cursor` DB 保存に刷新済) | rename 候補 (= `_save_pulse_cursors` 等)。 旧復旧 API の呼び出し元は quarantine 撤去差分で削除 (PR レビュー待ち)。残る呼び出し元は別途確認 |

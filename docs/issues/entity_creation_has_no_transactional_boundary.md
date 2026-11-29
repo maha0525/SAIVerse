@@ -2,6 +2,8 @@
 
 **ステータス: 未着手** (2026-08-09 起票。Wave 0 の Building ID 工事のレビューで浮上)
 
+> 2026-11-29 追記: 下の本文が対象にしている二つの経路のうち、`BlueprintMixin.spawn_entity_from_blueprint` (`manager/blueprints.py`) は、Blueprint の削除と一緒に無くなった。残っている対象は `AdminService._create_persona` (`manager/persona.py`) だけである。本文は起票の時点の記録としてそのまま残す。
+
 ## 症状
 
 `AdminService._create_persona` (`manager/persona.py`) と `BlueprintMixin.spawn_entity_from_blueprint`
