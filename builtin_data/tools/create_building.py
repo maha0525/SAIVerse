@@ -21,8 +21,10 @@ def _checked_interior_image_path(
 
     A saiverse:// URI goes through ``resolve_extended_media_uri`` (which only
     returns paths inside the allowed roots) and must exist. A plain file path
-    must pass ``saiverse.file_policy.enforce_allowed_file_path``; it is
-    returned unchanged.
+    must pass ``saiverse.file_policy.enforce_allowed_file_path`` (a relative
+    path is checked under SAIVERSE_HOME, where ``_resolve_building_image``
+    resolves it later); it is returned with ``~`` expanded and otherwise
+    unchanged.
     """
     if not interior_image_path:
         return None
@@ -44,17 +46,29 @@ def _checked_interior_image_path(
         logger.warning(f"[create_building] Failed to resolve interior image URI: {interior_image_path}")
         return None
 
-    # Assume it's a direct file path
+    # Assume it's a direct file path.
+    # The stored value is later resolved by saiverse.media_utils
+    # (_resolve_building_image): a relative path is joined under SAIVERSE_HOME.
+    # The check uses the same base, and the "~"-expanded string is what gets
+    # stored, so the checked path and the stored path are the same.
+    import os
+
+    from saiverse.data_paths import get_saiverse_home
     from saiverse.file_policy import enforce_allowed_file_path
+
+    expanded = os.path.expanduser(interior_image_path)
+    candidate = Path(expanded)
+    if not candidate.is_absolute():
+        candidate = get_saiverse_home() / candidate
     try:
-        enforce_allowed_file_path(Path(interior_image_path))
+        enforce_allowed_file_path(candidate)
     except ValueError as exc:
         logger.warning(
             "[create_building] Rejected interior image path %r outside the allowed roots (%s)",
             interior_image_path, exc,
         )
         return None
-    return interior_image_path
+    return expanded
 
 
 def create_building(

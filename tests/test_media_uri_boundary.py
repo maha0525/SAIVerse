@@ -243,3 +243,91 @@ def test_create_building_interior_image_uri_outside_is_rejected(home):
     inside.parent.mkdir(parents=True, exist_ok=True)
     inside.write_bytes(b"png")
     assert cb._checked_interior_image_path("saiverse://image/y.png", None, None) == str(inside)
+
+
+def test_create_building_relative_path_is_checked_under_saiverse_home(home, tmp_path, monkeypatch):
+    from builtin_data.tools import create_building as cb
+
+    # The current directory is outside every allowed root; the stored relative
+    # path is resolved under SAIVERSE_HOME by _resolve_building_image.
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    room = home / "image" / "room.png"
+    room.parent.mkdir(parents=True, exist_ok=True)
+    room.write_bytes(b"png")
+
+    assert cb._checked_interior_image_path("image/room.png", None, None) == "image/room.png"
+    assert cb._checked_interior_image_path("../outside.png", None, None) is None
+
+
+# ---------------------------------------------------------------------------
+# The checked path and the path that is opened are the same ("~" expansion)
+# ---------------------------------------------------------------------------
+
+
+def test_tilde_path_is_returned_expanded(home, tmp_path, monkeypatch):
+    from builtin_data.tools import create_building as cb
+    from builtin_data.tools import get_visual_context as gvc
+
+    # "~" expands to the SAIVERSE_HOME directory of this test.
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    target = home / "image" / "t.png"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"png")
+    expanded = os.path.expanduser("~/image/t.png")
+    assert expanded != "~/image/t.png"
+
+    assert gvc._resolve_image_path("~/image/t.png") == expanded
+    assert cb._checked_interior_image_path("~/image/t.png", None, None) == expanded
+
+    # "~" that expands outside the allowed roots is rejected.
+    outside_home = tmp_path / "other_user"
+    outside_home.mkdir()
+    monkeypatch.setenv("HOME", str(outside_home))
+    monkeypatch.setenv("USERPROFILE", str(outside_home))
+    assert gvc._resolve_image_path("~/image/t.png") is None
+    assert cb._checked_interior_image_path("~/image/t.png", None, None) is None
+
+
+# ---------------------------------------------------------------------------
+# A rejected candidate does not hide the file under saiverse_home
+# ---------------------------------------------------------------------------
+
+
+def test_visual_context_item_path_prefers_home_over_unrelated_cwd_file(home, tmp_path, monkeypatch):
+    from builtin_data.tools import get_visual_context as gvc
+
+    manager = SimpleNamespace(saiverse_home=home)
+    cwd = tmp_path / "cwd"
+    (cwd / "documents").mkdir(parents=True)
+    (cwd / "documents" / "doc.txt").write_text("unrelated", encoding="utf-8")
+    monkeypatch.chdir(cwd)
+    inside = home / "documents" / "doc.txt"
+    inside.parent.mkdir(parents=True, exist_ok=True)
+    inside.write_text("ok", encoding="utf-8")
+
+    assert gvc._resolve_item_file_path(manager, "documents/doc.txt") == str(home / "documents/doc.txt")
+
+
+# ---------------------------------------------------------------------------
+# Avatar values (manager/user_state.py)
+# ---------------------------------------------------------------------------
+
+
+def test_avatar_url_resolves_inside_its_directory(home, tmp_path, monkeypatch):
+    from manager.user_state import UserStateMixin
+    from saiverse import data_paths
+
+    icons = tmp_path / "icons"
+    icons.mkdir()
+    monkeypatch.setattr(data_paths, "get_user_icons_dir", lambda: icons)
+
+    resolve = UserStateMixin._resolve_avatar_to_path
+    assert resolve("/api/media/images/a.png") == home / "image" / "a.png"
+    assert resolve("/api/media/images/../a.png") is None
+    assert resolve("/api/static/user_icons/u.webp") == icons / "u.webp"
+    if os.name == "nt":
+        assert resolve("/api/media/images/..\\a.png") is None
+        assert resolve("/api/static/user_icons/..\\u.webp") is None

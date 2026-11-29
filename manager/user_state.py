@@ -55,13 +55,24 @@ class UserStateMixin:
         Handles both legacy file paths and API URL formats stored in DB.
         """
         if avatar_value.startswith("/api/media/images/"):
-            from saiverse.media_utils import _ensure_image_dir
-            filename = avatar_value.rsplit("/", 1)[-1]
-            return _ensure_image_dir() / filename
+            # Stays inside the image directory, or None (saiverse.media_utils).
+            from saiverse.media_utils import resolve_api_media_image_url
+            return resolve_api_media_image_url(avatar_value)
         if avatar_value.startswith("/api/static/user_icons/"):
             from saiverse.data_paths import get_user_icons_dir
+            from saiverse.file_policy import safe_child_path
             filename = avatar_value.rsplit("/", 1)[-1]
-            return get_user_icons_dir() / filename
+            icons_dir = get_user_icons_dir()
+            try:
+                # On Windows the last "/" segment can still be "..\\name".
+                safe_child_path(icons_dir, filename)
+            except ValueError as exc:
+                LOGGER.warning(
+                    "Rejected avatar URL %r: %r is not inside %s (%s)",
+                    avatar_value, filename, icons_dir, exc,
+                )
+                return None
+            return icons_dir / filename
         if avatar_value.startswith(("/api/", "http://", "https://")):
             LOGGER.warning(
                 "Cannot resolve avatar URL to file path: %s", avatar_value

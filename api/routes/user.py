@@ -215,17 +215,17 @@ def update_user_profile(req: UpdateProfileRequest, manager = Depends(get_manager
             avatar_value = req.avatar
             # If avatar is a media URL, resolve to actual file and process as avatar
             if avatar_value and avatar_value.startswith("/api/media/images/"):
-                from pathlib import Path
-                from saiverse.media_utils import _ensure_image_dir
-                filename = avatar_value.rsplit("/", 1)[-1]
-                source_path = _ensure_image_dir() / filename
-                if source_path.exists():
+                from saiverse.media_utils import resolve_api_media_image_url
+                # None when the name leaves the image directory.
+                source_path = resolve_api_media_image_url(avatar_value)
+                if source_path is not None and source_path.exists():
                     avatar_value = manager._process_avatar_upload(
                         f"user_{user.USERID}", source_path
                     )
                 else:
                     _log.warning(
-                        "Avatar media file not found: %s", source_path
+                        "Avatar media file not found: %s (resolved: %s)",
+                        avatar_value, source_path,
                     )
             user.AVATAR_IMAGE = avatar_value
         if not isinstance(req.email, _Unset):

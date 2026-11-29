@@ -86,17 +86,21 @@ def _resolve_image_path(
         resolved = resolve_media_uri(path_or_url)
         return str(resolved) if resolved else None
 
-    # Already an absolute or relative filesystem path
+    # Already an absolute or relative filesystem path.
+    # enforce_allowed_file_path checks the "~"-expanded path, so the expanded
+    # string is also what is returned: the checked path and the path the caller
+    # opens are the same. Without "~" the string is returned unchanged.
     from saiverse.file_policy import enforce_allowed_file_path
+    expanded = os.path.expanduser(path_or_url)
     try:
-        enforce_allowed_file_path(Path(path_or_url), home=home)
+        enforce_allowed_file_path(Path(expanded), home=home)
     except ValueError as exc:
         LOGGER.warning(
             "get_visual_context: Rejected image path %r outside the allowed roots (%s)",
             path_or_url, exc,
         )
         return None
-    return path_or_url
+    return expanded
 
 
 def _resolve_item_file_path(manager, file_path_str: str) -> Optional[str]:
@@ -134,15 +138,23 @@ def _resolve_item_file_path(manager, file_path_str: str) -> Optional[str]:
             return None
         return str(candidate)
 
+    # A rejected candidate does not end the search: a stored relative path such
+    # as "documents/doc.txt" can match an unrelated file under the current
+    # directory, and the file under saiverse_home must still be found.
+
     # If path exists as-is, return it
     if path.exists():
-        return _checked(path)
+        checked = _checked(path)
+        if checked is not None:
+            return checked
 
     # Strategy 0: Relative path (new format)
     if not path.is_absolute():
         candidate = home / file_path_str
         if candidate.exists():
-            return _checked(candidate)
+            checked = _checked(candidate)
+            if checked is not None:
+                return checked
 
     # Strategy 1: Extract from legacy paths containing 'image' or 'documents'
     parts = path.parts
@@ -152,13 +164,17 @@ def _resolve_item_file_path(manager, file_path_str: str) -> Optional[str]:
             rel = Path(*parts[idx:])
             candidate = home / rel
             if candidate.exists():
-                return _checked(candidate)
+                checked = _checked(candidate)
+                if checked is not None:
+                    return checked
 
     # Strategy 2: Just filename fallback
     for folder in ['image', 'documents']:
         candidate = home / folder / path.name
         if candidate.exists():
-            return _checked(candidate)
+            checked = _checked(candidate)
+            if checked is not None:
+                return checked
 
     return None
 
