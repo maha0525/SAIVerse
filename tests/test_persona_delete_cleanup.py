@@ -26,9 +26,7 @@ from sqlalchemy.orm import sessionmaker
 from database.models import (
     AI as AIModel,
     AddonPersonaConfig,
-    AiToolLink,
     Base,
-    Blueprint,
     Building as BuildingModel,
     BuildingOccupancyLog,
     City as CityModel,
@@ -48,7 +46,6 @@ from database.models import (
     UserAiLink,
 )
 from manager.admin import AdminService
-from manager.blueprints import BlueprintMixin
 from manager.persona import (
     PERSONA_FOLDER_ERROR_CODE,
     PersonaMixin,
@@ -153,7 +150,6 @@ class DeleteCleanupTestCase(_ServiceTestBase):
     # purge_persona_state_rows が消す表の全部 (仕分け表の「消す」側)。user_ai_link は
     # 作成経路が自動で張るので、ここでは張らない
     PURGED_MODELS = [
-        AiToolLink,
         PersonaSchedule,
         PersonaEventLog,
         AddonPersonaConfig,
@@ -171,8 +167,6 @@ class DeleteCleanupTestCase(_ServiceTestBase):
     @staticmethod
     def _owner_filter(model, ai_id):
         """表ごとの「このペルソナの行」の条件 (purge_persona_state_rows と同じ列)。"""
-        if model is AiToolLink:
-            return {"AIID": ai_id}
         if model in (AddonPersonaConfig, PersonaDayPlan):
             return {"persona_id": ai_id}
         if model is RealtimeSpellBinding:
@@ -184,7 +178,6 @@ class DeleteCleanupTestCase(_ServiceTestBase):
         db = self.SessionLocal()
         try:
             # 消す側 (現在の状態として読まれる行)。消す表の全部に一行ずつ張る
-            db.add(AiToolLink(AIID=ai_id, TOOLID=1))
             db.add(PersonaSchedule(PERSONA_ID=ai_id, SCHEDULE_TYPE="oneshot", META_PLAYBOOK="meta_auto"))
             db.add(PersonaEventLog(PERSONA_ID=ai_id, CONTENT="pending event", STATUS="pending"))
             # pending / archived 以外の値の行も消す (残すのは archived だけ)
@@ -273,13 +266,14 @@ class DeleteCleanupTestCase(_ServiceTestBase):
         ok, msg, _err, ai_id, room_id = self._create("Mocha", custom_ai_id="mocha")
         self.assertTrue(ok, msg)
         self._add_state_and_records(ai_id, room_id)
-        # legacy の表が DROP された後の DB: その表は飛ばし、他の表は消す
+        # legacy の表 (line_head_snapshot は session_head_snapshot への移行のあと
+        # DROP される) が無い DB: その表は飛ばし、他の表は消す
         with self.engine.begin() as conn:
-            conn.execute(text("DROP TABLE ai_tool_link"))
+            conn.execute(text("DROP TABLE line_head_snapshot"))
 
         result = delete(ai_id)
         self.assertNotIn("Error", result)
-        self._assert_cleaned(ai_id, dropped={"ai_tool_link"})
+        self._assert_cleaned(ai_id, dropped={"line_head_snapshot"})
 
     def test_persona_mixin_delete_ai_skips_a_table_missing_from_the_db(self):
         self._run_delete_with_dropped_table(self.svc.delete_ai)
@@ -363,55 +357,6 @@ class PersonaFolderReservationTestCase(_ServiceTestBase):
         ok2, msg2, _err, _ai2, _room2 = self._create("Mocha", custom_ai_id="mocha")
         self.assertFalse(ok2)
         self.assertIn("memory folder still exists", msg2)
-
-
-class BlueprintFolderReservationTestCase(unittest.TestCase):
-    def setUp(self):
-        self.db_path, self.engine, self.SessionLocal = _make_db()
-        db = self.SessionLocal()
-        try:
-            db.add(BuildingModel(CITYID=1, BUILDINGID="plaza_city_a", BUILDINGNAME="広場", CAPACITY=5))
-            db.add(Blueprint(BLUEPRINT_ID=1, CITYID=1, NAME="homunculus", BASE_SYSTEM_PROMPT="base prompt"))
-            db.commit()
-        finally:
-            db.close()
-        self.home = Path(tempfile.mkdtemp())
-        svc = _fill_service(BlueprintMixin.__new__(BlueprintMixin), self.SessionLocal, self.home)
-        plaza = type("_B", (), {"name": "広場", "capacity": 5})()
-        svc.buildings = [plaza]
-        svc.building_map = {"plaza_city_a": plaza}
-        svc.capacities = {"plaza_city_a": 5}
-        svc.occupants = {"plaza_city_a": []}
-        svc.building_histories = {"plaza_city_a": []}
-        svc.add_building_event = lambda *a, **k: None
-        svc._save_modified_buildings = lambda *a, **k: None
-        self.svc = svc
-
-    def tearDown(self):
-        self.engine.dispose()
-        os.unlink(self.db_path)
-
-    def _spawn(self, entity_name):
-        with patch("manager.blueprints.PersonaCore", _StubPersonaCore), \
-             patch.dict(model_configs.MODEL_CONFIGS, {"test-model": _TEST_MODEL_DEFINITION}):
-            return self.svc.spawn_entity_from_blueprint(1, entity_name, "plaza_city_a")
-
-    def test_name_derived_id_with_a_leftover_memory_folder_is_refused(self):
-        (self.home / "personas" / "homu_city_a").mkdir(parents=True)
-        ok, msg = self._spawn("Homu")
-        self.assertFalse(ok)
-        self.assertIn("memory folder still exists", msg)
-
-    def test_serial_id_skips_a_leftover_memory_folder(self):
-        (self.home / "personas" / "persona_1_city_a").mkdir(parents=True)
-        ok, msg = self._spawn("ほむ")
-        self.assertTrue(ok, msg)
-        db = self.SessionLocal()
-        try:
-            ids = {row.AIID for row in db.query(AIModel).all()}
-        finally:
-            db.close()
-        self.assertEqual(ids, {"persona_2_city_a"})
 
 
 class ReservedIdsRouteTestCase(unittest.TestCase):

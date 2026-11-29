@@ -137,7 +137,7 @@ The rule that matters: **resource loading is 3-layer — `~/.saiverse/user_data/
 - **AI.AUTONOMY_ENABLED** (bool, default True) toggles autonomous behavior **only**. It does not stop replies to conversation. "Is it active hours right now" is a separate concept owned by Life.
 - ⚠️ The old `ACTIVITY_STATE` (Stop/Sleep/Idle/Active) was dismantled and the column dropped on 2026-07-14 — only "Active or not" ever mattered (landscape §9).
 - **VisitingAI** / **ThinkingRequest** are frozen; nothing polls them.
-- **Tool** + **BuildingToolLink** is a legacy table and **currently unused**. Tools reach personas via Spell (`spell=True`) or Playbook TOOL nodes, *not* this table.
+- The legacy DB tables **Tool** / **BuildingToolLink** / **AiToolLink** (and **Blueprint**) were **removed on 2026-11-29**; startup migration drops them from existing DBs (`KNOWN_TABLE_DROPS` in `database/migrate.py`). Tools reach personas via Spell (`spell=True`) or Playbook TOOL nodes (`TOOL_REGISTRY`).
 
 **LLM integration** (`llm_clients/`, `saiverse/llm_router.py`) — factory pattern via `get_llm_client(model_name, config)`. Ollama auto-probes localhost and falls back to Gemini 2.0 Flash if unreachable. `llm_router.py` uses Gemini 2.0 Flash to decide tool calls. llama.cpp server processes are auto-launched by `llama_server.py` (configured via the `llama_server` field in the model JSON).
 
@@ -306,7 +306,7 @@ Full list: `docs/reference/environment-vars.md`. Set in `.env` (see `.env.exampl
 
 **Move a persona**: `OccupancyManager.move_entity(entity_id, entity_type, from_id, to_id)`.
 
-**Add a tool**: define in `builtin_data/tools/` (or `~/.saiverse/user_data/tools/`) with a `schema()` returning `ToolSchema` plus a same-named callable; it registers on startup. Subdirectories need `schema.py` with `schemas()`. To make it reachable by a persona, set `spell=True` or reference it from a Playbook TOOL node — **not** the legacy `BuildingToolLink` table.
+**Add a tool**: define in `builtin_data/tools/` (or `~/.saiverse/user_data/tools/`) with a `schema()` returning `ToolSchema` plus a same-named callable; it registers on startup. Subdirectories need `schema.py` with `schemas()`. To make it reachable by a persona, set `spell=True` or reference it from a Playbook TOOL node (the legacy `BuildingToolLink` table was removed on 2026-11-29).
 
 **Modify a playbook**: edit the JSON, then `python scripts/import_playbook.py --file <path>`. Or use the `save_playbook` tool, which validates the graph first.
 

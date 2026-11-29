@@ -6,7 +6,7 @@ concept_consolidation.md「P3c①② 設計 v0.1」①の main DB 側オーケ�
 ``sai_memory/theme_pages.py``) へ一度だけ、再実行しても安全 (冪等) に移す。
 
 呼び出し元: ``SAIVerseManager._on_persona_registered``
-(起動時ロード・動的作成・Blueprint spawn の全経路で通る統一フック)。
+(起動時ロード・動的作成の両方の経路で通る統一フック)。
 
 **raw SQL で読み書きする理由**: database/models.py から Note / NotePage /
 NoteMessage / TrackOpenNote の ORM クラスは既に削除済み (P3c①、Note はテーマ

@@ -32,7 +32,7 @@ schema に `spell=True`（+ `spell_display_name`）を設定すると、その T
 1. `builtin_data/tools/`（または `~/.saiverse/user_data/tools/`）に `schema()` + 同名 callable で定義
 2. サブディレクトリなら `schema.py`（`schemas()`）を置く
 3. 起動時に自動登録される
-4. ペルソナに使わせるには **Spell 化**（`spell=True`）するか、**Playbook の TOOL ノード**で実行する（旧 `BuildingToolLink` 方式は現在未使用）
+4. ペルソナに使わせるには **Spell 化**（`spell=True`）するか、**Playbook の TOOL ノード**で実行する（建物にツールを結び付ける旧 `BuildingToolLink` の仕組みは 2026-11-29 に削除した）
 
 詳細は[開発者ガイド: ツールの追加](../developer-guide/adding-tools.md)。
 

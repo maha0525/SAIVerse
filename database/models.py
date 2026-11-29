@@ -317,28 +317,10 @@ class City(Base):
     LAST_KNOWN_VERSION = Column(String(64), nullable=True, default=_current_saiverse_version)
     __table_args__ = (UniqueConstraint('USERID', 'CITY_SLUG', name='uq_user_city_slug'), UniqueConstraint('UI_PORT', name='uq_ui_port'), UniqueConstraint('API_PORT', name='uq_api_port'))
 
-class Tool(Base):
-    __tablename__ = "tool"
-    TOOLID = Column(Integer, primary_key=True)
-    TOOLNAME = Column(String(32), nullable=False, unique=True)
-    MODULE_PATH = Column(String(255), nullable=False, unique=True)
-    FUNCTION_NAME = Column(String(255), nullable=False, default="")
-    DESCRIPTION = Column(String(1024), default="", nullable=False)
-
 class UserAiLink(Base):
     __tablename__ = "user_ai_link"
     USERID = Column(Integer, ForeignKey("user.USERID"), primary_key=True)
     AIID = Column(String(255), ForeignKey("ai.AIID"), primary_key=True)
-
-class AiToolLink(Base):
-    __tablename__ = "ai_tool_link"
-    AIID = Column(String(255), ForeignKey("ai.AIID"), primary_key=True)
-    TOOLID = Column(Integer, ForeignKey("tool.TOOLID"), primary_key=True)
-
-class BuildingToolLink(Base):
-    __tablename__ = "building_tool_link"
-    BUILDINGID = Column(String(255), ForeignKey("building.BUILDINGID"), primary_key=True)
-    TOOLID = Column(Integer, ForeignKey("tool.TOOLID"), primary_key=True)
 
 class BuildingOccupancyLog(Base):
     # 不変条件 (分離監査 P1-2 / W7 柱5): AIID ごとに EXIT_TIMESTAMP IS NULL の
@@ -415,18 +397,6 @@ class PlaybookPermission(Base):
     __table_args__ = (
         UniqueConstraint("CITYID", "playbook_name", name="uq_city_playbook_perm"),
     )
-
-
-class Blueprint(Base):
-    __tablename__ = "blueprint"
-    BLUEPRINT_ID = Column(Integer, primary_key=True, autoincrement=True)
-    CITYID = Column(Integer, ForeignKey("city.CITYID"), nullable=False)
-    NAME = Column(String(255), nullable=False)
-    ENTITY_TYPE = Column(String(50), default='ai', nullable=False) # 例: 'ai', 'drone'
-    DESCRIPTION = Column(String(1024), default="", nullable=False)
-    BASE_SYSTEM_PROMPT = Column(String(4096), default="", nullable=False)
-    BASE_AVATAR = Column(String(255), nullable=True)
-    __table_args__ = (UniqueConstraint('CITYID', 'NAME', name='uq_city_blueprint_name'),)
 
 
 class Item(Base):

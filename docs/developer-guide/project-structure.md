@@ -257,7 +257,6 @@ SAIVerseManager の Mixin クラス群。
 manager/
 ├── admin.py          # 管理機能
 ├── background.py     # バックグラウンド処理（inter-city DB polling — multi-city 凍結で不起動）
-├── blueprints.py     # ブループリント
 ├── gateway.py        # Gateway 連携
 ├── history.py        # 履歴管理
 ├── initialization.py # 初期化

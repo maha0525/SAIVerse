@@ -79,7 +79,7 @@ def client(settings_db):
 def _building_payload(building_id="b1", **extra):
     return {
         "name": f"Room {building_id[1:]}", "description": "", "capacity": 1,
-        "system_instruction": "", "city_id": 1, "tool_ids": [], "auto_interval": 10,
+        "system_instruction": "", "city_id": 1, "auto_interval": 10,
         **extra,
     }
 
@@ -189,7 +189,7 @@ def test_admin_rejects_non_boolean_from_non_http_callers(settings_db, bad_value)
 
     admin = SimpleNamespace(SessionLocal=settings_db.factory)
     result = AdminService.update_building(
-        admin, "b1", "Room 1", 1, "", "", 1, [], 10,
+        admin, "b1", "Room 1", 1, "", "", 1, 10,
         show_movement_notices=bad_value,
     )
     assert result.startswith("Error:")

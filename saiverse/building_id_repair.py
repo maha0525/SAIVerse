@@ -132,8 +132,6 @@ DIRECT_REFERENCE_COLUMNS: Tuple[Tuple[str, str, _RowFilter], ...] = (
     # 部屋専用 Playbook の持ち主。sea/runtime.py と list_available_playbooks が
     # この値の完全一致で「この部屋の Playbook」を選ぶので、残すと部屋から消える。
     ("playbooks", "building_id", None),
-    # 読む処理は無いが、古い ID を残さない。
-    ("building_tool_link", "BUILDINGID", None),
 )
 
 #: execution_ledger (実行記録テーブル) の「終わった」状態 (saiverse/execution_ledger.py の STATUS_COMPLETED /

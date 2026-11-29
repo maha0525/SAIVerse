@@ -29,6 +29,12 @@ def needs_migration(db_path: str) -> bool:
     engine = create_engine(f"sqlite:///{db_path}")
     try:
         db_inspector = inspect(engine)
+        # KNOWN_TABLE_DROPS の表が残っていれば、それも差分として扱う。
+        # _schema_diff は Base.metadata の表しか見ないので、ここで拾わないと
+        # 表を消す処理 (apply_known_table_drops) が起動時に一度も走らない。
+        for table_name in KNOWN_TABLE_DROPS:
+            if db_inspector.has_table(table_name):
+                return True
         for table in Base.metadata.sorted_tables:
             if not db_inspector.has_table(table.name):
                 # New table that doesn't exist yet
@@ -208,6 +214,84 @@ def apply_known_column_drops(db_path: str) -> None:
         conn.close()
 
 
+# 廃止して DB から中身ごと削除する表。database/models.py から定義を消した表を、
+# 読み手も書き手も無くなったあとで消す。参照する側 (FK を持つ側) を先に並べる。
+# Base.metadata に無い表は _schema_diff に見えないので、needs_migration がこの一覧を
+# 直接見て、try_additive_migration の中で apply_known_table_drops が消す
+# (DB を丸ごと作り直す migrate_database_in_place には落ちない —
+# docs/issues/full_rewrite_migration_drops_unmanaged_tables.md)。
+KNOWN_TABLE_DROPS = (
+    # 2026-11-29: DB の Tool の仕組み (ワールドエディタの Tool タブと、建物の設定の
+    # ツールの欄) の削除。登録・結び付けをしても、それを読む処理が無かった。
+    # ペルソナが使うツールは TOOL_REGISTRY (スペルと Playbook の TOOL ノード) で、
+    # この表とは関係が無い。
+    "ai_tool_link",
+    "building_tool_link",
+    "tool",
+    # 2026-11-29: Blueprint (ペルソナのひな形) の削除。ワールドエディタからの生成が
+    # 失敗する状態だった。ひな形から作る考え自体は、あとで別の形で作り直す。
+    "blueprint",
+)
+
+
+def apply_known_table_drops(db_path: str) -> None:
+    """KNOWN_TABLE_DROPS の表を DROP TABLE で削除する (再実行しても安全 / 冪等)。
+
+    表が既に無ければ何もしない。現行モデル (Base.metadata) に同名の表がある表は
+    触らない (誤記で現役の表を削除しない)。
+
+    :func:`apply_known_column_drops` と同じく、削除対象の表は 1 回の
+    トランザクションにまとめ、途中で失敗したら全部戻す。失敗したときは警告だけ
+    出して続行する — 表が残っても読み書きする処理は無く、次の起動で
+    :func:`needs_migration` がまた拾って削除し直す。
+    """
+    import sqlite3
+
+    model_tables = set(Base.metadata.tables)
+    engine = create_engine(f"sqlite:///{db_path}")
+    try:
+        insp = inspect(engine)
+        planned = []
+        for table_name in KNOWN_TABLE_DROPS:
+            if not insp.has_table(table_name):
+                continue
+            if table_name in model_tables:
+                logging.warning(
+                    "表 %s は現行モデルにも存在するため削除しません", table_name,
+                )
+                continue
+            planned.append(table_name)
+    finally:
+        engine.dispose()
+
+    if not planned:
+        return
+
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.isolation_level = None  # トランザクション境界を自分で出す
+        try:
+            conn.execute("BEGIN")
+            for table_name in planned:
+                conn.execute(f'DROP TABLE IF EXISTS "{table_name}"')
+            conn.execute("COMMIT")
+        except Exception as e:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                # BEGIN 自体が通らなかった場合もここに来る。元の失敗を隠さない。
+                pass
+            logging.warning(
+                "廃止した表の削除に失敗しました。%d 表すべてを元に戻します "
+                "(次の起動でもう一度削除します): %s", len(planned), e,
+            )
+            return
+        for table_name in planned:
+            logging.info("廃止した表を削除しました: %s", table_name)
+    finally:
+        conn.close()
+
+
 def apply_known_column_renames(db_path: str) -> None:
     """KNOWN_COLUMN_RENAMES に従い ALTER TABLE RENAME COLUMN を適用する。
 
@@ -251,7 +335,8 @@ def try_additive_migration(db_path: str) -> bool:
 
     False でも DB が変わっていないとは限らない: 既知のリネーム
     (:func:`apply_known_column_renames`) と既知の廃止列の削除
-    (:func:`apply_known_column_drops`) は差分検出の**前**に適用される。 どちらも
+    (:func:`apply_known_column_drops`) と既知の廃止した表の削除
+    (:func:`apply_known_table_drops`) は差分検出の**前**に適用される。 どれも
     全書換パスでも同じ結果になる再実行しても安全 (冪等) な事前処理で、 リネームは全書換のデータ移行
     (列名一致コピー) の前提そのものなので、 ここで適用しておく必要がある。
     廃止列の削除はまとめて 1 トランザクションなので、 中途半端に一部の列だけ
@@ -259,6 +344,7 @@ def try_additive_migration(db_path: str) -> bool:
     """
     apply_known_column_renames(db_path)
     apply_known_column_drops(db_path)
+    apply_known_table_drops(db_path)
     missing_by_table, extra_by_table, missing_tables = _schema_diff(db_path)
 
     # DB にあってモデルに無い列 = 削除/リネーム → 全書換が必要
@@ -331,6 +417,9 @@ def migrate_database_in_place(db_path: str):
     # リネームを先に解消しておかないと「削除 + 追加」として扱われ、
     # 列名一致コピーのデータ移行で旧列のデータが失われる
     apply_known_column_renames(db_path)
+    # 廃止した表は Base.metadata に無いので作り直しでも写されないが、
+    # 消したことをログに残すため、作り直しの前に明示的に削除する
+    apply_known_table_drops(db_path)
 
     db_name = os.path.basename(db_path)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")

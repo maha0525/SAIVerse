@@ -21,8 +21,8 @@ autonomous_behavior_v3.md §9-8 の設計決定の実装。要点は一行:
 哲学「削除はいつでもできる」で、ペルソナ所有のデータを v0.3 で壊さない。
 
 置き場: ペルソナごとの ``memory.db`` (コア記憶・手帳の両方がそこに住む)。
-呼び出し元は ``SAIVerseManager._on_persona_registered`` — 起動時ロード・動的作成・
-Blueprint spawn の全経路が通る統一フック (``note_theme_migration`` と同じ扇形移行)。
+呼び出し元は ``SAIVerseManager._on_persona_registered`` — 起動時ロード・動的作成の
+両方の経路が通る統一フック (``note_theme_migration`` と同じ扇形移行)。
 
 **再実行しても安全 (冪等) にする設計は二段**:
 
