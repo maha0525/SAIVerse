@@ -220,6 +220,8 @@ def apply_known_column_drops(db_path: str) -> None:
 # 直接見て、try_additive_migration の中で apply_known_table_drops が消す
 # (DB を丸ごと作り直す migrate_database_in_place には落ちない —
 # docs/issues/full_rewrite_migration_drops_unmanaged_tables.md)。
+# 消す前の中身は、起動のときは main.py が移行の前に取るバックアップ
+# (backup_saiverse_db の pre_upgrade) に残る。
 KNOWN_TABLE_DROPS = (
     # 2026-11-29: DB の Tool の仕組み (ワールドエディタの Tool タブと、建物の設定の
     # ツールの欄) の削除。登録・結び付けをしても、それを読む処理が無かった。
@@ -337,7 +339,8 @@ def try_additive_migration(db_path: str) -> bool:
     (:func:`apply_known_column_renames`) と既知の廃止列の削除
     (:func:`apply_known_column_drops`) と既知の廃止した表の削除
     (:func:`apply_known_table_drops`) は差分検出の**前**に適用される。 どれも
-    全書換パスでも同じ結果になる再実行しても安全 (冪等) な事前処理で、 リネームは全書換のデータ移行
+    全書換パスでも同じ結果になる (廃止した表は、全書換では新しいファイルに写されない)
+    再実行しても安全 (冪等) な事前処理で、 リネームは全書換のデータ移行
     (列名一致コピー) の前提そのものなので、 ここで適用しておく必要がある。
     廃止列の削除はまとめて 1 トランザクションなので、 中途半端に一部の列だけ
     削除された DB は残らない (2026-09-10 に文言と実装を揃えた)。
@@ -417,9 +420,9 @@ def migrate_database_in_place(db_path: str):
     # リネームを先に解消しておかないと「削除 + 追加」として扱われ、
     # 列名一致コピーのデータ移行で旧列のデータが失われる
     apply_known_column_renames(db_path)
-    # 廃止した表は Base.metadata に無いので作り直しでも写されないが、
-    # 消したことをログに残すため、作り直しの前に明示的に削除する
-    apply_known_table_drops(db_path)
+    # 廃止した表 (KNOWN_TABLE_DROPS) は、ここでは消さない。Base.metadata に無いので
+    # 新しいファイルには写されず、元のファイルと一緒にバックアップ (〜.bak) に残る。
+    # 元のファイルを動かす前に消すと、この関数が作るバックアップにも中身が残らない。
 
     db_name = os.path.basename(db_path)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")

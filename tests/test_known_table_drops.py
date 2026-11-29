@@ -17,6 +17,7 @@ database/models.py から定義を消した。既存の利用者の DB に残っ
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from unittest.mock import patch
 
 import pytest
@@ -50,12 +51,14 @@ LEGACY_ROWS = (
 
 
 def _tables(db_path: str) -> set[str]:
-    with sqlite3.connect(db_path) as conn:
+    # sqlite3 の with は接続を閉じない (コミットするだけ)。開いたままの接続が残ると、
+    # Windows では DB のファイルを動かせなくなるので、closing で必ず閉じる。
+    with closing(sqlite3.connect(db_path)) as conn:
         return {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
 
 
 def _row_counts(db_path: str, tables) -> dict[str, int]:
-    with sqlite3.connect(db_path) as conn:
+    with closing(sqlite3.connect(db_path)) as conn:
         return {t: conn.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0] for t in tables}
 
 
@@ -72,11 +75,12 @@ def legacy_db(tmp_path, monkeypatch):
         db.add(AI(AIID="synthetic_city_a", HOME_CITYID=1, AINAME="Synthetic", SYSTEMPROMPT="p"))
         db.commit()
     engine.dispose()
-    with sqlite3.connect(db_path) as conn:
+    with closing(sqlite3.connect(db_path)) as conn:
         for ddl in LEGACY_DDL:
             conn.execute(ddl)
         for row in LEGACY_ROWS:
             conn.execute(row)
+        conn.commit()
     return db_path
 
 
@@ -131,3 +135,29 @@ def test_persona_cleanup_still_works_while_the_old_tables_remain(legacy_db):
     finally:
         engine.dispose()
     assert _row_counts(legacy_db, ["ai"]) == {"ai": 0}
+
+
+def test_full_rewrite_keeps_the_old_tables_in_its_backup(legacy_db, tmp_path):
+    """DB を丸ごと作り直す経路は、廃止した表を消す前の中身をバックアップに残す。
+
+    手で実行する ``python database/migrate.py`` はこの経路を通る (起動のときと違い、
+    移行の前のバックアップを別に取らない)。作り直しの前に表を消すと、この関数が
+    作る ``〜.bak`` にも中身が残らず、消した行を取り戻す手段が無くなる。
+    """
+    migrate.migrate_database_in_place(legacy_db)
+
+    remaining = _tables(legacy_db)
+    for table_name in migrate.KNOWN_TABLE_DROPS:
+        assert table_name not in remaining
+    assert _row_counts(legacy_db, ["city", "building", "ai"]) == {"city": 1, "building": 1, "ai": 1}
+
+    backups = sorted(tmp_path.rglob("saiverse.db_*.bak"))
+    assert len(backups) == 1, backups
+    backup = str(backups[0])
+    assert set(migrate.KNOWN_TABLE_DROPS) <= _tables(backup)
+    assert _row_counts(backup, migrate.KNOWN_TABLE_DROPS) == {
+        "ai_tool_link": 1,
+        "building_tool_link": 1,
+        "tool": 1,
+        "blueprint": 1,
+    }

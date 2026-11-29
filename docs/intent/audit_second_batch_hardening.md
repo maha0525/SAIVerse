@@ -41,9 +41,9 @@ LAN に公開する起動 (待ち受けのアドレスがループバック以�
   - この端末自身の Tailscale の名前と IP (`_self_tailscale_identity`)。
   - `main.py` の待ち受けのホスト (`listen_host`)。
 
-  `X-Forwarded-Host` があって空でないときは、その値 (カンマ区切りなら全部) も同じ名前の集合で確かめる。画面のサーバー (Next.js) は `/api` をバックエンドへ中継するときに `Host` を中継先の名前へ置き換え、ブラウザが画面のサーバーへ送った `Host` を `X-Forwarded-Host` に入れて渡すので、`Host` だけを見ると、画面のポートを通ったリクエストにはこの検査が効かない。rewrites の中継は Next.js がこの見出しを付ける (呼び出し元が自分で付けた値は上書きされる)。Route Handler (`frontend/src/app/api/` の下の `route.ts`) は fetch でリクエストを作り直すので、`frontend/src/lib/forwardedHost.ts` の `setForwardedHost` で付ける (バックエンドへつなぐ Route Handler が全部これを呼んでいることは、`frontend/scripts/test-forwarded-host.cjs` が確かめる)。`X-Forwarded-Host` が無いリクエスト (ローカルの CLI やスクリプトからバックエンドへの直接の呼び出し) は `Host` だけで決める。`Host` の見出しが二つ以上あるリクエストは断る。
+  `X-Forwarded-Host` があって空でないときは、その値 (カンマ区切りなら全部) も同じ名前の集合で確かめる。画面のサーバー (Next.js) は `/api` をバックエンドへ中継するときに `Host` を中継先の名前へ置き換え、ブラウザが画面のサーバーへ送った `Host` を `X-Forwarded-Host` に入れて渡すので、`Host` だけを見ると、画面のポートを通ったリクエストにはこの検査が効かない。rewrites の中継は Next.js がこの見出しを付ける (呼び出し元が自分で付けた値は上書きされる)。確かめる対象は、ブラウザが実際につないだ名前 (画面のサーバーが受け取った `Host`) である。呼び出し元が画面のサーバーへ `X-Forwarded-Host` として書いてきた値は、その名前を表していないので、画面のサーバーが捨てて置き換える。Route Handler (`frontend/src/app/api/` の下の `route.ts`) は fetch でリクエストを作り直すので、`frontend/src/lib/forwardedHost.ts` の `setForwardedHost` で付ける (バックエンドへつなぐ Route Handler が全部これを呼んでいることは、`frontend/scripts/test-forwarded-host.cjs` が確かめる)。`X-Forwarded-Host` が無いリクエスト (ローカルの CLI やスクリプトからバックエンドへの直接の呼び出し) は `Host` だけで決める。`Host` の見出しが二つ以上あるリクエストは断る。
 
-  この端末自身の Tailscale の名前と IP は `tailscale` コマンドを呼んで調べる (60 秒のキャッシュつき) ので、ほかの名前で決まらなかったときだけ、イベントループの外 (スレッド) で調べる。
+  この端末自身の Tailscale の名前と IP は `tailscale` コマンドを呼んで調べる (60 秒のキャッシュつき) ので、ほかの名前で決まらなかったときだけ、イベントループの外 (スレッド) で調べる。調べ直しは一度に一つだけで、その間に来たリクエストは前の値で決める。
 - `BrowserOriginMiddleware`: 状態を変える操作 (GET/HEAD/OPTIONS 以外) の `Origin` (無ければ `Sec-Fetch-Site` と `Referer`) を確かめる。リクエスト自身の `Host` と同じ origin を許す規則 (FastAPI の `/docs` のため) は、`Host` が上の名前に限られていることを前提にしている。
 
 `AllowedHostMiddleware` は `BrowserOriginMiddleware` と CORS より外側に置き、最初に走る。`BaseHTTPMiddleware` は WebSocket を通過させるので、`AllowedHostMiddleware` は ASGI の形で書いてある。

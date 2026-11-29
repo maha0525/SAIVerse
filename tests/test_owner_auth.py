@@ -559,3 +559,84 @@ def test_self_tailscale_identity_reads_tailscale_status_json(monkeypatch) -> Non
 
     monkeypatch.setattr(subprocess, "run", _raise_missing)
     assert owner_auth._self_tailscale_identity() == (None, frozenset())
+
+
+def test_self_tailscale_identity_runs_one_lookup_for_concurrent_callers(monkeypatch) -> None:
+    """キャッシュが切れた瞬間に呼び出しが重なっても、tailscale コマンドは一度しか起動しない。"""
+    import threading
+    import time as time_module
+
+    stale = ("old-host.tail0000.ts.net", frozenset({"100.64.0.1"}))
+    expired_at = time_module.monotonic() - owner_auth._TAILSCALE_SELF_CACHE_TTL_SECONDS - 1
+    monkeypatch.setattr(owner_auth, "_tailscale_self_cache", (expired_at, stale))
+    started = threading.Event()
+    release = threading.Event()
+    calls: list[int] = []
+
+    def _slow_run(*args, **kwargs):
+        calls.append(1)
+        started.set()
+        assert release.wait(timeout=10)
+        return subprocess.CompletedProcess(
+            args=args[0],
+            returncode=0,
+            stdout='{"Self": {"DNSName": "new-host.tail0000.ts.net.", "TailscaleIPs": ["100.64.0.2"]}}',
+            stderr="",
+        )
+
+    monkeypatch.setattr(subprocess, "run", _slow_run)
+    results: list[tuple[str | None, frozenset[str]]] = []
+    refresher = threading.Thread(target=lambda: results.append(owner_auth._self_tailscale_identity()))
+    refresher.start()
+    try:
+        assert started.wait(timeout=10)
+        # 調べ直しの最中に来た呼び出しは、待たずに前の値を受け取る
+        for _ in range(5):
+            assert owner_auth._self_tailscale_identity() == stale
+    finally:
+        release.set()
+        refresher.join(timeout=10)
+
+    fresh = ("new-host.tail0000.ts.net", frozenset({"100.64.0.2"}))
+    assert results == [fresh]
+    assert owner_auth._self_tailscale_identity() == fresh
+    assert len(calls) == 1
+
+
+def test_self_tailscale_identity_first_lookup_is_shared_by_waiting_callers(monkeypatch) -> None:
+    """まだ一度も調べていないときに重なった呼び出しは、最初の一回の結果を待って受け取る。"""
+    import threading
+
+    monkeypatch.setattr(owner_auth, "_tailscale_self_cache", None)
+    started = threading.Event()
+    release = threading.Event()
+    calls: list[int] = []
+
+    def _slow_run(*args, **kwargs):
+        calls.append(1)
+        started.set()
+        assert release.wait(timeout=10)
+        return subprocess.CompletedProcess(
+            args=args[0],
+            returncode=0,
+            stdout='{"Self": {"DNSName": "first-host.tail0000.ts.net.", "TailscaleIPs": []}}',
+            stderr="",
+        )
+
+    monkeypatch.setattr(subprocess, "run", _slow_run)
+    results: list[tuple[str | None, frozenset[str]]] = []
+    threads = [
+        threading.Thread(target=lambda: results.append(owner_auth._self_tailscale_identity()))
+        for _ in range(4)
+    ]
+    for thread in threads:
+        thread.start()
+    try:
+        assert started.wait(timeout=10)
+    finally:
+        release.set()
+        for thread in threads:
+            thread.join(timeout=10)
+
+    assert results == [("first-host.tail0000.ts.net", frozenset())] * 4
+    assert len(calls) == 1

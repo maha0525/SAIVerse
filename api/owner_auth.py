@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import subprocess
+import threading
 import time
 from urllib.parse import parse_qs, urlsplit
 
@@ -120,18 +121,41 @@ def websocket_owner_authorized(websocket: object) -> bool:
 
 _TAILSCALE_SELF_CACHE_TTL_SECONDS = 60.0
 _tailscale_self_cache: tuple[float, tuple[str | None, frozenset[str]]] | None = None
+_tailscale_self_lock = threading.Lock()
+
+
+def _fresh_tailscale_identity() -> tuple[str | None, frozenset[str]] | None:
+    cached = _tailscale_self_cache
+    if cached is not None and (time.monotonic() - cached[0]) < _TAILSCALE_SELF_CACHE_TTL_SECONDS:
+        return cached[1]
+    return None
 
 
 def _self_tailscale_identity() -> tuple[str | None, frozenset[str]]:
-    """この端末自身の Tailscale MagicDNS ホスト名と Tailscale IP 一覧を ``tailscale status --json`` から取得する。"""
-    global _tailscale_self_cache
-    now = time.monotonic()
-    if (
-        _tailscale_self_cache is not None
-        and (now - _tailscale_self_cache[0]) < _TAILSCALE_SELF_CACHE_TTL_SECONDS
-    ):
-        return _tailscale_self_cache[1]
+    """この端末自身の Tailscale MagicDNS ホスト名と Tailscale IP 一覧を ``tailscale status --json`` から取得する。
 
+    結果は 60 秒キャッシュする。調べ直し (``tailscale`` コマンドの起動) は一度に
+    一つだけで、その間に来たほかの呼び出しは、前の値があればそれを返し、
+    まだ一度も調べていなければ調べ終わるのを待つ。
+    """
+    fresh = _fresh_tailscale_identity()
+    if fresh is not None:
+        return fresh
+    previous = _tailscale_self_cache
+    if not _tailscale_self_lock.acquire(blocking=previous is None):
+        # 別の呼び出しが調べ直している最中。previous は None ではない (上の blocking)。
+        return previous[1]
+    try:
+        fresh = _fresh_tailscale_identity()
+        if fresh is not None:
+            return fresh
+        return _refresh_tailscale_identity()
+    finally:
+        _tailscale_self_lock.release()
+
+
+def _refresh_tailscale_identity() -> tuple[str | None, frozenset[str]]:
+    global _tailscale_self_cache
     hostname: str | None = None
     ips: set[str] = set()
     try:
@@ -166,7 +190,7 @@ def _self_tailscale_identity() -> tuple[str | None, frozenset[str]]:
         ips.clear()
 
     identity = (hostname, frozenset(ips))
-    _tailscale_self_cache = (now, identity)
+    _tailscale_self_cache = (time.monotonic(), identity)
     return identity
 
 
