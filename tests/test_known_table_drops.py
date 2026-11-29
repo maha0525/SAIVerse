@@ -161,3 +161,33 @@ def test_full_rewrite_keeps_the_old_tables_in_its_backup(legacy_db, tmp_path):
         "tool": 1,
         "blueprint": 1,
     }
+
+
+def test_startup_path_that_needs_a_full_rewrite_keeps_the_old_tables_in_the_backup(legacy_db, tmp_path):
+    """起動時の流れで丸ごとの作り直しに進むときも、廃止した表は消す前の形でバックアップに残る。
+
+    main.py は try_additive_migration を先に呼び、False が返ったときだけ
+    migrate_database_in_place に進む。モデルに無い列がほかの表に残っている DB
+    (全書換が要る差分) では、try_additive_migration は廃止した表に触らずに False を返す。
+    """
+    with closing(sqlite3.connect(legacy_db)) as conn:
+        conn.execute('ALTER TABLE city ADD COLUMN "COLUMN_REMOVED_FROM_THE_MODEL" VARCHAR(8)')
+        conn.commit()
+
+    assert migrate.needs_migration(legacy_db) is True
+    assert migrate.try_additive_migration(legacy_db) is False
+    assert set(migrate.KNOWN_TABLE_DROPS) <= _tables(legacy_db)
+
+    migrate.migrate_database_in_place(legacy_db)
+
+    assert not set(migrate.KNOWN_TABLE_DROPS) & _tables(legacy_db)
+    assert _row_counts(legacy_db, ["city", "building", "ai"]) == {"city": 1, "building": 1, "ai": 1}
+    backups = sorted(tmp_path.rglob("saiverse.db_*.bak"))
+    assert len(backups) == 1, backups
+    assert _row_counts(str(backups[0]), migrate.KNOWN_TABLE_DROPS) == {
+        "ai_tool_link": 1,
+        "building_tool_link": 1,
+        "tool": 1,
+        "blueprint": 1,
+    }
+    assert migrate.needs_migration(legacy_db) is False

@@ -272,7 +272,9 @@ class BrowserOriginMiddleware(BaseHTTPMiddleware):
 
         if "origin" in request.headers:
             origin = request.headers.get("origin", "")
-            if not _browser_origin_allowed(origin, request):
+            # _browser_origin_allowed は tailscale コマンドを同期で呼ぶことがある
+            # (_self_tailscale_identity) ので、イベントループの外で呼ぶ。
+            if not await run_in_threadpool(_browser_origin_allowed, origin, request):
                 return JSONResponse(
                     {"detail": "Request origin is not allowed"},
                     status_code=403,
@@ -288,7 +290,9 @@ class BrowserOriginMiddleware(BaseHTTPMiddleware):
 
         if "referer" in request.headers:
             ref_origin = _referer_origin(request.headers.get("referer", ""))
-            if not ref_origin or not _browser_origin_allowed(ref_origin, request):
+            if not ref_origin or not await run_in_threadpool(
+                _browser_origin_allowed, ref_origin, request
+            ):
                 return JSONResponse(
                     {"detail": "Request referer is not allowed"},
                     status_code=403,

@@ -337,17 +337,27 @@ def try_additive_migration(db_path: str) -> bool:
 
     False でも DB が変わっていないとは限らない: 既知のリネーム
     (:func:`apply_known_column_renames`) と既知の廃止列の削除
-    (:func:`apply_known_column_drops`) と既知の廃止した表の削除
-    (:func:`apply_known_table_drops`) は差分検出の**前**に適用される。 どれも
-    全書換パスでも同じ結果になる (廃止した表は、全書換では新しいファイルに写されない)
-    再実行しても安全 (冪等) な事前処理で、 リネームは全書換のデータ移行
+    (:func:`apply_known_column_drops`) は差分検出の**前**に適用される。 どちらも
+    全書換パスでも同じ結果になる再実行しても安全 (冪等) な事前処理で、 リネームは全書換のデータ移行
     (列名一致コピー) の前提そのものなので、 ここで適用しておく必要がある。
     廃止列の削除はまとめて 1 トランザクションなので、 中途半端に一部の列だけ
     削除された DB は残らない (2026-09-10 に文言と実装を揃えた)。
+
+    既知の廃止した表の削除 (:func:`apply_known_table_drops`) は、 全書換が要らないと
+    決まった**後** (True を返す直前) にだけ適用する。 False を返して全書換に進む
+    ときは表を残す — 全書換は元のファイルを丸ごと 〜.bak へ動かすので、 消す前の
+    中身がそこに残る (廃止した表は新しいファイルには写されない)。
     """
     apply_known_column_renames(db_path)
     apply_known_column_drops(db_path)
+    if not _apply_additive_schema_diff(db_path):
+        return False
     apply_known_table_drops(db_path)
+    return True
+
+
+def _apply_additive_schema_diff(db_path: str) -> bool:
+    """:func:`try_additive_migration` のうち、 モデルとの差分を調べて追加系だけを適用する部分。"""
     missing_by_table, extra_by_table, missing_tables = _schema_diff(db_path)
 
     # DB にあってモデルに無い列 = 削除/リネーム → 全書換が必要
