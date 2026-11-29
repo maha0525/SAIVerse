@@ -583,3 +583,9 @@ CLAUDE.md の Continuous Refactoring 節に書かれている「Pre-work health 
 - 2026-07-22: §3.1 の Phase 0 と Phase 1 を実装した。内側の関数 `node` は 1,233 行になった。
 - 2026-10-03: §3.3 のうち、`manager` から `scripts.import_playbook` への import を無くした。
 - 2026-11-29: v2.0。再監査 (メティス)。読み取り専用のサブエージェント 9 体が担当の範囲を読み、メティスが主要な指摘事項を実物で確かめた。v1.0 の本文は git の履歴にある。
+- 2026-11-29 (監査のあと、同じ日に直したもの。本文の該当の行は、監査の時点の記録としてそのまま残してある):
+  - §5 の 1 (`pyproject.toml` の `addopts` に `--ignore=test_fixtures`) を入れた。pytest が集めなくなったのは `test_fixtures/test_api.py` の 8 件だけである。
+  - §3.9 の M2 と §6 のうち、Chronicle の再生成を受け付ける API (`api/routes/people/arasuji.py` の `regenerate_arasuji_entry`) を直した。モデルは `saiverse.memory_weave_llm.resolve_memory_weave_config` で決める (ペルソナの設定 → 全体の設定)。同期の `def` にして、LLM を待つ間もイベントループを止めない。記憶の DB が無いときは 404 を返す。`scripts/arasuji/build_arasuji_core.py` の中の、環境変数だけでモデルを決める 2 行は、コマンドラインの経路のために残っている。
+  - §3.10 と §8.1 の 3 (キャッシュの期限を延ばす呼び出し) は、まはーが「意図していない」と判断した。`day_plan.is_keepalive_allowed` が、lives の宣言されていない日 / ペルソナで False を返すように直した (別のブランチ `fix/keepalive-requires-life`。記録は `docs/issues/keepalive_runs_without_declared_life.md`)。
+  - §6 の表に無かったもの: `tests/test_arasuji_regenerate.py` の `RegenerateSwapTest::test_concurrent_content_edit_during_generation_is_not_overwritten` は、このファイルだけを単独で回すと落ちる (ほかのテストと一緒に回すと通る)。何も読み込んでいない状態で `scripts.arasuji.build_arasuji_core` を import すると、循環 import で失敗するためである (§3.3 の循環)。直していない。
+  - この監査で見つけた、media の URI がフォルダの外のファイルを指せる件は、v0.3.37 として直して発行した (`docs/overview/release_history.md`)。
