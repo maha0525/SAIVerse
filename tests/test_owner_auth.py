@@ -306,7 +306,7 @@ def test_allowed_host_rejects_missing_empty_and_malformed_host(monkeypatch) -> N
     ):
         assert client.get("/api/items", headers={"Host": host}).status_code == 400, repr(host)
 
-    # Host の見出しそのものが無いリクエスト (ASGI を直接呼ぶ)
+    # Host ヘッダーそのものが無いリクエスト (ASGI を直接呼ぶ)
     sent: list[dict] = []
 
     async def _receive():
@@ -470,7 +470,7 @@ def test_allowed_host_rejects_repeated_host_and_checks_every_forwarded_header(mo
     # Host が二つあるリクエストは、どちらが使われるかが後段で決まらないので断る
     assert _call_asgi_get(app, [(b"host", b"127.0.0.1:8000"), (b"host", b"127.0.0.1:8000")]) == 400
     assert _call_asgi_get(app, [(b"host", b"127.0.0.1:8000"), (b"Host", b"unrelated.example")]) == 400
-    # X-Forwarded-Host が複数の見出しに分かれていても、全部を確かめる
+    # X-Forwarded-Host が複数のヘッダーに分かれていても、全部を確かめる
     assert _call_asgi_get(
         app,
         [

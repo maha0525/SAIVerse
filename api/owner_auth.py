@@ -321,7 +321,7 @@ def _canonical_host_name(value: str) -> str | None:
 
 
 def _host_header_name(raw: str) -> str | None:
-    """``Host`` 見出しの値からホスト名を取り出す。ポートは捨てる。
+    """``Host`` ヘッダーの値からホスト名を取り出す。ポートは捨てる。
 
     IPv6 は角括弧つきの形 (``[::1]:8000``) だけを受け付ける。空・形が壊れて
     いる値は ``None`` を返す。
@@ -469,7 +469,7 @@ class AllowedHostMiddleware:
     async def _first_rejected_value(
         self, host_values: list[str], forwarded_values: list[str]
     ) -> str | None:
-        """断る理由になった見出しの値を返す。全部受け付けるなら ``None``。
+        """断る理由になったヘッダーの値を返す。全部受け付けるなら ``None``。
 
         ``Host`` はちょうど一つで、受け付ける名前であること。``X-Forwarded-Host``
         は、カンマで区切られた値のうち空でないもの全部が、受け付ける名前であること。
@@ -485,7 +485,7 @@ class AllowedHostMiddleware:
         return None
 
     async def _name_allowed(self, raw: str) -> bool:
-        """見出しの一つの値が :func:`allowed_request_host_names` に入っているか。
+        """ヘッダーの一つの値が :func:`allowed_request_host_names` に入っているか。
 
         ループバックと設定の値を先に見る。``_self_tailscale_identity()`` は
         ``tailscale`` コマンドを同期で呼ぶ (60 秒のキャッシュつき) ので、それで

@@ -9,7 +9,7 @@
  * 通ったリクエストにはその検査が効かない。
  *
  * 呼び出し元が自分で付けてきた X-Forwarded-Host は使わない (必ず上書きする)。
- * rewrites の中継 (next.config.ts) は、Next.js が同じ見出しを自分で付ける。
+ * rewrites の中継 (next.config.ts) は、Next.js が同じヘッダーを自分で付ける。
  */
 export function setForwardedHost(outgoing: Headers, incoming: Headers): void {
     outgoing.delete("x-forwarded-host");

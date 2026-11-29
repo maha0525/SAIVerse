@@ -33,20 +33,20 @@ password、OAuth access/refresh token、provider credentialのAPI応答はmask�
 
 ### ブラウザから来た操作は、SAIVerse の画面から来たものだけを受け付ける
 
-LAN に公開する起動 (待ち受けのアドレスがループバック以外) では `OwnerAuthMiddleware` が合言葉か、ログイン後の cookie を求める。LAN に公開していない既定の起動では合言葉を求めない代わりに、`api/owner_auth.py` の二つのミドルウェアを入れる (`add_request_guard_middleware` が `main.py` の起動の形に合わせて選ぶ)。
+LAN に公開する起動 (待ち受けのアドレスがループバック以外) では、すべてのリクエストに、合言葉 (`SAIVERSE_OWNER_TOKEN` に設定した値。ログインの画面では「Owner token」) か、ログイン後の cookie が要る (`OwnerAuthMiddleware`)。LAN に公開していない既定の起動では、合言葉が要らない代わりに、`api/owner_auth.py` の二つのミドルウェアが入る (どちらの構成にするかは、`main.py` の起動の設定に応じて `add_request_guard_middleware` で切り替える)。
 
-- `AllowedHostMiddleware`: `Host` が決まった名前のどれでもないリクエストを、メソッドを問わず断る (HTTP は 400 と `{"detail": "Request host is not allowed"}`、WebSocket は接続を受け付けずに閉じる)。ポートは問わず、ホスト名を大文字小文字を区別せずに比べる。`Host` が無い・空・形が壊れているリクエストも断る。受け付ける名前は `allowed_request_host_names` が毎回集める:
+- `AllowedHostMiddleware`: `Host` が決まった名前のどれでもないリクエストは、メソッドを問わず断られる (HTTP は 400 と `{"detail": "Request host is not allowed"}`、WebSocket は接続を受け付けずに閉じる)。ポートは問わず、ホスト名を大文字小文字を区別せずに比べる。`Host` が無い・空・形が壊れているリクエストと、`Host` ヘッダーが二つ以上あるリクエストも断られる。受け付ける名前の一覧は、リクエストのたびに集め直す (`allowed_request_host_names` が返すものと同じ):
   - `localhost`、`127.0.0.1`、`::1`。
   - `SAIVERSE_ALLOWED_ORIGINS` に書いた値のホスト名 (URL の形と、ホスト名だけの形の両方)。受け付ける名前を足すときは、この環境変数に書く。
   - この端末自身の Tailscale の名前と IP (`_self_tailscale_identity`)。
   - `main.py` の待ち受けのホスト (`listen_host`)。
 
-  `X-Forwarded-Host` があって空でないときは、その値 (カンマ区切りなら全部) も同じ名前の集合で確かめる。画面のサーバー (Next.js) は `/api` をバックエンドへ中継するときに `Host` を中継先の名前へ置き換え、ブラウザが画面のサーバーへ送った `Host` を `X-Forwarded-Host` に入れて渡すので、`Host` だけを見ると、画面のポートを通ったリクエストにはこの検査が効かない。rewrites の中継は Next.js がこの見出しを付ける (呼び出し元が自分で付けた値は上書きされる)。確かめる対象は、ブラウザが実際につないだ名前 (画面のサーバーが受け取った `Host`) である。呼び出し元が画面のサーバーへ `X-Forwarded-Host` として書いてきた値は、その名前を表していないので、画面のサーバーが捨てて置き換える。Route Handler (`frontend/src/app/api/` の下の `route.ts`) は fetch でリクエストを作り直すので、`frontend/src/lib/forwardedHost.ts` の `setForwardedHost` で付ける (バックエンドへつなぐ Route Handler が全部これを呼んでいることは、`frontend/scripts/test-forwarded-host.cjs` が確かめる)。`X-Forwarded-Host` が無いリクエスト (ローカルの CLI やスクリプトからバックエンドへの直接の呼び出し) は `Host` だけで決める。`Host` の見出しが二つ以上あるリクエストは断る。
+  `X-Forwarded-Host` ヘッダーがあって空でないときは、その値 (カンマ区切りなら全部) も、同じ受け付ける名前の一覧で確かめる。画面のサーバー (Next.js) は `/api` をバックエンドへ中継するときに `Host` を中継先の名前へ置き換え、ブラウザが画面のサーバーへ送った `Host` を `X-Forwarded-Host` に入れて渡す。`Host` だけを確かめる形では、画面のポートを通ったリクエストにこの制限がかからない。Next.js の中継の設定 (`frontend/next.config.ts` の `rewrites`) を通るリクエストには、Next.js がこのヘッダーを付ける (呼び出し元が自分で付けた値は上書きされる)。Route Handler (`frontend/src/app/api/` の下の `route.ts`) は fetch でリクエストを作り直すので、`frontend/src/lib/forwardedHost.ts` の `setForwardedHost` でこのヘッダーを付ける (バックエンドへつなぐ Route Handler が全部これを呼んでいることは、`frontend/scripts/test-forwarded-host.cjs` で確かめている)。確かめる対象は、ブラウザが実際につないだ名前 (画面のサーバーが受け取った `Host`) である。呼び出し元が画面のサーバーへ `X-Forwarded-Host` として書いてきた値は、その名前を表していないので、画面のサーバーの側で捨てて置き換える。`X-Forwarded-Host` が無いリクエスト (ローカルの CLI やスクリプトからバックエンドへの直接の呼び出し) は、`Host` だけで決まる。
 
-  この端末自身の Tailscale の名前と IP は `tailscale` コマンドを呼んで調べる (60 秒のキャッシュつき) ので、ほかの名前で決まらなかったときだけ、イベントループの外 (スレッド) で調べる。調べ直しは一度に一つだけで、その間に来たリクエストは前の値で決める。
+  この端末自身の Tailscale の名前と IP は、`tailscale` コマンドを呼んで調べる (60 秒のキャッシュつき)。ほかの名前で決まらなかったときだけ調べ、ほかのリクエストの処理を待たせないように別のスレッドで呼ぶ。調べ直しは一度に一つだけで、その間に来たリクエストは前の値で決まる。
 - `BrowserOriginMiddleware`: 状態を変える操作 (GET/HEAD/OPTIONS 以外) の `Origin` (無ければ `Sec-Fetch-Site` と `Referer`) を確かめる。リクエスト自身の `Host` と同じ origin を許す規則 (FastAPI の `/docs` のため) は、`Host` が上の名前に限られていることを前提にしている。
 
-`AllowedHostMiddleware` は `BrowserOriginMiddleware` と CORS より外側に置き、最初に走る。`BaseHTTPMiddleware` は WebSocket を通過させるので、`AllowedHostMiddleware` は ASGI の形で書いてある。
+`AllowedHostMiddleware` は `BrowserOriginMiddleware` と CORS より外側に置いてあり、最初に実行される。`BaseHTTPMiddleware` は WebSocket をそのまま通すので、`AllowedHostMiddleware` は WebSocket も扱える ASGI (Python の Web サーバーとアプリの間の規格) の形式で書いてある。
 
 ### world backup / restore / updateの基準仕様は一つ
 
@@ -99,9 +99,9 @@ upgrade registry import失敗、handler遷移graphの欠損、未来version、�
 
 ## 経緯: LAN に公開していない起動で Host を限った (2026-11-29)
 
-`BrowserOriginMiddleware` (2026-11-15) はリクエスト自身の `Host` と同じ origin を許していたが、バックエンドは `Host` を確かめていなかった。そのため、LAN に公開していない起動に `AllowedHostMiddleware` を足し、受け付ける `Host` を上の名前だけに限った。LAN に公開する起動 (`OwnerAuthMiddleware`) は合言葉か cookie を求め、状態を変える操作の `Origin` を `SAIVERSE_ALLOWED_ORIGINS` とだけ照らし合わせる (`Host` と同じ origin を許す規則が無い) ので、変えていない。
+`BrowserOriginMiddleware` (2026-11-15) では、リクエスト自身の `Host` と同じ origin が許されていたが、バックエンドの側で `Host` を確かめていなかった。そのため、LAN に公開していない起動に `AllowedHostMiddleware` を足し、受け付ける `Host` を上の名前だけに限った。LAN に公開する起動では、合言葉か cookie が要り、状態を変える操作の `Origin` は `SAIVERSE_ALLOWED_ORIGINS` とだけ照らし合わされる (`Host` と同じ origin を許す規則が無い) ので、変えていない。
 
-2026-11-30: 上の検査を `X-Forwarded-Host` にも広げた。画面のサーバーは既定ですべてのアドレスで待ち受け、バックエンドへの中継で `Host` を置き換えるので、`Host` だけを見る検査は、バックエンドへ直接来たリクエストにしか効いていなかった (隔離した環境で確かめた)。この変更で、受け付ける名前に入っていない名前 (LAN の IP や機体の名前) で画面を開いている場合は、API が 400 で断られる。その名前を `SAIVERSE_ALLOWED_ORIGINS` に書けば通る。そういう開き方では、ブラウザからの状態を変える操作は、この変更の前から `Origin` の検査で断られていた。ブラウザ以外 (`Origin` を付けないスクリプトや機器) が画面のポートを通して API を呼ぶ使い方は、この変更で初めて断られる。
+2026-11-30: 上の検査を `X-Forwarded-Host` にも広げた。画面のサーバーは既定ですべてのアドレスで待ち受け、バックエンドへの中継で `Host` を置き換える。`Host` ヘッダーだけを確かめる形では、バックエンドへ直接届いたリクエストにしか制限がかかっていなかった (本番と切り離したテスト用の環境で確かめた)。この変更で、受け付ける名前に入っていない名前 (LAN の IP や PC の名前) で画面を開いている場合は、API が 400 で断られる。その名前を `SAIVERSE_ALLOWED_ORIGINS` に書けば通る。そういう開き方では、ブラウザからの状態を変える操作は、この変更の前から `Origin` の検査で断られていた。ブラウザ以外 (`Origin` を付けないスクリプトや機器) が画面のポートを通して API を呼ぶ使い方は、この変更で初めて断られる。
 
 ## 経緯: 監査第二陣・共通境界hardening (2026-08-04 in_flight 記録テーブルより移送)
 
