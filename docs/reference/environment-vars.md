@@ -30,6 +30,8 @@ HTTP 中継の設定値は `http://host:port` のような origin とし、末�
 
 `SAIVERSE_BACKEND_ORIGIN` に `localhost`・`127.0.0.1` 以外の名前を書いてバックエンドへ中継する場合は、その名前を `SAIVERSE_ALLOWED_ORIGINS` にも書く。書かないと、中継されたリクエストが 400 (`Request host is not allowed`) で断られる。
 
+LAN に公開していない既定の起動で、画面を `localhost`・`127.0.0.1`・この端末自身の Tailscale の名前や IP 以外の名前 (LAN の IP、機体の名前、手前に置いたリバースプロキシの名前) で開く場合も、その名前を `SAIVERSE_ALLOWED_ORIGINS` に書く。書かないと、画面からの API の呼び出しが同じ 400 で断られる。
+
 ## SearXNG の導入・起動
 
 この節は `.env` ではなく、セットアップ・起動スクリプトを実行するシェルの環境変数で指定する。通常は変更不要。既定版は `scripts/searxng_pin.json` で固定し、起動時に同じ版と依存の実 import を確認する。

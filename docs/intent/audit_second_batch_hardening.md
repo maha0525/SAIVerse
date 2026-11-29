@@ -40,6 +40,10 @@ LAN に公開する起動 (待ち受けのアドレスがループバック以�
   - `SAIVERSE_ALLOWED_ORIGINS` に書いた値のホスト名 (URL の形と、ホスト名だけの形の両方)。受け付ける名前を足すときは、この環境変数に書く。
   - この端末自身の Tailscale の名前と IP (`_self_tailscale_identity`)。
   - `main.py` の待ち受けのホスト (`listen_host`)。
+
+  `X-Forwarded-Host` があって空でないときは、その値 (カンマ区切りなら全部) も同じ名前の集合で確かめる。画面のサーバー (Next.js) は `/api` をバックエンドへ中継するときに `Host` を中継先の名前へ置き換え、ブラウザが画面のサーバーへ送った `Host` を `X-Forwarded-Host` に入れて渡すので、`Host` だけを見ると、画面のポートを通ったリクエストにはこの検査が効かない。rewrites の中継は Next.js がこの見出しを付ける (呼び出し元が自分で付けた値は上書きされる)。Route Handler (`frontend/src/app/api/` の下の `route.ts`) は fetch でリクエストを作り直すので、`frontend/src/lib/forwardedHost.ts` の `setForwardedHost` で付ける (バックエンドへつなぐ Route Handler が全部これを呼んでいることは、`frontend/scripts/test-forwarded-host.cjs` が確かめる)。`X-Forwarded-Host` が無いリクエスト (ローカルの CLI やスクリプトからバックエンドへの直接の呼び出し) は `Host` だけで決める。`Host` の見出しが二つ以上あるリクエストは断る。
+
+  この端末自身の Tailscale の名前と IP は `tailscale` コマンドを呼んで調べる (60 秒のキャッシュつき) ので、ほかの名前で決まらなかったときだけ、イベントループの外 (スレッド) で調べる。
 - `BrowserOriginMiddleware`: 状態を変える操作 (GET/HEAD/OPTIONS 以外) の `Origin` (無ければ `Sec-Fetch-Site` と `Referer`) を確かめる。リクエスト自身の `Host` と同じ origin を許す規則 (FastAPI の `/docs` のため) は、`Host` が上の名前に限られていることを前提にしている。
 
 `AllowedHostMiddleware` は `BrowserOriginMiddleware` と CORS より外側に置き、最初に走る。`BaseHTTPMiddleware` は WebSocket を通過させるので、`AllowedHostMiddleware` は ASGI の形で書いてある。
@@ -96,6 +100,8 @@ upgrade registry import失敗、handler遷移graphの欠損、未来version、�
 ## 経緯: LAN に公開していない起動で Host を限った (2026-11-29)
 
 `BrowserOriginMiddleware` (2026-11-15) はリクエスト自身の `Host` と同じ origin を許していたが、バックエンドは `Host` を確かめていなかった。そのため、LAN に公開していない起動に `AllowedHostMiddleware` を足し、受け付ける `Host` を上の名前だけに限った。LAN に公開する起動 (`OwnerAuthMiddleware`) は合言葉か cookie を求め、状態を変える操作の `Origin` を `SAIVERSE_ALLOWED_ORIGINS` とだけ照らし合わせる (`Host` と同じ origin を許す規則が無い) ので、変えていない。
+
+2026-11-30: 上の検査を `X-Forwarded-Host` にも広げた。画面のサーバーは既定ですべてのアドレスで待ち受け、バックエンドへの中継で `Host` を置き換えるので、`Host` だけを見る検査は、バックエンドへ直接来たリクエストにしか効いていなかった (隔離した環境で確かめた)。この変更で、受け付ける名前に入っていない名前 (LAN の IP や機体の名前) で画面を開いている場合は、API が 400 で断られる。その名前を `SAIVERSE_ALLOWED_ORIGINS` に書けば通る。そういう開き方では、ブラウザからの状態を変える操作は、この変更の前から `Origin` の検査で断られていた。ブラウザ以外 (`Origin` を付けないスクリプトや機器) が画面のポートを通して API を呼ぶ使い方は、この変更で初めて断られる。
 
 ## 経緯: 監査第二陣・共通境界hardening (2026-08-04 in_flight 記録テーブルより移送)
 

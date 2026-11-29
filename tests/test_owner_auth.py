@@ -378,6 +378,117 @@ def test_allowed_host_accepts_listen_host() -> None:
     assert {"localhost", "127.0.0.1", "::1"} <= names
 
 
+def test_host_header_name_trims_only_spaces_and_tabs_and_rejects_control_characters() -> None:
+    assert owner_auth._host_header_name(" localhost:8000\t") == "localhost"
+    for raw in ("localhost\x0b", "\x0clocalhost", "local\x00host", "localhost\x7f", "localhost\n"):
+        assert owner_auth._host_header_name(raw) is None, repr(raw)
+
+
+def test_allowed_host_checks_forwarded_host_from_the_frontend_proxy(monkeypatch) -> None:
+    """画面のサーバーの中継は Host を置き換え、元の Host を X-Forwarded-Host で渡す。"""
+    monkeypatch.setattr(
+        owner_auth,
+        "_self_tailscale_identity",
+        lambda: ("saiverse-host.tail0000.ts.net", frozenset({"100.64.0.10"})),
+    )
+    monkeypatch.setenv("SAIVERSE_ALLOWED_ORIGINS", "http://lan-pc.example:3000")
+    client = TestClient(_guarded_local_app(), base_url="http://127.0.0.1:8000")
+    backend = {"Host": "127.0.0.1:8000"}
+
+    for forwarded in (
+        "localhost:3000",
+        "127.0.0.1:3000",
+        "[::1]:3000",
+        "saiverse-host.tail0000.ts.net",
+        "100.64.0.10:3000",
+        "lan-pc.example:3000",
+        "localhost:3000, 127.0.0.1:3000",
+        "",
+        " , ",
+    ):
+        headers = {**backend, "X-Forwarded-Host": forwarded}
+        assert client.get("/api/items", headers=headers).status_code == 200, repr(forwarded)
+
+    for forwarded in (
+        "unrelated.example:3000",
+        "unrelated.example",
+        "localhost:3000, unrelated.example:3000",
+        "unrelated.example:3000, localhost:3000",
+        "other-host.tail0000.ts.net",
+        "user@localhost:3000",
+        "localhost/evil",
+    ):
+        headers = {**backend, "X-Forwarded-Host": forwarded}
+        response = client.get("/api/items", headers=headers)
+        assert response.status_code == 400, repr(forwarded)
+        assert response.json() == {"detail": "Request host is not allowed"}
+        assert client.post("/api/items", headers=headers).status_code == 400, repr(forwarded)
+
+    with pytest.raises(WebSocketDisconnect) as excinfo:
+        with client.websocket_connect(
+            "ws://127.0.0.1:8000/api/ws",
+            headers={"X-Forwarded-Host": "unrelated.example:3000"},
+        ) as websocket:
+            websocket.receive_text()
+    assert excinfo.value.code == 1008
+
+
+def _call_asgi_get(app: FastAPI, headers: list[tuple[bytes, bytes]]) -> int:
+    sent: list[dict] = []
+
+    async def _receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def _send(message):
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/api/items",
+        "raw_path": b"/api/items",
+        "query_string": b"",
+        "root_path": "",
+        "headers": headers,
+        "client": ("127.0.0.1", 50000),
+        "server": ("127.0.0.1", 8000),
+    }
+    asyncio.run(app(scope, _receive, _send))
+    assert sent[0]["type"] == "http.response.start"
+    return sent[0]["status"]
+
+
+def test_allowed_host_rejects_repeated_host_and_checks_every_forwarded_header(monkeypatch) -> None:
+    _no_tailscale(monkeypatch)
+    monkeypatch.delenv("SAIVERSE_ALLOWED_ORIGINS", raising=False)
+    app = _guarded_local_app()
+
+    assert _call_asgi_get(app, [(b"host", b"127.0.0.1:8000")]) == 200
+    # Host が二つあるリクエストは、どちらが使われるかが後段で決まらないので断る
+    assert _call_asgi_get(app, [(b"host", b"127.0.0.1:8000"), (b"host", b"127.0.0.1:8000")]) == 400
+    assert _call_asgi_get(app, [(b"host", b"127.0.0.1:8000"), (b"Host", b"unrelated.example")]) == 400
+    # X-Forwarded-Host が複数の見出しに分かれていても、全部を確かめる
+    assert _call_asgi_get(
+        app,
+        [
+            (b"host", b"127.0.0.1:8000"),
+            (b"x-forwarded-host", b"localhost:3000"),
+            (b"X-Forwarded-Host", b"unrelated.example:3000"),
+        ],
+    ) == 400
+    assert _call_asgi_get(
+        app,
+        [
+            (b"host", b"127.0.0.1:8000"),
+            (b"x-forwarded-host", b"localhost:3000"),
+            (b"x-forwarded-host", b"127.0.0.1:3000"),
+        ],
+    ) == 200
+
+
 def test_rejected_host_warning_is_throttled_per_value(monkeypatch, caplog) -> None:
     _no_tailscale(monkeypatch)
     monkeypatch.delenv("SAIVERSE_ALLOWED_ORIGINS", raising=False)

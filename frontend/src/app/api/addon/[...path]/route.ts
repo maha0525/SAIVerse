@@ -18,6 +18,7 @@
 import type { NextRequest } from "next/server";
 
 import { resolveBackendOrigin } from "../../../../../backend-origin.cjs";
+import { setForwardedHost } from "@/lib/forwardedHost";
 
 const BACKEND = resolveBackendOrigin();
 
@@ -67,6 +68,7 @@ async function proxy(
 
     const method = req.method.toUpperCase();
     const headers = filterHeaders(req.headers, STRIP_REQUEST_HEADERS);
+    setForwardedHost(headers, req.headers);
 
     // audio/video 系 GET は Range ヘッダを剥がして常に 200 OK で全量取得する。
     // Chrome の <audio> は progressive streaming (Range + 206) モードだと

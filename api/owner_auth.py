@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import BaseHTTPMiddleware
 
 logger = logging.getLogger(__name__)
@@ -297,8 +298,11 @@ def _host_header_name(raw: str) -> str | None:
     IPv6 は角括弧つきの形 (``[::1]:8000``) だけを受け付ける。空・形が壊れて
     いる値は ``None`` を返す。
     """
-    value = raw.strip()
-    if not value or any(char in _HOST_HEADER_FORBIDDEN_CHARS for char in value):
+    value = raw.strip(" 	")
+    if not value or any(
+        char in _HOST_HEADER_FORBIDDEN_CHARS or ord(char) < 0x21 or ord(char) == 0x7F
+        for char in value
+    ):
         return None
     try:
         parts = urlsplit(f"//{value}")
@@ -370,16 +374,11 @@ def _fixed_request_host_names(extra_hosts: tuple[str, ...] = ()) -> set[str]:
     return names
 
 
-def _request_host_allowed(host_name: str, extra_hosts: tuple[str, ...] = ()) -> bool:
-    """``host_name`` (比較用の形) が :func:`allowed_request_host_names` に入っているか。
-
-    ループバックと設定の値を先に見る。``_self_tailscale_identity()`` は
-    ``tailscale`` コマンドを同期で呼ぶ (60 秒のキャッシュつき) ので、
-    それで決まらなかった ``Host`` のときだけ呼ぶ。
-    """
-    if host_name in _fixed_request_host_names(extra_hosts):
-        return True
-    tailscale_host, tailscale_ips = _self_tailscale_identity()
+def _is_own_tailscale_name(
+    host_name: str, identity: tuple[str | None, frozenset[str]]
+) -> bool:
+    """``host_name`` (比較用の形) が、この端末自身の Tailscale のホスト名か IP か。"""
+    tailscale_host, tailscale_ips = identity
     if tailscale_host and host_name == tailscale_host.lower():
         return True
     return host_name in tailscale_ips
@@ -396,6 +395,15 @@ class AllowedHostMiddleware:
     ``BaseHTTPMiddleware`` は WebSocket を通過させるので、ASGI の形で書き、
     HTTP と WebSocket の両方に効かせる。Starlette の ``TrustedHostMiddleware``
     は一覧が起動時に固定されるため、後から変わる Tailscale の値を扱えない。
+
+    ``X-Forwarded-Host`` も同じ集合で確かめる。画面のサーバー (Next.js) は
+    ``/api`` をバックエンドへ中継するときに ``Host`` を中継先の名前へ置き換え、
+    ブラウザが画面のサーバーへ送った ``Host`` を ``X-Forwarded-Host`` に入れて
+    渡す (rewrites は Next.js が、Route Handler は
+    ``frontend/src/lib/forwardedHost.ts`` が付ける)。``Host`` だけを見ると、
+    画面のポートを通ったリクエストにはこの検査が効かない。``X-Forwarded-Host``
+    が無い・空のリクエスト (ローカルの CLI やスクリプトからの直接の呼び出し) は
+    ``Host`` だけで決める。
     """
 
     def __init__(self, app, extra_hosts: tuple[str, ...] = ()) -> None:
@@ -409,23 +417,59 @@ class AllowedHostMiddleware:
             await self.app(scope, receive, send)
             return
 
-        raw_host = ""
+        host_values: list[str] = []
+        forwarded_values: list[str] = []
         for key, value in scope.get("headers") or []:
-            if key.lower() == b"host":
-                raw_host = value.decode("latin-1")
-                break
+            name = key.lower()
+            if name == b"host":
+                host_values.append(value.decode("latin-1"))
+            elif name == b"x-forwarded-host":
+                forwarded_values.append(value.decode("latin-1"))
 
-        host_name = _host_header_name(raw_host)
-        if host_name is not None and _request_host_allowed(host_name, self.extra_hosts):
+        rejected = await self._first_rejected_value(host_values, forwarded_values)
+        if rejected is None:
             await self.app(scope, receive, send)
             return
 
-        self._log_rejected(raw_host)
+        self._log_rejected(rejected)
         if scope_type == "websocket":
             await send({"type": "websocket.close", "code": 1008})
             return
         response = JSONResponse({"detail": "Request host is not allowed"}, status_code=400)
         await response(scope, receive, send)
+
+    async def _first_rejected_value(
+        self, host_values: list[str], forwarded_values: list[str]
+    ) -> str | None:
+        """断る理由になった見出しの値を返す。全部受け付けるなら ``None``。
+
+        ``Host`` はちょうど一つで、受け付ける名前であること。``X-Forwarded-Host``
+        は、カンマで区切られた値のうち空でないもの全部が、受け付ける名前であること。
+        """
+        if len(host_values) != 1:
+            return ", ".join(host_values)
+        if not await self._name_allowed(host_values[0]):
+            return host_values[0]
+        for raw in forwarded_values:
+            for part in raw.split(","):
+                if part.strip(" 	") and not await self._name_allowed(part):
+                    return raw
+        return None
+
+    async def _name_allowed(self, raw: str) -> bool:
+        """見出しの一つの値が :func:`allowed_request_host_names` に入っているか。
+
+        ループバックと設定の値を先に見る。``_self_tailscale_identity()`` は
+        ``tailscale`` コマンドを同期で呼ぶ (60 秒のキャッシュつき) ので、それで
+        決まらなかった値のときだけ、イベントループの外 (スレッド) で呼ぶ。
+        """
+        host_name = _host_header_name(raw)
+        if host_name is None:
+            return False
+        if host_name in _fixed_request_host_names(self.extra_hosts):
+            return True
+        identity = await run_in_threadpool(_self_tailscale_identity)
+        return _is_own_tailscale_name(host_name, identity)
 
     def _log_rejected(self, raw_host: str) -> None:
         shown = raw_host[:200]
