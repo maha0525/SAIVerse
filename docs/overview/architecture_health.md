@@ -358,7 +358,7 @@ CLAUDE.md の「After a failure we caused」節の言い方で言えば、これ
 
 **直し方の案**: `get_user_conversation_state` を `saiverse/user_conversation.py` へ移す (単独でやれる)。`day_plan.py` の、ライフ (ペルソナの活動時間帯。起床から就寝までの区間) を扱う部分 (1218-2499、約 1,280 行。`is_keepalive_allowed` を含む) を別のモジュールへ切り出す。廃止された仕組みのための空の実装 (`_open_slot_episode`、`_resolve_ref`) は、v0.4 の作り直しのときに引数ごと消す。
 
-**確かめたいことが一つある** (§8 の判断 3): キャッシュの期限を延ばすための LLM の呼び出し (`sea/runtime.py:2232` の `run_cache_keepalive`) は、`is_autonomy_on` を通らず、ペルソナごとの設定値 `autonomy_enabled` が直接読まれる (確認済み)。予約されるのは、Anthropic のモデルを使い、設定 `keep_cache_alive` が有効 (既定) のペルソナである (確認済み)。自律行動を止めている定数 `AUTONOMOUS_DRIVING_SHIPPED` の説明 (`autonomy_wiring.py:76-90`) の「止めるもの」にも「止めないもの」にも、この呼び出しは載っていない。v0.3 では自律の切り替えの画面を隠しているので、利用者はこの設定値を変えられない。意図どおりかどうかを、記録からは確かめられなかった。
+**確かめたいことが一つある** (§8 の判断 3): キャッシュの期限を延ばすための LLM の呼び出し (`sea/runtime.py:2232` の `run_cache_keepalive`) は、`is_autonomy_on` を通らず、ペルソナごとの設定値 `autonomy_enabled` が直接読まれる (確認済み)。予約されるのは、Anthropic のモデルを使い、設定 `keep_cache_alive` が有効 (既定) のペルソナである (確認済み)。自律行動を止めている定数 `AUTONOMOUS_DRIVING_SHIPPED` の説明 (`autonomy_wiring.py:76-90`) の「止めるもの」にも「止めないもの」にも、この呼び出しは載っていない。v0.3 では自律の切り替えの画面を隠しているので、利用者はこの設定値を変えられない。設計の文書 `docs/intent/life.md` の §10 の不変条件 2 には「keep-alive・TTL extend はユーザーが設定したライフの中でのみ作動する」とあるが、`is_keepalive_allowed` (`saiverse/day_plan.py`) は、その日のライフが宣言されていないときに True を返す (確認済み。関数の説明には「旧挙動のまま — 完全後方互換」とある)。v0.3 でこの呼び出しが動くのが意図どおりかどうかを、記録からは確かめられなかった。
 
 ### 3.11 [P2] テストの共通の仕組み
 
