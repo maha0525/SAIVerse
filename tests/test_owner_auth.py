@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import asyncio
+import logging
 import subprocess
+from pathlib import Path
 
-from fastapi import FastAPI
+import pytest
+from fastapi import FastAPI, WebSocket
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 import api.owner_auth as owner_auth
 from api.owner_auth import BrowserOriginMiddleware, OwnerAuthMiddleware, router
@@ -213,6 +218,194 @@ def test_browser_origin_rejects_untrusted_origin_sec_fetch_or_referer(monkeypatc
 
     # Safe GET requests remain unaffected
     assert client.get("/api/items", headers={"Origin": "https://evil.example"}).status_code == 200
+
+
+def _guarded_local_app(*, lan_mode: bool = False, listen_host: str = "127.0.0.1") -> FastAPI:
+    """main.py と同じ add_request_guard_middleware でミドルウェアを入れたアプリ。"""
+    app = FastAPI()
+
+    @app.get("/api/items")
+    def read_items():
+        return {"ok": True}
+
+    @app.post("/api/items")
+    def mutate_items():
+        return {"ok": True}
+
+    @app.websocket("/api/ws")
+    async def ws_endpoint(websocket: WebSocket):
+        await websocket.accept()
+        await websocket.send_text("hello")
+        await websocket.close()
+
+    owner_auth.add_request_guard_middleware(app, lan_mode=lan_mode, listen_host=listen_host)
+    return app
+
+
+def _no_tailscale(monkeypatch) -> None:
+    monkeypatch.setattr(owner_auth, "_self_tailscale_identity", lambda: (None, frozenset()))
+
+
+def test_allowed_host_accepts_loopback_names(monkeypatch) -> None:
+    _no_tailscale(monkeypatch)
+    monkeypatch.delenv("SAIVERSE_ALLOWED_ORIGINS", raising=False)
+    client = TestClient(_guarded_local_app(), base_url="http://127.0.0.1:8000")
+
+    for host in ("127.0.0.1:8000", "localhost:8000", "LOCALHOST", "127.0.0.1", "[::1]:8000", "[::1]"):
+        assert client.get("/api/items", headers={"Host": host}).status_code == 200, host
+        assert client.post("/api/items", headers={"Host": host}).status_code == 200, host
+
+    # 画面 (Next.js) の中継は Host をバックエンドの値に置き換え、Origin は画面のまま
+    assert client.post(
+        "/api/items",
+        headers={"Host": "127.0.0.1:8000", "Origin": "http://localhost:3000"},
+    ).status_code == 200
+
+    # websocket_connect は base_url を使わないので、URL を丸ごと渡す
+    with client.websocket_connect("ws://127.0.0.1:8000/api/ws") as websocket:
+        assert websocket.receive_text() == "hello"
+
+
+def test_allowed_host_rejects_unrelated_names_for_every_method(monkeypatch) -> None:
+    _no_tailscale(monkeypatch)
+    monkeypatch.delenv("SAIVERSE_ALLOWED_ORIGINS", raising=False)
+    client = TestClient(_guarded_local_app(), base_url="http://127.0.0.1:8000")
+
+    unrelated = "unrelated.example:8000"
+    response = client.get("/api/items", headers={"Host": unrelated})
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Request host is not allowed"}
+    assert client.post("/api/items", headers={"Host": unrelated}).status_code == 400
+    assert client.post(
+        "/api/items",
+        headers={"Host": unrelated, "Origin": f"http://{unrelated}"},
+    ).status_code == 400
+
+    with pytest.raises(WebSocketDisconnect) as excinfo:
+        with client.websocket_connect(f"ws://{unrelated}/api/ws") as websocket:
+            websocket.receive_text()
+    assert excinfo.value.code == 1008
+
+
+def test_allowed_host_rejects_missing_empty_and_malformed_host(monkeypatch) -> None:
+    _no_tailscale(monkeypatch)
+    monkeypatch.delenv("SAIVERSE_ALLOWED_ORIGINS", raising=False)
+    app = _guarded_local_app()
+    client = TestClient(app, base_url="http://127.0.0.1:8000")
+
+    for host in (
+        "",
+        "   ",
+        "localhost:notaport",
+        "[::1",
+        "::1",
+        "[localhost]:8000",
+        "user@localhost:8000",
+        "localhost/evil",
+        "127.0.0.1:8000 extra",
+    ):
+        assert client.get("/api/items", headers={"Host": host}).status_code == 400, repr(host)
+
+    # Host の見出しそのものが無いリクエスト (ASGI を直接呼ぶ)
+    sent: list[dict] = []
+
+    async def _receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def _send(message):
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/api/items",
+        "raw_path": b"/api/items",
+        "query_string": b"",
+        "root_path": "",
+        "headers": [],
+        "client": ("127.0.0.1", 50000),
+        "server": ("127.0.0.1", 8000),
+    }
+    asyncio.run(app(scope, _receive, _send))
+    assert sent[0]["type"] == "http.response.start"
+    assert sent[0]["status"] == 400
+
+
+def test_allowed_host_accepts_configured_origins_in_url_and_bare_forms(monkeypatch) -> None:
+    _no_tailscale(monkeypatch)
+    monkeypatch.setenv(
+        "SAIVERSE_ALLOWED_ORIGINS",
+        "http://city.local:3000, 192.168.1.10, https://[fd00::5]:3000",
+    )
+    client = TestClient(_guarded_local_app(), base_url="http://127.0.0.1:8000")
+
+    for host in ("city.local:8000", "CITY.LOCAL", "192.168.1.10:8000", "[fd00::5]:8000", "[fd00:0::5]"):
+        assert client.get("/api/items", headers={"Host": host}).status_code == 200, host
+        assert client.post("/api/items", headers={"Host": host}).status_code == 200, host
+
+    assert client.get("/api/items", headers={"Host": "other.local:8000"}).status_code == 400
+
+
+def test_allowed_host_accepts_own_tailscale_name_and_ips(monkeypatch) -> None:
+    monkeypatch.delenv("SAIVERSE_ALLOWED_ORIGINS", raising=False)
+    monkeypatch.setattr(
+        owner_auth,
+        "_self_tailscale_identity",
+        lambda: ("my-pc.tailnet-abc.ts.net", frozenset({"100.64.0.10", "fd7a:115c:a1e0::1"})),
+    )
+    client = TestClient(_guarded_local_app(), base_url="http://127.0.0.1:8000")
+
+    for host in (
+        "my-pc.tailnet-abc.ts.net:8000",
+        "MY-PC.tailnet-abc.ts.net",
+        "100.64.0.10:8000",
+        "[fd7a:115c:a1e0::1]:8000",
+        "[fd7a:115c:a1e0:0:0:0:0:1]:8000",
+    ):
+        assert client.get("/api/items", headers={"Host": host}).status_code == 200, host
+        assert client.post("/api/items", headers={"Host": host}).status_code == 200, host
+
+    for host in ("other-pc.tailnet-abc.ts.net:8000", "100.64.0.99:8000"):
+        assert client.get("/api/items", headers={"Host": host}).status_code == 400, host
+
+
+def test_allowed_host_accepts_listen_host() -> None:
+    names = owner_auth.allowed_request_host_names(("box.internal",))
+    assert "box.internal" in names
+    assert {"localhost", "127.0.0.1", "::1"} <= names
+
+
+def test_rejected_host_warning_is_throttled_per_value(monkeypatch, caplog) -> None:
+    _no_tailscale(monkeypatch)
+    monkeypatch.delenv("SAIVERSE_ALLOWED_ORIGINS", raising=False)
+    client = TestClient(_guarded_local_app(), base_url="http://127.0.0.1:8000")
+
+    with caplog.at_level(logging.WARNING, logger=owner_auth.logger.name):
+        for _ in range(3):
+            client.get("/api/items", headers={"Host": "unrelated.example"})
+        client.get("/api/items", headers={"Host": "another.example"})
+
+    messages = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
+    assert sum("unrelated.example" in message for message in messages) == 1
+    assert sum("another.example" in message for message in messages) == 1
+
+
+def test_request_guard_middleware_depends_on_lan_mode() -> None:
+    local_classes = [m.cls for m in _guarded_local_app(lan_mode=False).user_middleware]
+    assert local_classes == [owner_auth.AllowedHostMiddleware, BrowserOriginMiddleware]
+
+    lan_classes = [m.cls for m in _guarded_local_app(lan_mode=True).user_middleware]
+    assert lan_classes == [OwnerAuthMiddleware]
+
+
+def test_main_installs_request_guards_through_shared_function() -> None:
+    source = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
+    assert "add_request_guard_middleware(app, lan_mode=lan_mode, listen_host=listen_host)" in source
+    assert "app.add_middleware(BrowserOriginMiddleware)" not in source
+    assert "app.add_middleware(OwnerAuthMiddleware)" not in source
 
 
 def test_self_tailscale_identity_reads_tailscale_status_json(monkeypatch) -> None:

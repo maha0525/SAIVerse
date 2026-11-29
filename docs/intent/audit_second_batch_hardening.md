@@ -31,6 +31,19 @@ text spell、pre-spell、realtime spell、Playbook node/finalizer、native/MCP t
 
 password、OAuth access/refresh token、provider credentialのAPI応答はmaskと`is_set`に限定する。credentialを任意endpointと組み合わせず、provider recordと接続先policyへ紐づける。
 
+### ブラウザから来た操作は、SAIVerse の画面から来たものだけを受け付ける
+
+LAN に公開する起動 (待ち受けのアドレスがループバック以外) では `OwnerAuthMiddleware` が合言葉か、ログイン後の cookie を求める。LAN に公開していない既定の起動では合言葉を求めない代わりに、`api/owner_auth.py` の二つのミドルウェアを入れる (`add_request_guard_middleware` が `main.py` の起動の形に合わせて選ぶ)。
+
+- `AllowedHostMiddleware`: `Host` が決まった名前のどれでもないリクエストを、メソッドを問わず断る (HTTP は 400 と `{"detail": "Request host is not allowed"}`、WebSocket は接続を受け付けずに閉じる)。ポートは問わず、ホスト名を大文字小文字を区別せずに比べる。`Host` が無い・空・形が壊れているリクエストも断る。受け付ける名前は `allowed_request_host_names` が毎回集める:
+  - `localhost`、`127.0.0.1`、`::1`。
+  - `SAIVERSE_ALLOWED_ORIGINS` に書いた値のホスト名 (URL の形と、ホスト名だけの形の両方)。受け付ける名前を足すときは、この環境変数に書く。
+  - この端末自身の Tailscale の名前と IP (`_self_tailscale_identity`)。
+  - `main.py` の待ち受けのホスト (`listen_host`)。
+- `BrowserOriginMiddleware`: 状態を変える操作 (GET/HEAD/OPTIONS 以外) の `Origin` (無ければ `Sec-Fetch-Site` と `Referer`) を確かめる。リクエスト自身の `Host` と同じ origin を許す規則 (FastAPI の `/docs` のため) は、`Host` が上の名前に限られていることを前提にしている。
+
+`AllowedHostMiddleware` は `BrowserOriginMiddleware` と CORS より外側に置き、最初に走る。`BaseHTTPMiddleware` は WebSocket を通過させるので、`AllowedHostMiddleware` は ASGI の形で書いてある。
+
 ### world backup / restore / updateの基準仕様は一つ
 
 world snapshot、restore、update前復元点は共通engineへ集約する。restoreは停止状態だけで実行し、全archive/DB検証、staging、swap、rollbackを一単位にする。
@@ -79,6 +92,10 @@ upgrade registry import失敗、handler遷移graphの欠損、未来version、�
 - frontend `tsc --noEmit`: pass。ESLintは0 errors（既存warnings 243）。
 - `scripts/gen_reference_docs.py --check`: pass。`git diff --check`: pass。
 - 全体回帰中に発見したテスト側の `SAIVERSE_HOME` 復元漏れ3箇所と、閉じたevent loopを再利用する順序依存も修正した。
+
+## 経緯: LAN に公開していない起動で Host を限った (2026-11-29)
+
+`BrowserOriginMiddleware` (2026-11-15) はリクエスト自身の `Host` と同じ origin を許していたが、バックエンドは `Host` を確かめていなかった。そのため、LAN に公開していない起動に `AllowedHostMiddleware` を足し、受け付ける `Host` を上の名前だけに限った。LAN に公開する起動 (`OwnerAuthMiddleware`) は合言葉か cookie を求め、状態を変える操作の `Origin` を `SAIVERSE_ALLOWED_ORIGINS` とだけ照らし合わせる (`Host` と同じ origin を許す規則が無い) ので、変えていない。
 
 ## 経緯: 監査第二陣・共通境界hardening (2026-08-04 in_flight 記録テーブルより移送)
 

@@ -272,6 +272,188 @@ class BrowserOriginMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
+#: ``Host`` として常に受け付けるホスト名 (この端末自身のループバック)。
+LOOPBACK_HOST_NAMES = ("localhost", "127.0.0.1", "::1")
+
+_HOST_HEADER_FORBIDDEN_CHARS = frozenset("/\\?#@ \t\r\n")
+_REJECTED_HOST_LOG_INTERVAL_SECONDS = 60.0
+_REJECTED_HOST_LOG_MAX_ENTRIES = 256
+
+
+def _canonical_host_name(value: str) -> str | None:
+    """ホスト名を比較用の形 (小文字。IP アドレスは標準の表記) にする。"""
+    name = value.strip().lower()
+    if not name:
+        return None
+    try:
+        return str(ipaddress.ip_address(name))
+    except ValueError:
+        return name
+
+
+def _host_header_name(raw: str) -> str | None:
+    """``Host`` 見出しの値からホスト名を取り出す。ポートは捨てる。
+
+    IPv6 は角括弧つきの形 (``[::1]:8000``) だけを受け付ける。空・形が壊れて
+    いる値は ``None`` を返す。
+    """
+    value = raw.strip()
+    if not value or any(char in _HOST_HEADER_FORBIDDEN_CHARS for char in value):
+        return None
+    try:
+        parts = urlsplit(f"//{value}")
+        hostname = parts.hostname
+        _ = parts.port  # ポートが数字でなければ ValueError
+    except ValueError:
+        return None
+    if not hostname:
+        return None
+    if value.startswith("["):
+        try:
+            ipaddress.IPv6Address(hostname)
+        except ValueError:
+            return None
+    elif ":" in hostname:
+        # 角括弧の無い IPv6 は Host の形として正しくない。
+        return None
+    return _canonical_host_name(hostname)
+
+
+def _configured_host_name(value: str) -> str | None:
+    """``SAIVERSE_ALLOWED_ORIGINS`` の一つの値 (URL の形か、ホスト名だけの形) のホスト名。"""
+    value = value.strip().rstrip("/")
+    if not value:
+        return None
+    if "://" in value:
+        try:
+            hostname = urlsplit(value).hostname
+        except ValueError:
+            return None
+        return _canonical_host_name(hostname) if hostname else None
+    return _host_header_name(value)
+
+
+def allowed_request_host_names(extra_hosts: tuple[str, ...] = ()) -> set[str]:
+    """LAN に公開していない起動で、``Host`` として受け付けるホスト名の集合。
+
+    次の値を集める:
+
+    - ``LOOPBACK_HOST_NAMES`` (``localhost``、``127.0.0.1``、``::1``)。
+    - ``allowed_browser_origins()`` と ``_configured_origins()`` の値のホスト名
+      (環境変数 ``SAIVERSE_ALLOWED_ORIGINS``。URL の形とホスト名だけの形の両方)。
+    - この端末自身の Tailscale のホスト名と IP (``_self_tailscale_identity()``)。
+    - ``extra_hosts`` (main.py が渡す待ち受けのホスト ``listen_host``)。
+    """
+    names = _fixed_request_host_names(extra_hosts)
+    tailscale_host, tailscale_ips = _self_tailscale_identity()
+    if tailscale_host:
+        names.add(tailscale_host.lower())
+    names.update(tailscale_ips)
+    return names
+
+
+def _fixed_request_host_names(extra_hosts: tuple[str, ...] = ()) -> set[str]:
+    """:func:`allowed_request_host_names` のうち、Tailscale を除いた分。"""
+    names = {name for name in (_canonical_host_name(h) for h in LOOPBACK_HOST_NAMES) if name}
+    for origin in allowed_browser_origins():
+        name = _configured_host_name(origin)
+        if name:
+            names.add(name)
+    for value in _configured_origins():
+        name = _configured_host_name(value)
+        if name:
+            names.add(name)
+    for value in extra_hosts:
+        name = _configured_host_name(value)
+        if name:
+            names.add(name)
+    return names
+
+
+def _request_host_allowed(host_name: str, extra_hosts: tuple[str, ...] = ()) -> bool:
+    """``host_name`` (比較用の形) が :func:`allowed_request_host_names` に入っているか。
+
+    ループバックと設定の値を先に見る。``_self_tailscale_identity()`` は
+    ``tailscale`` コマンドを同期で呼ぶ (60 秒のキャッシュつき) ので、
+    それで決まらなかった ``Host`` のときだけ呼ぶ。
+    """
+    if host_name in _fixed_request_host_names(extra_hosts):
+        return True
+    tailscale_host, tailscale_ips = _self_tailscale_identity()
+    if tailscale_host and host_name == tailscale_host.lower():
+        return True
+    return host_name in tailscale_ips
+
+
+class AllowedHostMiddleware:
+    """LAN に公開していない起動で、``Host`` が決まった名前のどれでもないリクエストを断る。
+
+    ブラウザから来た操作を、SAIVerse の画面から来たものだけに限るため。
+    ``BrowserOriginMiddleware`` はリクエスト自身の ``Host`` と同じ origin を
+    許すので、``Host`` を限らないとその規則が弱くなる。受け付ける名前は
+    :func:`allowed_request_host_names` が集める。
+
+    ``BaseHTTPMiddleware`` は WebSocket を通過させるので、ASGI の形で書き、
+    HTTP と WebSocket の両方に効かせる。Starlette の ``TrustedHostMiddleware``
+    は一覧が起動時に固定されるため、後から変わる Tailscale の値を扱えない。
+    """
+
+    def __init__(self, app, extra_hosts: tuple[str, ...] = ()) -> None:
+        self.app = app
+        self.extra_hosts = tuple(extra_hosts)
+        self._rejected_log_times: dict[str, float] = {}
+
+    async def __call__(self, scope, receive, send) -> None:
+        scope_type = scope.get("type")
+        if scope_type not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+
+        raw_host = ""
+        for key, value in scope.get("headers") or []:
+            if key.lower() == b"host":
+                raw_host = value.decode("latin-1")
+                break
+
+        host_name = _host_header_name(raw_host)
+        if host_name is not None and _request_host_allowed(host_name, self.extra_hosts):
+            await self.app(scope, receive, send)
+            return
+
+        self._log_rejected(raw_host)
+        if scope_type == "websocket":
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        response = JSONResponse({"detail": "Request host is not allowed"}, status_code=400)
+        await response(scope, receive, send)
+
+    def _log_rejected(self, raw_host: str) -> None:
+        shown = raw_host[:200]
+        now = time.monotonic()
+        last = self._rejected_log_times.get(shown)
+        if last is not None and (now - last) < _REJECTED_HOST_LOG_INTERVAL_SECONDS:
+            return
+        if len(self._rejected_log_times) >= _REJECTED_HOST_LOG_MAX_ENTRIES:
+            self._rejected_log_times.clear()
+        self._rejected_log_times[shown] = now
+        logger.warning("Rejected request with a host that is not allowed: %r", shown)
+
+
+def add_request_guard_middleware(app, *, lan_mode: bool, listen_host: str) -> None:
+    """main.py の起動の形に合わせて、リクエストを検査するミドルウェアを入れる。
+
+    - LAN に公開する起動 (``lan_mode``): ``OwnerAuthMiddleware`` だけ。
+    - LAN に公開していない起動: ``BrowserOriginMiddleware`` と、その外側に
+      ``AllowedHostMiddleware``。``add_middleware`` は後に足したものほど外側に
+      なるので、``Host`` の検査が Origin の検査や CORS より先に走る。
+    """
+    if lan_mode:
+        app.add_middleware(OwnerAuthMiddleware)
+        return
+    app.add_middleware(BrowserOriginMiddleware)
+    app.add_middleware(AllowedHostMiddleware, extra_hosts=(listen_host,))
+
+
 class OwnerAuthMiddleware(BaseHTTPMiddleware):
     """Protect the API when the backend is explicitly exposed beyond loopback."""
 

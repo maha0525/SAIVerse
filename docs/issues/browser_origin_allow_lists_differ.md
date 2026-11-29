@@ -24,7 +24,7 @@
 - **LAN に公開していて、SAIVerse を動かしている端末の上で `http://localhost:3000` から画面を開いたとき。** CORS と音声通話は既定で通すが、状態を変える HTTP の操作の検査は、`SAIVERSE_ALLOWED_ORIGINS` に `localhost` が書かれていなければ 403 で断る。
 - **LAN に公開しておらず、この端末自身の Tailscale のアドレスから画面を開いたとき。** 状態を変える HTTP の操作は通るが、音声通話の WebSocket の検査は Tailscale のアドレスを知らないので、`bad_origin` で断る可能性がある。音声通話の画面 (`frontend/src/components/VoiceCallModal.tsx`) は、Next.js を通さずにバックエンドのポート 8000 へ直接つなぐ。この構成で Tailscale から 8000 番に届くかは確かめていない。
 
-3 通りのうち、`_browser_origin_allowed` にだけある「操作の届け先と同じ出どころなら通す」規則は、安全の面から別に確かめる必要がある。その内容は、公開のリポジトリには書かず、オーナーへの報告に分けて書いた (2026-11-29)。
+3 通りのうち、`_browser_origin_allowed` にだけある「操作の届け先と同じ出どころなら通す」規則は、安全の面から別に確かめる必要がある。その内容は、公開のリポジトリには書かず、オーナーへの報告に分けて書いた (2026-11-29)。同じ日に、LAN に公開していない起動では `AllowedHostMiddleware` が `Host` を決まった名前だけに限るようにした (受け付ける名前は [監査第二陣の intent](../intent/audit_second_batch_hardening.md) の「ブラウザから来た操作は、SAIVerse の画面から来たものだけを受け付ける」)。この規則は残してあり、`Host` が限られた後は、受け付ける名前で開いたバックエンド自身のページ (FastAPI の `/docs` など) からの操作だけを通す。
 
 ## 揃え方の選択肢
 
