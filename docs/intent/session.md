@@ -1,6 +1,6 @@
 # Intent Document: Session
 
-**ステータス**: 起草中 (v0.1, 2026-05-28)。**2026-07-13: [life.md](life.md) が本書 §6 未確定事項に回答**——ライフ（活動区間の宣言）＝制御プレーン / Session＝データプレーンの関係で位置づけ直し、life.md レビュー通過後に本書を吸収改訂する。均等モードではライフ終端が Session 終了の第一基準になる（安全弁基準は存置）。
+**ステータス**: 起草中 (v0.1, 2026-05-28)。**2026-07-13: [life.md](life.md) が本書 §6 未確定事項に回答**——ライフ（活動区間の宣言）＝制御プレーン / Session＝データプレーンの関係で位置づけ直し、life.md レビュー通過後に本書を統合改訂する。均等モードではライフ終端が Session 終了の第一基準になる（安全弁基準は存置）。
 **位置付け**: Metabolism / head 安定化 / Chronicle 生成 / prompt cache TTL / anchor 管理 を「セッション」という単一概念に統合し、世代の取り残しを解消する。
 **前提**: [`cached_head_architecture.md`](cached_head_architecture.md) (head 安定性) / [`line_tag_responsibility.md §10`](persona_cognition/line_tag_responsibility.md) (aspect 統合の手本) / [`cache_lifecycle_control.md`](cache_lifecycle_control.md) (TTL 戦略)
 
@@ -12,7 +12,7 @@
 
 ある機構が更新されても、周辺機構の前提が連動して更新されない。結果として各機構は局所では正しく動くが、組み合わせると整合が取れない状態が累積している。
 
-aspect は model / scope / line_role の 3 概念を「ペルソナの状態の一側面」という単一概念に畳んだ統合の成功例である。本整理はこれと同性質の作業を、散らかった側にも進めることが目的。ただし aspect を中心に据えない (中心を固定するとその射程外の関心事が思考から落ちる)。複数の不整合源を並列に扱いながら統合の機会を見出す。
+aspect は model / scope / line_role の 3 概念を「ペルソナの状態の一側面」という単一概念にまとめた統合の成功例である。本整理はこれと同性質の作業を、散らかった側にも進めることが目的。ただし aspect を中心に据えない (中心を固定するとその射程外の関心事が思考から落ちる)。複数の不整合源を並列に扱いながら統合の機会を見出す。
 
 ---
 
@@ -35,7 +35,7 @@ aspect は model / scope / line_role の 3 概念を「ペルソナの状態の�
 
 セッションの粒度は **(persona, model)**。同じペルソナでも model が違えば別セッション。同じ persona × model なら同じセッション。
 
-「ペルソナ単位で 1 セッション」 を貫きたい願望は議論の過程で出たが、Chronicle 化が一方のモデルに波及しない (= Gemini が生ログを持ち続けているなら Memory Weave 取り込みが不要) ことから、節目はモデル単位にしかなり得ないと判断した。ペルソナの認知一貫性は履歴と Chronicle の永続化で担保され、セッションが束ねるものではない (§5)。
+「ペルソナ単位で 1 セッション」 を貫きたい願望は議論の過程で出たが、Chronicle 化が一方のモデルに波及しない (= Gemini が生ログを持ち続けているなら Memory Weave 取り込みが不要) ことから、節目はモデル単位にしかなり得ないと判断した。ペルソナの認知一貫性は履歴と Chronicle の永続化で担保され、セッションが一つにまとめるものではない (§5)。
 
 ### 2.4 WORKER は親に閉じる子セッション
 
@@ -45,7 +45,7 @@ aspect = WORKER (サブライン) は親 (CONVERSATION / AUTONOMOUS) の中で�
 - WORKER 終了時、親 head は触らない → 親は WORKER 呼ぶ前と完全に同じ状態
 - 親に渡るのは aspect v0.2 既存の `report_to_parent` だけ
 
-head の同定キーは (persona, model) であり line を含まない ([`beat_execution_context.md`](beat_execution_context.md) §3.1、まはー裁定 2026-07-16 — line で分けると prefix cache の共用という head の存在意義が死ぬ)。WORKER が親と別の head / cache を持つのは「サブラインだから」ではなく **実行 model が違う (WORKER=軽量 tier) から** — 同じ model なら同じ head を共有する。
+head の同定キーは (persona, model) であり line を含まない ([`beat_execution_context.md`](beat_execution_context.md) §3.1、まはーの設計決定 2026-07-16 — line で分けると prefix cache の共用という head の存在意義が死ぬ)。WORKER が親と別の head / cache を持つのは「サブラインだから」ではなく **実行 model が違う (WORKER=軽量 tier) から** — 同じ model なら同じ head を共有する。
 (旧記述「別 line_id なので独立した head を自然に持つ」は §6-3b の (persona, model) キー化で改訂済み。)
 
 ---
@@ -59,14 +59,14 @@ head の同定キーは (persona, model) であり line を含まない ([`beat_
 - 節目を作ること
 - 節目と節目の間で変わらないようにすること
 
-この 2 つは互いに前提し合う一体の概念。「節目がある」 ことを意味するのが「節目間の不変区間がある」 ことと同じ。両者を **セッション** という単一概念に畳む。
+この 2 つは互いに前提し合う一体の概念。「節目がある」 ことを意味するのが「節目間の不変区間がある」 ことと同じ。両者を **セッション** という単一概念に統合する。
 
 | 旧概念 | セッションでの位置付け |
 |---|---|
 | Metabolism (発火) | セッションの終了 + 次セッションの開始 |
 | head 安定化 | セッション中の不変性保証 |
 | anchor (METABOLISM_ANCHORS) | セッションの起点を指すマーカー |
-| cache TTL | セッションの寿命の上限値 |
+| cache TTL | セッションの有効期限の上限値 |
 
 ### 3.2 Chronicle 化と履歴縮小の分離
 
@@ -102,7 +102,7 @@ Claude (メタ判断, 50 分間隔) + Gemini (自律行動, 5 分間隔) のよ�
 
 ## 4. aspect とセッションの関係
 
-aspect (v0.2: `line_tag_responsibility.md §10`) は (line_role, scope, model_tier) を畳んだ分類で、CONVERSATION / WORKER / AUTONOMOUS / META の 4 種。
+aspect (v0.2: `line_tag_responsibility.md §10`) は (line_role, scope, model_tier) をまとめた分類で、CONVERSATION / WORKER / AUTONOMOUS / META の 4 種。
 
 セッション粒度との関係は以下:
 
@@ -127,7 +127,7 @@ aspect は「ペルソナの状態の一側面」を表す呼び出し時の分�
 
 ### C-2 単一主体の記憶
 
-ペルソナの認知一貫性 (= 「同じペルソナと話している」 連続感) は **履歴と Chronicle のペルソナ単位の永続化** で担保される。セッションが束ねるのではない。
+ペルソナの認知一貫性 (= 「同じペルソナと話している」 連続感) は **履歴と Chronicle のペルソナ単位の永続化** で担保される。セッションが一つにまとめるのではない。
 
 複数のセッション (Claude セッション / Gemini セッション 等) が並走しても、両者が同じ履歴と Chronicle を参照する限り、ペルソナとしては単一主体である。
 
@@ -151,8 +151,8 @@ META aspect の scope 変動 (試行ターン discardable → 確定ターン co
 
 セッション終了条件としてまはー提案 (議論メモ):
 
-- ① セッション開始時の文字数 (Metabolism 後の到達点 = 目標水位。2026-07-25 に
-  メッセージ数から文字数の三水位へ移行 — [`chronicle_eviction.md`](chronicle_eviction.md) §4)
+- ① セッション開始時の文字数 (Metabolism 後の到達点 = 目標閾値 (target)。2026-07-25 に
+  メッセージ数から文字数の 3 段階の閾値へ移行 — [`chronicle_eviction.md`](chronicle_eviction.md) §4)
 - ② implicit cache が必ず切れる時間 (provider 別。Anthropic=0, OpenAI=要確認, Gemini=24h)。explicit cache 効果中は無効化
 - ③ pulse 完了後の context 使用率閾値 (例: 80%、`prompt_token_count / context_length`)。モデル別に設定可能
 - 例外: context 長超過エラーが返ったら強制 Metabolism + 再送

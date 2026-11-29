@@ -1,6 +1,6 @@
-"""編纂プランの永続化層＋実行部 — per-persona memory.db の curation_plans テーブル。
+"""整理 (curation) プランの永続化層＋実行部 — per-persona memory.db の curation_plans テーブル。
 
-P4-a の三層（検知 → 裁定 → 実行）のうち「裁定から実行への橋渡し」と
+P4-a の三層（検知 → 決定 → 実行）のうち「決定から実行への橋渡し」と
 「実行本体」を担う。
 
 就寝判断（day_close）の finalize が approve された op_id を
@@ -9,7 +9,7 @@ P4-a の三層（検知 → 裁定 → 実行）のうち「裁定から実行�
 
 実行関数（P4-a2 実装）:
     execute_merge(conn, survivor_page_id, absorbed_page_id, memopedia) -> dict
-        完全決定論・LLM ゼロ。残す側本文 ＋ 区切り ＋ 吸収側本文の逐語連結。
+        完全決定論・LLM ゼロ。残す側本文 ＋ 区切り ＋ 統合元 (absorbed) 本文の逐語連結。
     plan_split(conn, page_id, llm_client) -> dict
         split の前段（読み取り＋LLM のみ・書き込みなし）。LLM はブロック割当
         ラベルのみ。保存則の機械検証あり（番号集合＋文字レベル復元。違反は棄却）。
@@ -19,7 +19,7 @@ P4-a の三層（検知 → 裁定 → 実行）のうち「裁定から実行�
         plan_split → apply_split の一括実行（直接呼び出し用）。
     run_pending_plans(manager, persona_id) -> dict
         pending プランを全実行。個々の失敗は他を止めない。
-        **1 プラン = 1 トランザクション**: 編纂経路には commit を保留する
+        **1 プラン = 1 トランザクション**: 整理 (curation) 経路には commit を保留する
         プロキシ conn を渡し、プラン成功時のみ commit / 失敗時は rollback
         する（途中失敗で部分変更が残らない）。
 
@@ -51,7 +51,7 @@ STATUS_DONE = "done"
 STATUS_FAILED = "failed"
 STATUS_REJECTED = "rejected"
 
-#: 編纂プランとして受け付ける操作。"fold"（過小ページを親へ畳む）は
+#: 整理 (curation) プランとして受け付ける操作。"fold"（過小ページを親へ統合する）は
 #: 2026-08-05 に機構ごと撤去した（docs/issues/curation_duplicate_pages_loop.md）。
 VALID_PLAN_KINDS = frozenset({"split", "merge"})
 
@@ -103,7 +103,7 @@ def enqueue_plan(
     op_id: str,
     refs: List[str],
 ) -> str:
-    """編纂プランを curation_plans に追加する。
+    """整理 (curation) プランの永続化層＋実行部（curation_plans）へ追加する。
 
     同じ ``op_id`` の pending プランが既に存在する場合は **重複挿入しない**
     （冪等。approve を二度押しされても行は 1 件のまま）。
@@ -117,7 +117,7 @@ def enqueue_plan(
     Returns:
         既存 pending 行の id、または新規挿入した行の id。
 
-    P4-a2 の領分（このモジュールでは実装しない）:
+    P4-a2 の担当範囲（このモジュールでは実装しない）:
         - merge 本体（残す側に消える側を逐語結合、子ページ付け替え、soft-delete）
         - split 本体（段落ブロック割り当て + コード逐語移動 + 保存則機械検証）
         - status を "done"/"failed" に更新し result_json / executed_at を書く
@@ -167,7 +167,7 @@ def enqueue_plan(
 
 
 def list_pending(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
-    """pending 状態の編纂プランを古い順で返す。
+    """pending 状態の整理 (curation) プランを古い順で返す。
 
     Returns:
         list of dict with keys: id, created_at, kind, op_id, refs
@@ -229,10 +229,10 @@ def _update_plan_status(
 
 
 def _assert_active(conn: sqlite3.Connection, page_id: str, role: str) -> None:
-    """閉架（soft-delete）済みページへの編纂を拒否する。
+    """閉架（soft-delete）済みページへの整理 (curation) を拒否する。
 
     `get_page` は `is_deleted` を見ない（ごみ箱からの復元経路が読むため）。
-    編纂が閉架ページを掴むと、統合先が閉架ページになって本文が現役の棚に
+    整理処理が閉架ページを対象にしてしまうと、統合先が閉架ページになって本文が現役の棚に
     届かない・削除済みページを分割する、といった無言の取りこぼしになる。
     実行の入口で弾いてプランを failed にし、「ページは変更されていません」を
     事実にする（Codex 指摘 2026-08-05）。
@@ -330,8 +330,8 @@ class _NonCommittingConnection:
     """commit() を保留する sqlite3.Connection の薄いプロキシ。
 
     storage 層 (sai_memory/memopedia/storage.py) は各操作で conn.commit()
-    する規約だが、編纂プランを 1 トランザクションで実行するため、
-    編纂経路にはこのプロキシを渡して段階 commit を無効化する。
+    する規約だが、整理 (curation) プランを 1 トランザクションで実行するため、
+    整理処理の経路にはこのプロキシを渡して段階 commit を無効化する。
     トランザクション境界（commit / rollback）は呼び出し元
     (run_pending_plans) が実 conn で握る。storage 層の他の呼び出し元の
     挙動（即 commit）は変えない。
@@ -389,21 +389,21 @@ def build_merged_content(
     ずれる。`saiverse.curation` はこの関数の戻り値の長さで判定する。
 
     区切り見出し（旧 `## 統合: 旧「X」より`）は書かない——統合したらそれは
-    もう単一のページであり、由来は編集来歴が持つ（まはー裁定 2026-08-05、
+    もう単一のページであり、由来は編集来歴が持つ（まはーの設計決定 2026-08-05、
     memopedia_body_to_fragment.md §7 (b)）。
     """
     # **入力の本文には一切触らない**。中身があるかの判定にだけ真偽値を使い、
     # 連結には原文を渡す——rstrip / strip は末尾改行・行末スペース（Markdown の
-    # ハードブレーク）・インデントを落とす＝本文の改変であり、「編纂は本文を
+    # ハードブレーク）・インデントを落とす＝本文の改変であり、「整理 (curation) は本文を
     # 生成しない、移動と結合のみ」の保存則に反する（Codex 指摘 2026-08-05）。
     # 欠損扱いにするのは「文字が 1 つも無い」場合だけ。空白や改行だけの本文も
-    # 保存則の対象（吸収側はこの直後に閉架されるので、ここで捨てると現役の棚に
+    # 保存則の対象（統合元 (absorbed) 側はこの直後に閉架されるので、ここで捨てると現役の棚に
     # 原文が残らない。Codex 指摘 2026-08-05）。
     absorbed_parts: List[str] = [
         part for part in (absorbed_summary, absorbed_content) if part
     ]
     if not absorbed_parts:
-        # 吸収側に文字が無い＝保存すべき本文が無い。埋め草も区切りも書かない
+        # 統合元 (absorbed) 側に文字が無い＝保存すべき本文が無い。埋め草も区切りも書かない
         return survivor_content or ""
     absorbed_body = "\n\n".join(absorbed_parts)
     if not (survivor_content or ""):
@@ -419,16 +419,16 @@ def execute_merge(
 ) -> Dict[str, Any]:
     """merge 実行（完全決定論・LLM ゼロ）。
 
-    **本文保存則**: 残す側本文 ＋ 吸収側 summary（あれば）＋ 吸収側本文を
+    **本文保存則**: 残す側本文 ＋ 統合元 (absorbed) 側 summary（あれば）＋ 統合元側本文を
     逐語で連結して残す側に書き込む（区切り見出しは書かない — 由来は編集来歴）。
     LLM は呼ばない——「新しい文章を生成しない」が不変条件。
 
     処理の流れ:
-    1. 残す側・吸収側のページを読む
-    2. 吸収側の子ページを残す側へ付け替え（move_pages_to_parent）
+    1. 残す側・統合元側のページを読む
+    2. 統合元側の子ページを残す側へ付け替え（move_pages_to_parent）
     3. 残す側の本文を逐語連結で更新（Memopedia.update_page, edit_source="curation"）
     4. キーワードを和集合にして残す側に書き込む
-    5. 吸収側を soft-delete（Memopedia.delete_page, edit_source="curation"）
+    5. 統合元側を soft-delete（Memopedia.delete_page, edit_source="curation"）
 
     **親子を渡して fold の代わりに使わないこと**。fold（過小ページを親へ統合）は
     2026-08-05 に撤去した機構で、この関数はその後継ではない。消える側が実際の
@@ -451,7 +451,7 @@ def execute_merge(
     Note:
         「消える側が実際のページを親にも子にも持たない」「統合後が肥大しない」
         は**検知層** (`saiverse.curation`) が候補の段階で保証する（健全性規則
-        2026-08-05、まはー裁定「もっと前に見て候補から外せる」）。実行部で
+        2026-08-05、まはーの設計決定「もっと前に見て候補から外せる」）。実行部で
         再判定しないのは、承認済みのプランを実行時に覆すと「承認したのに
         失敗した」がペルソナに返るため——不変条件は候補生成側が持つ。
     """
@@ -471,8 +471,8 @@ def execute_merge(
         raise ValueError(f"execute_merge: absorbed ページが見つかりません: {absorbed_page_id}")
 
     # Chronicle エントリは merge の対象外 — soft-delete が知覚バッチの付記印を
-    # 孤立させる保護 (ChronicleProtectedError) と同族。検知層は chronicle を候補に
-    # しないが、**変更前**に検証してプランを failed に落とす — 検証なしで進むと
+    # 孤立させる保護 (ChronicleProtectedError) と同系統の制約。検知層は chronicle を候補に
+    # しないが、**変更前**に検証してプランを failed にする — 検証なしで進むと
     # 手前の update/移動が済んだ後の delete_page 例外で中途半端に止まり、
     # プランが done 扱いにならないまま部分変更だけが残る (2026-08-19 Codex
     # 第四巡 #1)。
@@ -497,7 +497,7 @@ def execute_merge(
             f"（survivor={survivor_page_id} absorbed={absorbed_page_id}）。棄却します。"
         )
 
-    # 1. 吸収側の子ページを残す側へ付け替え
+    # 1. 統合元 (absorbed) 側の子ページを残す側へ付け替え
     children = get_children(conn, absorbed_page_id)
     child_ids = [c.id for c in children]
     children_moved = 0
@@ -521,7 +521,7 @@ def execute_merge(
     merged_keywords = sorted(kw_survivor | kw_absorbed)
 
     # 4. metadata の和集合（キー衝突は survivor 優先）
-    # 吸収側が持つ persona_id 等のリンク情報を survivor に引き継ぐ。
+    # 統合元 (absorbed) 側が持つ persona_id 等のリンク情報を survivor に引き継ぐ。
     # 例: extractor 製ページ（metadata なし）と再会システム製ページ（persona_id 持ち）
     # の重複ペアで absorbed 側が persona_id を持っていた場合、和集合にしないと
     # 統合後に get_page_by_persona_id が個人ページを見失う。
@@ -547,9 +547,9 @@ def execute_merge(
         from sai_memory.memopedia.storage import update_page as _storage_update_page
         _storage_update_page(conn, survivor_page_id, metadata=merged_metadata)
 
-    # 5.5 吸収側の Fragment を survivor へ付け替える。Fragment の想起可視性は
+    # 5.5 統合元 (absorbed) 側の Fragment を survivor へ付け替える。Fragment の想起可視性は
     # 親ページの生存に従う (unified_recall の _FRAGMENT_VISIBILITY_*) ため、
-    # 付け替えずに soft-delete すると吸収側の Fragment は DB に残ったまま
+    # 付け替えずに soft-delete すると統合元側の Fragment は DB に残ったまま
     # keyword / embedding 検索から恒久的に消える (Codex 指摘 2026-08-06)。
     # embedding は「親タイトル: 本文」で生成されているので、旧親タイトルを含む
     # 既存ベクトルは捨てる —— 未生成の Fragment を拾う既存経路
@@ -574,7 +574,7 @@ def execute_merge(
                 chunk,
             )
 
-    # 6. 吸収側を soft-delete
+    # 6. 統合元 (absorbed) 側を soft-delete
     memopedia.delete_page(absorbed_page_id, edit_source="curation")
 
     LOGGER.info(
@@ -615,7 +615,7 @@ def plan_split(
     の 2 つ。前者に違反した重複の親送りと範囲外の無視は**安全網**であって仕様
     ではない——プロンプトでフォールバック挙動を説明すると「迷ったら両方に挙げて
     親に流す」という使い方を教えることになるので、単に禁止として伝える
-    （まはー裁定 2026-07-15）。
+    （まはーの設計決定 2026-07-15）。
 
     残りブロックは補集合として導出するので、LLM には出力させない（導出可能な
     情報を書かせると、子にも残りにも入る矛盾が生まれるだけ）。
@@ -813,7 +813,7 @@ def plan_split(
     #   - どの子も挙げなかった      → 親に残す（**仕様**。remaining を LLM に
     #     出力させない代わりで、プロンプトでもそう伝えてある）
     #   - 2 つ以上の子が挙げた      → 親に残す（**安全網**。重複はプロンプトで
-    #     禁じてあり、これは守られなかった場合の受け皿。仕様として当てにしない
+    #     禁じてあり、これは守られなかった場合のフォールバック先。仕様として当てにしない
     #     ——「迷ったら両方に挙げれば親に残る」という使い方はさせない）
     #   - 範囲外の番号              → 無視（同上、安全網）
     claims: Dict[int, List[int]] = {}  # block index → 挙げた section の位置（重複含む）
@@ -850,12 +850,12 @@ def plan_split(
 
         # 親と同名の子は作らない（健全性規則 2026-08-05）。ブロックは親に残る
         # ——入れ子が一段深くなるだけで整理が進まないため。やり直しはさせない
-        # （同じ応答が返れば無限ループになる。まはー裁定）。
+        # （同じ応答が返れば無限ループになる。まはーの設計決定）。
         if title_key == parent_title_key:
             dropped_same_as_parent.append(sec_title)
             continue
 
-        # 同じ応答の中で同じタイトルが二度挙がったら 1 枚に束ねる
+        # 同じ応答の中で同じタイトルが二度挙がったら 1 枚にまとめる
         # （同名ページを作れない、を応答内でも守る）。
         pos = plan_pos_by_title.get(title_key)
         if pos is not None:
@@ -971,7 +971,7 @@ def apply_split(
         )
     # 親のタイトルが変わっていたら棄却する。plan_split は「親と同名の子を作らない」
     # を**プラン時点の親タイトル**で判定しており、その後に親が改名されると同名の子が
-    # 作れてしまう。ここで落とすと段落の行き先が消えて保存則が壊れるので、
+    # 作れてしまう。ここでその子だけを除外すると段落の行き先が消えて保存則が壊れるので、
     # 部分棄却ではなくプランごと棄却する（Codex 指摘 2026-08-05）。
     if page.title != split_plan.get("title"):
         raise ValueError(
@@ -997,7 +997,7 @@ def apply_split(
         existing = children_by_title.get(title_key)
         if existing is not None:
             # 既存本文は一文字も触らない（rstrip は末尾の改行・行末スペースを
-            # 消す＝本文の改変。編纂は移動と結合のみ、が保存則）。区切りの空行を
+            # 消す＝本文の改変。整理 (curation) は移動と結合のみ、が保存則）。区切りの空行を
             # 足すだけにする（Codex 指摘 2026-08-05）。
             base = existing.content or ""
             merged = (base + "\n\n" + sec["content"]) if base else sec["content"]
@@ -1056,7 +1056,7 @@ def apply_split(
         }
 
     # --- 親は remaining ブロックだけ。子への導線は本文に書かない ---
-    # 子の一覧は親子関係 (parent_id) から表示側が組み立てる（まはー裁定
+    # 子の一覧は親子関係 (parent_id) から表示側が組み立てる（まはーの設計決定
     # 2026-08-05、memopedia_body_to_fragment.md §7 (a)。本文に書くと分割の
     # たびに前回の導線が積もり、消すにはペルソナの本文を削る操作になる）。
     memopedia.update_page(
@@ -1120,7 +1120,7 @@ def _resolve_page_id_from_ref(conn: sqlite3.Connection, ref: str) -> Optional[st
 
 
 def run_pending_plans(manager: Any, persona_id: str) -> Dict[str, Any]:
-    """pending の編纂プランを全実行する。
+    """pending の整理 (curation) プランを全実行する。
 
     - 各プランを順に実行し、status を done/failed に更新する。
     - **1 プラン = 1 トランザクション**: プラン内の全書き込み（ページ変更＋
@@ -1130,8 +1130,8 @@ def run_pending_plans(manager: Any, persona_id: str) -> Dict[str, Any]:
     - split の LLM 呼び出し（plan_split）はロック・トランザクションの外で行う。
     - 個々のプランの失敗は他のプランを止めない（fail-safe）。
     - 実行後、翌朝のペルソナへの報告を event_message 形式で SAIMemory に書く。
-    - desk 上の吸収側ページは既存の dropped_missing 機構が次の Metabolism
-      snapshot で正直に下ろす（ここでは特別対応不要）。
+    - desk 上の統合元 (absorbed) 側ページは、既存の dropped_missing 処理により
+      次の Metabolism snapshot で自動的に提示対象から外れる（ここでは特別対応不要）。
 
     Returns:
         dict: {
@@ -1158,8 +1158,8 @@ def run_pending_plans(manager: Any, persona_id: str) -> Dict[str, Any]:
 
     # 背景スレッドから走るため、メインスレッドの書き込み (adapter._db_lock 経由)
     # と同じロックを共有することが必須 — 別ロックの Memopedia を作ると
-    # 同一 sqlite conn 上でトランザクションが交錯する。代用ロックへ倒さない
-    # (倒すとその交錯そのものを再現する)。
+    # 同一 sqlite conn 上でトランザクションが交錯する。代用ロックへフォールバックしない
+    # (フォールバックするとその交錯そのものを再現する)。
     db_lock = adapter._db_lock
 
     plans = list_pending(mem_conn)
@@ -1169,9 +1169,9 @@ def run_pending_plans(manager: Any, persona_id: str) -> Dict[str, Any]:
         )
         return {"done": [], "failed": [], "report_lines": []}
 
-    # 編纂は 1 プラン = 1 トランザクションで実行する。storage 層は各操作で
-    # commit() する規約のため、編纂経路には commit を保留するプロキシ conn
-    # （とそれに束ねた Memopedia）を渡し、_plan_transaction が成功時のみ
+    # 整理 (curation) は 1 プラン = 1 トランザクションで実行する。storage 層は各操作で
+    # commit() する規約のため、整理処理の経路には commit を保留するプロキシ conn
+    # （とそれに紐付けた Memopedia）を渡し、_plan_transaction が成功時のみ
     # 実 conn を commit / 失敗時は rollback する。
     tx_conn = _NonCommittingConnection(mem_conn)
     from sai_memory.memopedia.core import Memopedia
@@ -1193,11 +1193,11 @@ def run_pending_plans(manager: Any, persona_id: str) -> Dict[str, Any]:
         if _llm_client is not None:
             return _llm_client
         try:
-            # 編纂は Memory weave 級の記憶仕事 — Chronicle と同じ解決チェーン
+            # 整理 (curation) は Memory weave 級の記憶処理 — Chronicle と同じ解決チェーン
             # (persona.memory_weave_model → env MEMORY_WEAVE_MODEL → 組み込み
             # 既定) を saiverse.memory_weave_llm 経由で使う。ここに独自解決を
             # 書かないこと (2026-07-18: 存在しない persona.LIGHTWEIGHT_MODEL の
-            # getattr でペルソナ設定が素通りし、グローバル既定へ貫通していた)。
+            # getattr でペルソナ設定が参照されずに通過し、グローバル既定へ到達していた)。
             from saiverse.memory_weave_llm import get_memory_weave_client
             persona_obj = (getattr(manager, "personas", None) or {}).get(persona_id)
             _llm_client = get_memory_weave_client(persona_obj, purpose="curation")
@@ -1304,7 +1304,7 @@ def run_pending_plans(manager: Any, persona_id: str) -> Dict[str, Any]:
             with db_lock:
                 # トランザクション内の失敗は _plan_transaction が rollback 済み。
                 # ここでの rollback はトランザクション前段（refs 解決・LLM 等）の
-                # 失敗時は no-op だが、「failed 状態の commit が部分変更を道連れに
+                # 失敗時は no-op だが、「failed 状態の commit が部分変更を巻き込んで
                 # 確定する」事故を構造的に塞ぐ保険として置く。
                 try:
                     mem_conn.rollback()
@@ -1347,9 +1347,9 @@ def _write_curation_report(
     failed_count: int,
     report_lines: List[str],
 ) -> None:
-    """編纂完了報告を event_message 形式で SAIMemory に書く。
+    """整理 (curation) 完了報告を event_message 形式で SAIMemory に書く。
 
-    翌朝のペルソナの文脈（tail）に届く。
+    翌朝のペルソナのコンテキスト（tail）に届く。
     機構の名義（role=system・タグ無し本文のシステム通知 —
     docs/intent/system_notice_delivery.md 不変条件 1）で書く——ペルソナ名義で書かない。
     event_message タグ必須（タグ漏れでコンテキストに乗らない事故を防ぐ）。

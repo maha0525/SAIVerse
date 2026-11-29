@@ -19,7 +19,7 @@
 | メタ判断を 1 回 (`fire-meta-judgment`) | 2026-08-14 | v1 メタ判断の退役 ([../track_retirement.md](../track_retirement.md) §7.4)。押しても必ず失敗する口になっていた。 |
 | sub_line Pulse を 1 回 (`fire-subline-pulse`) / SubLine タイマートグル | 2026-07-13 → 2026-08-14 | 自律行動 v2 で旧 SubLineScheduler ごと廃止 (life.md v0.5 §9.2-2 改修B)。UI を先に外し、no-op で残っていたバックエンドを後から削除。 |
 | 会話を切り上げ (`wrap-up-conversation`) | **2026-08-23** | 説明文の「会話終了判断を撃つ」の会話終了判断が v3 で退役した ([../autonomous_behavior_v3.md](../autonomous_behavior_v3.md) §8/§13.3)。会話は沈黙タイマーだけで閉じるので、手動で前倒しする意味が無い。 |
-| Autonomy 切替 (`POST .../scheduler` の `autonomy`) | **2026-08-23** | v0.3 の止め具 (`saiverse/autonomy_wiring.py` の `AUTONOMOUS_DRIVING_SHIPPED = False`、[../autonomous_behavior_v3.md](../autonomous_behavior_v3.md) §11.1) で判断点・見張り・コマが発火しない。切り替えても効果が無い。 |
+| Autonomy 切替 (`POST .../scheduler` の `autonomy`) | **2026-08-23** | v0.3 の止め具 (`saiverse/autonomy_wiring.py` の `AUTONOMOUS_DRIVING_SHIPPED = False`、[../autonomous_behavior_v3.md](../autonomous_behavior_v3.md) §11.1) で判断点・定期監視ワーカー (watchdog)・コマが発火しない。切り替えても効果が無い。 |
 | 完全手動モード (`POST .../scheduler` の `manual_mode`) | **2026-08-23** | 同上。止めるべき自動発火が既にゼロ。 |
 | タイマー状態の表示 (`GET .../scheduler`) | **2026-08-23** | 表示していた `autonomy_state` / `manual_mode` の両方が上の退役で意味を失った。 |
 
@@ -82,4 +82,4 @@ UC-2「割り込みと復帰」のような往復シナリオを検証すると�
 - 2026-05-25: 起草。UC-2 検証の道具として設計確定 (まはー承認)。実装着手。
 - 2026-07-13 (v0.2, life.md v0.5 §9.2-2 改修B): 自律行動 v2 で SubLineScheduler ごと廃止されたため、UI の「sub_line Pulse を 1 回」ボタンと「SubLineScheduler on/off」トグルを削除。バックエンドは互換のため no-op で残した。
 - 2026-08-14 (v0.3, Track 撤廃 順序①): v1 メタ判断の退役 ([../track_retirement.md](../track_retirement.md) §7.4) に伴い、`wrap-up-conversation` を「pause + メタ判断」から「沈黙タイマーの即時発火」へ置き換え、**開いている会話があるときだけ**撃つようにした。あわせて no-op で残っていた `fire-meta-judgment` / `fire-subline-pulse` / `scheduler.subline` を削除。
-- 2026-08-23 (v0.4): まはーの実機検証で「退役済みの操作が並んでいる」と指摘。裁定により「会話を切り上げ」「Autonomy 切替」「完全手動モード」の 3 つを UI と API から撤去し、Embedding 一括生成だけを残した。理由と、後に残った `_debug_manual_mode_personas` の扱いは上の §「退役した操作」を参照。
+- 2026-08-23 (v0.4): まはーの実機検証で「退役済みの操作が並んでいる」と指摘。設計決定により「会話を切り上げ」「Autonomy 切替」「完全手動モード」の 3 つを UI と API から撤去し、Embedding 一括生成だけを残した。理由と、後に残った `_debug_manual_mode_personas` の扱いは上の §「退役した操作」を参照。

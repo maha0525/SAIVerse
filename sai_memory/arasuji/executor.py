@@ -1,7 +1,7 @@
-"""Chronicle chunk executor (arasuji_levels.md — レベル0 の畳みの実行).
+"""Chronicle chunk executor (arasuji_levels.md — レベル0 の圧縮の実行).
 
 alignment.plan_alignment が作った AlignmentPlan を実行し、一次あらすじを
-チャンク単位の単一トランザクションで確定する。設計正典は
+チャンク単位の単一トランザクションで確定する。設計の基準仕様 (正) は
 docs/intent/arasuji_levels.md (旧: 2026-07-21 W4 handoff D4)。
 
 原子性の契約 (M2 の解の生成側):
@@ -11,7 +11,7 @@ docs/intent/arasuji_levels.md (旧: 2026-07-21 W4 handoff D4)。
   再計算により再試行で二重生成されない。
 - LLM 呼び出しは tx の外 (応答を得てから書く)。
 - 失敗はチャンク境界で例外として上げる — 呼び出し側 (generate_chronicle)
-  が status="failed" に写像し、anchor は据え置かれる (S2 ゲート)。
+  が status="failed" に写像し、アンカー (anchor) は据え置かれる (S2 ゲート)。
 """
 
 from __future__ import annotations
@@ -40,19 +40,19 @@ class ChunkExecutionError(RuntimeError):
 
 
 # ---------------------------------------------------------------------------
-# 知覚の消費バッチの材料化 (W14 知覚レンダリング → 2026-08-29 まはー裁定で改設計)
+# 知覚の消費バッチの材料化 (W14 知覚レンダリング → 2026-08-29 まはーの設計決定で改設計)
 #
-# fold (退場) が範囲を畳むとき、その期間の**未付記の消費バッチ** (知覚台帳) を
-# 【知覚】ラベルの材料として編纂 LLM のプロンプトへ時刻順に差し込み、バッチには
-# digest 確定と**同一トランザクション**で付記印 (annexed_entry_id =
-# 「このバッチはこの entry の材料として消費済み」) を打つ。提示
-# (runtime_context) はこの印だけを見てバッチを下ろす — 「付記済みか」を時刻の
-# 区間演算から再構成しない。これで「退場したものは必ず編纂されている」の下限
-# (experience_structure §4-1) が知覚に通る。tx が rollback すれば印も戻り、
-# バッチは未付記 = 提示に残る (fail-open)。
+# 古い会話の圧縮 (fold / eviction) で範囲を圧縮するとき、その期間の**未付記の消費バッチ**
+# (知覚の記録テーブル) を【知覚】ラベルの材料として Chronicle 生成 LLM のプロンプトへ
+# 時刻順に差し込み、バッチには digest 確定と**同一トランザクション**で付記印
+# (annexed_entry_id = 「このバッチはこの entry の材料として消費済み」) を記録する。
+# 提示側 (runtime_context) はこの印だけを見てバッチを提示対象から外す —
+# 「付記済みか」を時刻の区間演算から再構成しない。これで「eviction されたものは必ず
+# Chronicle 生成されている」の下限 (experience_structure §4-1) が知覚にも適用される。
+# tx が rollback すれば印も戻り、バッチは未付記 = 提示に残る (fail-open)。
 #
 # 旧設計の「digest 本文への機械的な付記 (annex ブロック連結)」は廃止 —
-# あらすじ本文は次のレベルの畳みで LLM の手本になるため、機構の定型ブロックを
+# あらすじ本文は次のレベルの圧縮で LLM の手本になるため、機構の定型ブロックを
 # 埋め込むと LLM がその形式を模倣して偽の機械記録を書き始める危険がある。
 # legacy event_message 行の別収集も廃止 — 除外タグの解除 (storage.
 # chronicle_eligibility_filter) で event_message 行は普通の材料として入る。
@@ -71,10 +71,10 @@ def _annex_time_spans(chunks) -> List[tuple]:
     - 群内で並べ替えた k 番目のチャンク: lo = 自分の開始, hi = 群内の次の
       チャンクの開始。
     - 群の最後のチャンク: hi = 自分の末尾 + 1。**群を跨いで敷き詰めない** —
-      群と群の間には生きた提示中の範囲が挟まりうるので、跨ぐと提示中の期間の
-      バッチを先取りで digest へ畳んでしまう (2026-08-18 Codex #5)。群の間に
-      落ちたバッチは未付記のまま提示に残り、その土地が編纂される回に引き取ら
-      れる (§10.4)。
+      群と群の間には現在提示中の範囲が挟まりうるので、跨ぐと提示中の期間の
+      バッチを先取りで digest へ圧縮してしまう (2026-08-18 Codex #5)。群の間に
+      落ちたバッチは未付記のまま提示に残り、その区間が Chronicle 生成される回に
+      処理される (§10.4)。
     """
     if not chunks:
         return []
@@ -145,10 +145,10 @@ def collect_annex_items(
                 key=lambda b: (b.consumed_at, b.id),
             )
     except sqlite3.OperationalError as exc:
-        # 「台帳なし」として材料ゼロに縮退してよいのは、表そのものが無い DB
-        # (旧テスト等) だけ。列不足は読み口 (list_unannexed_batches) が先に
-        # 移行するので起きないはずで、それでも起きたもの (やロック等) を
-        # 材料ゼロの顔にすると、その期間の知覚が黙ってあらすじから漏れる
+        # 「記録テーブルなし」として材料ゼロに縮退してよいのは、テーブルそのものが無い DB
+        # (旧テスト等) だけ。列不足は取得処理 (list_unannexed_batches) が先に
+        # 移行するので起きないはずで、それでも起きた場合 (やロック等) を
+        # 材料ゼロとして扱うと、その期間の知覚がエラーを出さずにあらすじから漏れる
         # (persist_realtime_and_recall.md 経緯 — Codex 一巡目 #6)。
         from sai_memory.arasuji.storage import is_missing_table_error
         if not is_missing_table_error(exc):
@@ -158,14 +158,14 @@ def collect_annex_items(
                 exc,
             )
             raise
-        batches = []  # 台帳の無い DB (旧テスト等)
+        batches = []  # 記録テーブルの無い DB (旧テスト等)
     from sai_memory.perception_buffer import batch_material_item
     for batch in batches:
-        # 材料にするかどうか・どんな形で渡すかは batch_material_item の一枚
-        # (再生成・吸収も同じ関数を通る)。機構の置き直し (部屋の全文の再配置 —
-        # room_state_packages.md §6-4) は出来事ではないので材料には載せないが、
-        # 付記印だけは受けて提示から下りる (印を打たないと提示に残り続け、
-        # 毎回の編纂で同じ全文が材料に並ぶ)。
+        # 材料にするかどうか・どんな形で渡すかは batch_material_item に集約
+        # (再生成・短チャンクの統合 (absorption) も同じ関数を通る)。機構の置き直し
+        # (部屋の全文の再配置 — room_state_packages.md §6-4) は出来事ではないので
+        # 材料には載せないが、付記印だけを記録して提示対象から外れる (印を打たないと
+        # 提示に残り続け、毎回の Chronicle 生成で同じ全文が材料に並ぶ)。
         item = batch_material_item(batch, conn)
         if item is not None:
             items.append(item)
@@ -181,15 +181,15 @@ class ExecutionResult:
     skipped_duplicates: int = 0
     cancelled: bool = False
     #: 抽出 (batch_callback) が失敗したチャンクの Chronicle entry id。
-    #: チャンク自体は確定済みで、再実行では source_ids の冪等スキップにより
-    #: batch_callback が再発火しない。失敗は付箋 (entity_extraction_backlog)
-    #: にも記録され、次の Metabolism の頭で拾い直される。このリストは
-    #: 呼び出し元への当回ぶんの報告用 (握り潰さない)
+    #: チャンク自体は確定済みで、再実行では source_ids の重複スキップ (冪等) により
+    #: batch_callback が再発火しない。失敗は再試行キュー (entity_extraction_backlog)
+    #: にも記録され、次の Metabolism の頭で再試行される。このリストは
+    #: 呼び出し元への当回ぶんの報告用 (無視しない)
     #: (docs/issues/memopedia_writers_bypass_adapter_lock.md)。
     extraction_failures: List[str] = field(default_factory=list)
-    #: そのうち**付箋にも残せなかった**もの。これらは拾い直しの対象にならない
-    #: —— 「次回の記憶の整理でやり直します」と報告してはいけない相手
-    #: (Codex 五巡 #1)。分けて持たないと、画面の約束が嘘になる。
+    #: そのうち**再試行キュー (backlog) にも記録できなかった**もの。これらは再試行の対象に
+    #: ならない —— 「次回の記憶の整理でやり直します」と報告してはいけない相手
+    #: (Codex 五巡 #1)。分けて持たないと、画面上の説明が嘘になる。
     extraction_failures_unrecorded: List[str] = field(default_factory=list)
 
     @property
@@ -201,7 +201,7 @@ def _is_already_compiled(conn: sqlite3.Connection, first_source_id: str) -> bool
     """チャンク先頭 message が既に一次あらすじの source に含まれているか (重複再検査)。
 
     M1 claim (プロセス間) と adapter._db_lock (プロセス内) の背後の三段目 —
-    台帳の無い degrade 環境で同一 plan が並走したときの防御 (W4 D4)。plan は
+    記録テーブルの無い縮退環境で同一 plan が並走したときの防御 (W4 D4)。plan は
     同一入力から決定論に作られるため、再実行のチャンク境界は一致し、先頭
     id の一致検査で過不足なく skip できる。
     """
@@ -307,7 +307,7 @@ def _chunk_content(
             usage_node_type="chronicle_level1",
         )
     except LLMError as exc:
-        # 現行 generator と同じ契約: LLMError は文脈を付けて propagate
+        # 現行 generator と同じ契約: LLMError はコンテキスト情報を付けて propagate
         # (frontend がバッチナビゲーションに使う)。
         exc.user_message = (
             f"メッセージ {len(chunk.messages)} 件のチャンク処理中: "
@@ -346,35 +346,36 @@ def execute_plan(
             (entity_extractor) 用。全チャンクで呼ぶ (現設計は全チャンクが
             LLM 圧縮 — 恒等圧縮の廃止で抽出の発火点はここに一本化された)。
         cancel_check: True を返すと以降のチャンクを中断 (確定済みは残る)。
-        db_lock: SAIMemoryAdapter の ``_db_lock``。抽出失敗の付箋を書くときに
-            使う —— ``conn`` が adapter と共有なら、ロック外の commit は他所の
-            開いたトランザクションを途中で確定させる (Codex 四巡 #2)。
+        db_lock: SAIMemoryAdapter の ``_db_lock``。抽出失敗の再試行キュー (backlog) を
+            書き込むときに使う —— ``conn`` が adapter と共有なら、ロック外の commit は
+            他所の開いたトランザクションを途中で確定させる (Codex 四巡 #2)。
         after_chunk: callback(chunks_done, total_chunks)。チャンクが **確定
             (commit) された直後**に呼ぶ (重複スキップでは呼ばない)。呼び出し元
-            (generate_chronicle) はここで上位あらすじの束ね (bands.
+            (generate_chronicle) はここで上位要約への統合 (bands.
             run_band_overflow) を挟む — 各チャンクのプロンプトに載る
             「これまでの流れ」は確定済みあらすじを新しい側から辿り、近い過去は
-            レベル1、遠い過去はレベル2 以上で読む設計なので、束ねを走行の最後に
-            一度だけ行うと、大量編纂の後半チャンクは直前 20 件のレベル1 しか
+            レベル1、遠い過去はレベル2 以上で読む設計なので、統合を処理の最後に
+            一度だけ行うと、大量の Chronicle 生成の後半チャンクは直前 20 件のレベル1 しか
             見えず、それより前の流れを失う (2026-09-03)。callback の例外は
-            編纂を止めない (記録して続行)。
+            Chronicle 生成を止めない (記録して続行)。
 
     Returns:
         ExecutionResult (created は確定順)。
 
     Raises:
         LLMError / ChunkExecutionError: チャンク失敗。確定済みチャンクは
-        残る (再試行は processed_ids 再計算と重複再検査で冪等)。
+        残る (processed_ids 再計算と重複再検査により、再試行しても安全 (冪等))。
     """
     result = ExecutionResult()
     total = plan.total_unprocessed
     processed = 0
 
-    # 退場付記 (§10.4) の時刻範囲。同一 fold 群の中で開始時刻順に敷き詰める。
-    # 計画の先頭チャンク (全体で最古) には「既存の編纂被覆の末尾以前に
-    # consumed_at を持つ未付記バッチ」の一括回収を載せる — チャンク skip・
-    # 付記失敗の取り残しは、既に編纂済みの土地に消費印を持つバッチとして残る
-    # ので、次の編纂の先頭が必ず引き取る (全期間の遡り走査はしない)。
+    # 古い会話の圧縮 (eviction) 時の知覚付記 (§10.4) の時刻範囲。同一 fold 群の中で
+    # 開始時刻順に敷き詰める。計画の先頭チャンク (全体で最古) には「既存の
+    # Chronicle 生成で要約済みの末尾以前に consumed_at を持つ未付記バッチ」の一括回収を
+    # 載せる — チャンク skip・付記失敗の取り残しは、既に Chronicle 生成済みの範囲に
+    # 消費印を持つバッチとして残るので、次回の Chronicle 生成の先頭チャンクが必ず
+    # 回収する (全期間の遡り走査はしない)。
     annex_spans = _annex_time_spans(plan.chunks)
     recover_first_idx: Optional[int] = None
     recover_before: Optional[int] = None
@@ -412,18 +413,18 @@ def execute_plan(
             processed += len(chunk.messages)
             continue
 
-        # 知覚バッチは編纂 LLM の**材料**なので、収集は LLM 呼び出しの前
+        # 知覚バッチは Chronicle 生成 LLM の**材料**なので、収集は LLM 呼び出しの前
         # (tx 外・決定論)。印は digest 確定と同一 tx で「収集した集合そのもの」
         # に打つ — mark_batches_annexed は未付記の行にしか印を打たないので、
-        # 収集〜印付けの間に別の編纂が同じバッチを消費していれば行数が
+        # 収集〜印付けの間に別の Chronicle 生成処理が同じバッチを消費していれば行数が
         # 食い違い、tx ごと破棄してチャンクをやり直す (材料が変わるので LLM も
         # 呼び直し)。1 回目は再収集つきで再試行 — 新しい収集が競合相手の印を
         # 見て除外する。2 回目も食い違うならバッチなしの材料で確定 — バッチは
-        # 未付記のまま提示に残り、次の編纂の一括回収が引き取る (fail-open)。
+        # 未付記のまま提示に残り、次回の Chronicle 生成の一括回収で処理する (fail-open)。
         skipped_in_tx = False
         for material_mode in ("perception", "perception-retry", "no-perception"):
             annex_conflict = False
-            # 1. 材料化するバッチの収集 (tx 外・決定論)。失敗しても編纂は
+            # 1. 材料化するバッチの収集 (tx 外・決定論)。失敗しても Chronicle 生成は
             # 止めない — バッチなしで進み、未付記のまま提示に残る (fail-open)。
             perception_items: List[dict] = []
             annex_batch_ids: List[int] = []
@@ -460,13 +461,13 @@ def execute_plan(
                 # では暗黙 BEGIN を張らないため、明示的にロックを取らないと
                 # 検査と INSERT の間に別コネクションが commit できてしまう。
                 # 既に tx 内 (呼び出し元が開いた tx) なら参加する。それ以外の
-                # 失敗 (database is locked = busy_timeout 超過) は握り潰さず
+                # 失敗 (database is locked = busy_timeout 超過) は無視せず
                 # raise — ロック無しで検査に進むと原子化が無効になる。
                 #
                 # BEGIN IMMEDIATE は **DB の**書き込みロック。同じ接続を共有
                 # する別スレッド (Pulse / API) の commit までは止められないので、
-                # 検査〜commit の区間は adapter の錠前 (db_lock) の内側で走らせる
-                # (Codex 七巡 #4)。LLM 呼び出し (_chunk_content) は錠の外のまま。
+                # 検査〜commit の区間は adapter のロック (db_lock) の内側で走らせる
+                # (Codex 七巡 #4)。LLM 呼び出し (_chunk_content) はロックの外のまま。
                 with (db_lock or nullcontext()):
                     if not conn.in_transaction:
                         conn.execute("BEGIN IMMEDIATE")
@@ -549,9 +550,9 @@ def execute_plan(
                 batch_callback(chunk.messages, entry.id)
             except Exception:
                 # Chronicle のチャンクは確定済みなので生成は続ける。ただし失敗を
-                # ここで消さない —— 確定済みチャンクは再実行で冪等スキップされる
+                # ここで消さない —— 確定済みチャンクは再実行時に重複スキップ (冪等) される
                 # ため、この抽出は放っておくと回収されない。結果に載せて呼び出し元へ
-                # 伝え、付箋 (backlog) に貼って次の Metabolism が拾い直す
+                # 伝え、再試行キュー (backlog) に記録して次の Metabolism で再試行する
                 # (docs/issues/memopedia_writers_bypass_adapter_lock.md)。
                 result.extraction_failures.append(entry.id)
                 try:
@@ -560,9 +561,9 @@ def execute_plan(
                     )
                     record_extraction_failure(conn, entry.id, db_lock=db_lock)
                 except Exception:
-                    # 付箋に残せなければ、この抽出には二度と番が回らない
-                    # (確定済みチャンクは再実行で冪等スキップされる)。
-                    # warning に畳むと「拾い直す」という約束が黙って破れる
+                    # 再試行キュー (backlog) に記録できなければ、この抽出には二度と再試行の機会が回らない
+                    # (確定済みチャンクは再実行時に重複スキップ (冪等) される)。
+                    # warning ログだけで済ませると「再試行する」という保証がサイレントに破られる
                     result.extraction_failures_unrecorded.append(entry.id)
                     LOGGER.error(
                         "[executor] 抽出失敗の付箋を残せませんでした "

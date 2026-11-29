@@ -23,7 +23,6 @@ from sea.pulse_controller import PulseController
 from persona.core import PersonaCore
 from .model_configs import get_model_provider, get_context_length
 from .occupancy_manager import OccupancyManager
-from .conversation_manager import ConversationManager
 from .schedule_manager import ScheduleManager
 from .integration_manager import IntegrationManager
 from .meta_layer import MetaLayer
@@ -200,17 +199,17 @@ class SAIVerseManager(
         from saiverse.event_scheduler import EventScheduler
         self.event_scheduler = EventScheduler()
 
-        # 実行台帳 (docs/intent/execution_ledger.md): 不可逆な実行と記録の分裂を
-        # 防ぐ世界側の共通基盤。ここでは構築 (インスタンス化 + 配送ハンドラ登録)
+        # DB 記録テーブル execution_ledger (docs/intent/execution_ledger.md): 不可逆な実行と記録の分裂を
+        # 防ぐ世界側の共通基盤。ここでは構築 (インスタンス化 + 送信ハンドラ登録)
         # のみ — 前世代 running の回復 sweep と掃除 tick の起動は start() で行う
         # (構築 / 起動分離の不変条件)。
         from saiverse.execution_ledger_wiring import build_execution_ledger
         self.execution_ledger = build_execution_ledger(self)
         logging.info("Initialized ExecutionLedger (handlers registered; recovery starts at start()).")
 
-        # Beat ロック + 関所 (beat_execution_context.md §2.2/§3.4): persona の
-        # 記憶に書く生成処理を persona 単位で直列化し、Beat 開始時に台帳の
-        # pending flush (fail-closed) を通す。構築のみ (スレッド無し)。
+        # Beat ロック + 検証処理 (beat_execution_context.md §2.2/§3.4): persona の
+        # 記憶に書く生成処理を persona 単位で排他制御（直列実行）し、Beat 開始時に
+        # execution_ledger の pending flush (fail-closed) を通す。構築のみ (スレッド無し)。
         from sea.beat_gate import BeatGate
         self.beat_gate = BeatGate(self)
         logging.info("Initialized BeatGate (per-persona Beat lock + ledger gate).")
@@ -257,7 +256,7 @@ class SAIVerseManager(
         self._debug_manual_mode_personas: set = set()
         # NOTE: 旧 InternalAlertPoller (Track パラメータの閾値超過を 60 秒周期で
         # 判定し set_alert を撃つ機構 + Handler.tick() 拡張点) は Track 撤廃計画の
-        # 裁定 B②③ で機構ごと撤去 (docs/intent/track_retirement.md §5-B)。alert
+        # 設計決定 B②③ で機構ごと撤去 (docs/intent/track_retirement.md §5-B)。alert
         # 状態機械そのもの (set_alert + alert observer) も、最後の発火元だった
         # ユーザー発話の仲裁が on_event 判断点への直結に置き換わったため撤去済み
         # (同 §7.4)。Track 種別ごとの Handler 三種と on_track_activated hook は
@@ -304,7 +303,7 @@ class SAIVerseManager(
                 if settings and settings.SELECTED_META_PLAYBOOK:
                     self.state.current_playbook = settings.SELECTED_META_PLAYBOOK
                     logging.info("Loaded saved meta playbook: %s", settings.SELECTED_META_PLAYBOOK)
-                # 水位の全体既定 (user_settings → model_configs のモジュール変数へ写す)。
+                # 閾値 (watermarks) の全体既定値 (user_settings → model_configs のモジュール変数へ写す)。
                 # 残す量と上限の一組。model_configs は DB を触らない約束なので写すのは
                 # ここと PUT /api/config/metabolism-defaults の二箇所
                 # (docs/concepts/metabolism.md)。
@@ -325,20 +324,6 @@ class SAIVerseManager(
         self._load_occupancy_from_db()
 
         # --- Step 6: Prepare Background Task Managers ---
-        # 自律会話を管理するConversationManagerを準備します（この時点ではまだ起動しません）。
-        self.conversation_managers: Dict[str, ConversationManager] = {}
-        for b_id in self.building_map.keys(): # building_map is already filtered by city
-            # user_roomはユーザー操作起点なので自律会話は不要
-            if not b_id.startswith("user_room"):
-                building = self.building_map[b_id]
-                manager = ConversationManager(
-                    building_id=b_id,
-                    saiverse_manager=self,
-                    interval=building.auto_interval_sec
-                )
-                self.conversation_managers[b_id] = manager
-        logging.info(f"Initialized {len(self.conversation_managers)} conversation managers.")
-
         # スケジュールマネージャーを初期化 (Phase 4-e: push 駆動、ポーリング廃止)。
         # ⚠️ 構築のみ。起動 (.start()) は start() に集約する (下記 NOTE 参照)。
         self.schedule_manager = ScheduleManager(saiverse_manager=self)
@@ -441,14 +426,14 @@ class SAIVerseManager(
         self.world_items = self.item_service.world_items
         self.item_registry = self.items  # Alias for UI compatibility
 
-        # multi-city 凍結 (2026-07-16 まはー裁定): inter-city DB polling
+        # multi-city 凍結 (2026-07-16 まはーの設計決定): inter-city DB polling
         # (VisitingAI / ThinkingRequest、旧 key="db_polling") は起動しない。
         # dispatch 確定処理が未実装のまま二 City 同時 presence を作る欠陥があり
         # (docs/handoff/2026-07-15_persona_city_building_separation_audit.md)、
         # 修正ではなく機能凍結 + 入口封鎖で対応した。ポーリング関数本体
         # (manager/background.py) は残すが、EventScheduler への登録は行わない。
-        # 環境変数等での再有効化の口は意図的に作らない — 復活時は上記監査の
-        # 修正方針を正典に git から再設計する。
+        # 環境変数等での再有効化の経路は意図的に作らない — 復活時は上記監査の
+        # 修正方針を基準仕様 (正) として git から再設計する。
         # ``self.db_polling_stop_event`` は shutdown 経路の互換のため残す。
         self.db_polling_stop_event = threading.Event()
         logging.info(
@@ -459,7 +444,7 @@ class SAIVerseManager(
         # NOTE: 自律会話マネージャ・AutonomyManager (Active ペルソナ)・server_start
         # トリガの起動はすべて start() に移設した。__init__ は構築のみで、pulse /
         # capture を生む背景ループは 1 本も起こさない (初期化完了前レース防止の不変条件)。
-        # _run_persona_post_registration() は予約の再確立等の冪等な下ごしらえだけを行い、
+        # _run_persona_post_registration() は予約の再確立等の再実行しても安全な (冪等な) 事前準備だけを行い、
         # ensure_autonomy_for は _started=False の間 no-op になる。
 
     def start(self) -> None:
@@ -487,8 +472,8 @@ class SAIVerseManager(
             return
         self._started = True
 
-        # 0. 実行台帳の起動時回復 (execution_ledger.md §2.4 #1/#4)。
-        #    前世代 running の unknown 化と滞留 outbox の配送を、pulse を生む
+        # 0. execution_ledger (DB 記録テーブル) の起動時回復 (execution_ledger.md §2.4 #1/#4)。
+        #    前世代 running の unknown 化と滞留 outbox の送信を、pulse を生む
         #    背景ループが 1 本も動き出す前に同期で済ませる (pending より新しい
         #    記憶を書かせない — 記憶の順序一貫性)。runtime_marker は main.py が
         #    取得済み (同一 DB を共有する他プロセスの不在確認)。
@@ -521,9 +506,9 @@ class SAIVerseManager(
         # Feed: フィード定期取得 (起動時にまず 1 回取得 → 以後 interval 周期)。
         self.feed_manager.start()
 
-        # 冷えたウィンドウの見張り (arasuji_levels.md §14-4): 全 anchor が
-        # 冷え切って提示ウィンドウが育っている persona を先回りで畳む。
-        # 検査は読みだけで、畳みは daemon スレッドへ逃がす。
+        # 期限切れウィンドウの定期監視ワーカー schedule_cold_window_sweep (arasuji_levels.md §14-4): 全 anchor が
+        # 期限切れになって提示ウィンドウが育っている persona を事前に圧縮する。
+        # 検査は読みだけで、圧縮は daemon スレッドへ逃がす。
         try:
             self.sea_runtime.session_lifecycle.schedule_cold_window_sweep()
         except Exception:
@@ -546,11 +531,7 @@ class SAIVerseManager(
             except Exception:
                 logging.exception("[start] Failed to sync autonomy for %s", persona_id)
 
-        # 3. 自律会話マネージャ (mode=auto のペルソナ)。
-        logging.info("Auto-starting autonomous conversation managers...")
-        self.start_autonomous_conversations()
-
-        # 4. server_start トリガ (ここまで来て初めてワールドは "稼働中")。
+        # 3. server_start トリガ (ここまで来て初めてワールドは "稼働中")。
         self._emit_trigger(
             TriggerType.SERVER_START,
             {"city_id": self.city_id, "city_name": self.city_name},
@@ -620,7 +601,7 @@ class SAIVerseManager(
 
         life.md §5.1 / §6.2 (Phase 3): 均等モードのライフが自分で設定した
         TTL=1h override を、ライフ終端から anchor validity 秒後の遅延解除で
-        外すために使う (即時に外すと anchor の生存評価が実キャッシュの寿命と
+        外すために使う (即時に外すと anchor の生存評価が実キャッシュの有効期限 (TTL) と
         ズレる)。ユーザーが人設定タブから明示設定した override も同じ辞書に
         入るため、呼び出し側は「自分が設定したものかどうか」を確認してから
         呼ぶこと (day_plan._clear_life_ttl_override の厳密一致チェック)。
@@ -1110,17 +1091,13 @@ class SAIVerseManager(
 
         # Stop feed manager (定期取得の解除 + 実行中 worker の join)。
         # persona 保存 / DB teardown より前に済ませる — worker が閉じかけの
-        # リソースへ配送しないようにする。
+        # リソースへ結果を反映しないようにする。
         if getattr(self, "feed_manager", None):
             try:
                 self.feed_manager.stop()
                 logging.info("FeedManager stopped.")
             except Exception:
                 logging.exception("Failed to stop FeedManager")
-
-        # Stop all conversation managers
-        for manager in self.conversation_managers.values():
-            manager.stop()
 
         # Stop integration manager
         if hasattr(self, "integration_manager"):
@@ -1416,7 +1393,7 @@ class SAIVerseManager(
         標準モデルとして使えないモデルは一時上書きに使わない (ValueError、ルートは
         400) — 設定ファイルの無い名前と、型付きの質問にしか答えない反射判断専用の
         宛先。一時上書きは全ペルソナの標準モデルを一度に置き換えるので、ここを通すと
-        全員がその場で話せなくなる。判定は保存の関所と同じ一本
+        全員がその場で話せなくなる。判定は保存時の検証処理と同じもの
         (saiverse/persona_model_selection.py の save_rejection_reason)。
 
         Returns:
@@ -1541,7 +1518,7 @@ class SAIVerseManager(
 
         - 「running な autonomous Track を全 pause」— 2026-08-22（束 6c）。Track
           ランタイムが退役して running Track を作る書き手が消えたので、揃える
-          帳簿そのものが無い。
+          記録テーブルそのものが無い。
         - 「対ユーザー Track をサイレント activate（プロンプト待ちに戻す）」—
           2026-08-21。会話が Track を経由しなくなり、「プロンプト待ち」は
           *会話が開いていない状態* そのものになったため（ユーザーが話しかければ
@@ -1583,38 +1560,6 @@ class SAIVerseManager(
 
         logging.info("[stop-autonomy] persona=%s", persona_id)
         return {"autonomy_running": am.is_running}
-
-    def start_autonomous_conversations(self):
-        """Start all autonomous conversation managers."""
-        if getattr(self, "runtime", None):
-            self.runtime.start_autonomous_conversations()
-            return
-
-        if self.state.autonomous_conversation_running:
-            logging.warning("Autonomous conversations are already running.")
-            return
-
-        logging.info("Starting all autonomous conversation managers...")
-        for manager in self.conversation_managers.values():
-            manager.start()
-        self.state.autonomous_conversation_running = True
-        logging.info("All autonomous conversation managers have been started.")
-
-    def stop_autonomous_conversations(self):
-        """Stop all autonomous conversation managers."""
-        if getattr(self, "runtime", None):
-            self.runtime.stop_autonomous_conversations()
-            return
-
-        if not self.state.autonomous_conversation_running:
-            logging.warning("Autonomous conversations are not running.")
-            return
-
-        logging.info("Stopping all autonomous conversation managers...")
-        for manager in self.conversation_managers.values():
-            manager.stop()
-        self.state.autonomous_conversation_running = False
-        logging.info("All autonomous conversation managers have been stopped.")
 
     def get_building_history(self, building_id: str) -> List[Dict[str, str]]:
         """指定された Building の生の会話ログを取得する (DB クエリ)。
@@ -1944,7 +1889,7 @@ class SAIVerseManager(
 
         # Ruler の AIID は原則 ruler_<region_id>。ただし文字種契約 (2026-08-09)
         # より前に作られた非 ASCII Region ID では契約違反になるため、slug/連番
-        # (ruler_N) へ落とす。Ruler の参照は RULER_ID 列が持つので、この命名に
+        # (ruler_N) にフォールバックする。Ruler の参照は RULER_ID 列が持つので、この命名に
         # 依存する箇所は無い。
         ruler_stem = f"ruler_{region_id}"
         if not is_valid_identifier(ruler_stem):
@@ -2044,12 +1989,9 @@ class SAIVerseManager(
         avatar_path: Optional[str] = None,
         avatar_upload: Optional[str] = None,
         appearance_image_path: Optional[str] = None,
-        # モデル欄の既定は「送られてこなかった = 触らない」の印 (manager/admin.py の
-        # UNSET)。None を既定にすると、これらの欄を知らない入口の保存が個別モデルを
-        # 黙って NULL へ戻す。委譲なので admin 側と同じ既定を持つ。
-        vision_model: Any = UNSET,
-        audio_model: Any = UNSET,
-        video_model: Any = UNSET,
+        # モデル欄の既定は「送られてこなかった = 変更しない」の印 (manager/admin.py の
+        # UNSET)。None を既定にすると、これらの欄を扱わない呼び出し元の保存処理が
+        # 個別モデルをサイレントに NULL へ戻してしまう。委譲なので admin 側と同じ既定を持つ。
         memory_weave_model: Any = UNSET,
         reflex_judgment_model: Any = UNSET,
         chronicle_enabled: Optional[bool] = None,
@@ -2081,9 +2023,6 @@ class SAIVerseManager(
             avatar_path,
             avatar_upload,
             appearance_image_path,
-            vision_model=vision_model,
-            audio_model=audio_model,
-            video_model=video_model,
             memory_weave_model=memory_weave_model,
             reflex_judgment_model=reflex_judgment_model,
             chronicle_enabled=chronicle_enabled,

@@ -226,7 +226,7 @@ def lg_subplay_node(runtime: Any, node_def: Any, persona: Any, building_id: str,
             # 分離を入れた当時 (Phase C-2a 修正、まはー指摘 2026-04-28) は、共有の
             # ままだとサブラインの LLM I/O (検索 prompt や空の summarize 応答) が
             # 親メインライン側の LLM ノードへ PulseContext のログ経由で流入した
-            # (その読み口 PulseContext.get_protocol_messages は呼び出し元が無くなり
+            # (その読み取り関数 PulseContext.get_protocol_messages は呼び出し元が無くなり
             # 2026-10-28 に削除 — docs/intent/system_notice_delivery.md「掃除」)。
             # サブラインに渡したい情報は report_to_parent に集約させる設計のため、
             # PulseContext は分離したままにする。
@@ -276,7 +276,7 @@ def lg_subplay_node(runtime: Any, node_def: Any, persona: Any, building_id: str,
         # に入ったのは **子 Playbook の LLM が書いた本文**。子のコールの三つ組は
         # 子 state に閉じていて親へは戻らないので、親 state には親の直前コールの
         # 三つ組が残ったままになる。この後で親の SPEAK / MEMORIZE がこの本文を
-        # 刻むと、他人のコールの数字がその本文の事実として記録される。そのため
+        # 記録すると、他人のコールの数字がその本文の事実として記録される。そのため
         # このノードが終わった後に、compile_playbook が _last_call_tokens /
         # _presented_message_ids / _unstored_reply を消す
         # (sea/message_stamp.drop_stamp_material。このノードの他の終わり方 —
@@ -287,13 +287,13 @@ def lg_subplay_node(runtime: Any, node_def: Any, persona: Any, building_id: str,
         # LLM コールがその本文を書いたとは限らない。しかも _run_playbook は
         # 子の出力リストしか返さず、子の final_state は親へ届かない
         # (system キーの書き戻しは playbook_write_key が禁じている)。帰属を
-        # 確定できない以上、刻印なしに倒す。親が次に自前の LLM ノードを回せば
+        # 確定できない以上、刻印なしとして扱う。親が次に自前の LLM ノードを回せば
         # _record_llm_usage が三つ組を載せ直す。
         #
-        # **前駆も同じ理由で落とす。** 親 state に残っているのは親が見せた列の
+        # **前駆も同じ理由で削除する。** 親 state に残っているのは親が見せた列の
         # 末尾で、この本文を書いた子の LLM は一度も見ていない。残すと「見ていない
-        # メッセージを前駆として刻む」= 欠落ではなく捏造になる
-        # (2026-08-22 掃討フェーズ 束 5 指摘 1)。親が次に自前の LLM ノードで
+        # メッセージを前駆として記録する」= 欠落ではなく捏造になる
+        # (2026-08-22 一掃フェーズ 束 5 指摘 1)。親が次に自前の LLM ノードで
         # 送るときは、送る直前に lg_llm_node が送る `messages`から前駆の材料を作り直す
         # (sea/message_stamp.sync_presented_message_ids_with_sent) — 三つ組を
         # _record_llm_usage が載せ直すのと対で、刻印が消えるのは中継された本文
@@ -305,8 +305,8 @@ def lg_subplay_node(runtime: Any, node_def: Any, persona: Any, building_id: str,
         # output_schema 経由で伝播された report_to_parent を親ラインに渡す。
         # 渡し先は三つ: (1) state["_messages"] (この Pulse の中の親の LLM ノード
         # 向け)、(2) 親 PulseContext のログ (Pulse 終了時に pulse_logs へ書かれ、
-        # Pulse ログの表示が読む)、(3) SAIMemory (次の Pulse 以降の文脈)。
-        # (2) はかつて context_profile を使う LLM ノードの読み口
+        # Pulse ログの表示が読む)、(3) SAIMemory (次の Pulse 以降のコンテキスト)。
+        # (2) はかつて context_profile を使う LLM ノードの読み取り関数
         # (PulseContext.get_protocol_messages、2026-10-28 に呼び出し元ゼロで削除)
         # へ届かせるためのものだった (まはー指摘 2026-04-28)。
         if sub_line == "sub":

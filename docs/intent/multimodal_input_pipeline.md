@@ -6,7 +6,7 @@
 
 ペルソナの LLM 呼び出しに、**ツール戻り値由来のマルチモーダル content（画像・音声・動画・汎用binary）を流すための汎用基盤**。MCP ツールとネイティブツールのどちらから返ってきても同じ経路で扱う。アドオン作者が「これは attachment として LLM に見せるだけ」「これはアイテム化して世界に残す」を**コンテンツ単位で選べる**インターフェースを提供する。
 
-着手契機は WiFi Camera MCP アドオン（TP-Link Tapo カメラを操作）の採用判断。「ペルソナが部屋を眺める」体験には、MCP `ImageContent` がペルソナの LLM 入力に届く必要があるが、現状の `tools/mcp_client.py::_format_tool_result` (~229-249行) は binary を `[binary: N bytes]` 文字列に潰してしまう。これを直すついでに、汎用基盤として整備する。
+着手契機は WiFi Camera MCP アドオン（TP-Link Tapo カメラを操作）の採用判断。「ペルソナが部屋を眺める」体験には、MCP `ImageContent` がペルソナの LLM 入力に届く必要があるが、現状の `tools/mcp_client.py::_format_tool_result` (~229-249行) は binary を `[binary: N bytes]` 文字列に置き換えて中身を破棄してしまう。これを直すついでに、汎用基盤として整備する。
 
 ## これは何でないか
 
@@ -45,7 +45,7 @@
 
 shared scope の MCP サーバー（カメラ等）でも、attachment / handle_id は **呼び出しペルソナの context に帰属**する。ペルソナ間で handle が漏れたり混ざったりしてはならない。
 
-### 4. 揮発バッファの寿命は pulse 単位
+### 4. 揮発バッファの有効期限 (TTL) は pulse 単位
 
 `MediaBuffer` は pulse_id 単位で管理し、pulse 終了時に自動破棄する。promote されなかった handle は確実に消える。これによって「LLM が忘れた = 履歴にも残らない」という認知モデルの一貫性を保つ。
 

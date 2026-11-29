@@ -106,7 +106,7 @@ def _strip_muse_file_notes(text: str) -> str:
     "This note is not part of the file." までがユーザー向けの注記) と
     (2) HTML コメント。どちらもファイルの使い方を説明する形式側の
     文言で、ペルソナに取り込む本文ではない。本文の引用や記述には
-    触らないよう、引用ブロックは注記の文言を含む場合だけ落とす。
+    触らないよう、引用ブロックは注記の文言を含む場合だけ除外する。
     """
     normalized = (text or "").replace("\r\n", "\n").replace("\r", "\n")
     without_comments = re.sub(r"<!--.*?-->", "", normalized, flags=re.DOTALL)
@@ -538,7 +538,7 @@ async def preview_muse_files(
     一覧に残すだけ。同じ種別が複数来たら最後のファイルを採用する。
     prior_cache_key (直前の preview の cache_key、任意) が同じペルソナの
     キャッシュを指していれば、その applied_prompt_kinds を引き継ぐ。存在しない・
-    別ペルソナの鍵は無視する。
+    別ペルソナのキーは無視する。
     """
     ensure_persona_exists(persona_id, manager)
 

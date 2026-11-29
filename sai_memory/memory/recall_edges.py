@@ -1,15 +1,15 @@
 """想起用タグの辺 (chunk_page_edges) — チャンクと実体ページの関与記録。
 
-正典: docs/intent/autonomous_behavior_v3.md §13.6 の「B2 欄と辺の格納」。
+基準仕様: docs/intent/autonomous_behavior_v3.md §13.6 の「B2 欄と辺の格納」。
 
 - entity_extractor の同一コールに載る `involved_entities` (この範囲が関与した
   既存ページの列挙) の格納先。チャンク (Chronicle ページ) も実体も Memopedia
   ページなので、辺はページ ID 同士で張る。
 - 役目は選別ではなく**遡りの材料** (§12.1) — 「このチャンクにどの実体が
   居合わせたか」「この実体はどのチャンクに現れたか」の両向きを引けること。
-- 記帳は冪等 (同じ組は一度だけ)。
+- 記録の書き込みは冪等 (同じ組は一度だけ)。
 
-storage.py の流儀に合わせ、conn を第一引数に取る素朴な関数群で構成する。
+storage.py の流儀に合わせ、conn を第一引数に取るシンプルな関数群で構成する。
 """
 
 from __future__ import annotations
@@ -21,14 +21,14 @@ from typing import Iterable, List, Optional
 from sai_memory.memory.pocketbook import owns_transaction, validate_epoch
 
 #: 1 文 (``IN (...)``) に載せるページ id の上限。SQLite の変数上限
-#: (古いビルドでは 999) に当たらない範囲へ刻む。
+#: (古いビルドでは 999) に当たらない範囲に分割する。
 _ID_CHUNK = 400
 
 
 def init_chunk_page_edge_tables(
     conn: sqlite3.Connection, *, commit: bool = True
 ) -> None:
-    """chunk_page_edges テーブルを用意する。冪等。
+    """chunk_page_edges テーブルを用意する (再実行しても安全 / 冪等)。
 
     (chronicle_page_id, entity_page_id) の複合 PRIMARY KEY が UNIQUE 制約と
     chronicle 起点のインデックスを兼ねる。逆向き (entity 起点) は専用
@@ -37,7 +37,7 @@ def init_chunk_page_edge_tables(
     Args:
         commit: False にすると確定しない。呼び出し元が既にトランザクションを
             開いている場合に渡す —— ここで commit すると他人の書き込みを
-            巻き込んで確定してしまう。渡し忘れても、呼び出し元が既に束を
+            巻き込んで確定してしまう。渡し忘れても、呼び出し元が既にトランザクションを
             開いていれば確定しない (:func:`~sai_memory.memory.pocketbook.owns_transaction`)。
     """
     owns_txn = owns_transaction(conn, commit)
@@ -67,20 +67,20 @@ def add_chunk_page_edge(
     created_at: Optional[int] = None,
     commit: bool = True,
 ) -> bool:
-    """辺を記帳する。新規に張れたら True、既にあれば False (冪等)。
+    """辺を記録する。新規に張れたら True、既にあれば False (冪等)。
 
     Args:
         commit: False にすると確定しない。「書いてよい状態か」の検査と INSERT を
             同じトランザクションに収める呼び出し元
             (:func:`~sai_memory.memory.entity_extractor._record_involvement_edges`)
             が渡す —— 1 本ずつ確定すると、検査を通った後に失効した実行の辺が
-            確定済みで残る。渡し忘れても、呼び出し元が既に束を開いていれば
+            確定済みで残る。渡し忘れても、呼び出し元が既にトランザクションを開いていれば
             確定しない (:func:`~sai_memory.memory.pocketbook.owns_transaction`)。
     """
     owns_txn = owns_transaction(conn, commit)
     # ページ ID は本システムでは常に文字列。非文字列は TEXT affinity の変換で
-    # '123' の顔に着地して Memopedia ページ ID と照合できない辺が永続する —
-    # 暗黙変換で救わず入口で拒否する (continuity.add_thread_edge と同族の口)。
+    # 文字列 '123' 扱いになって Memopedia ページ ID と照合できない辺が永続する —
+    # 暗黙変換で救わず入口で拒否する (continuity.add_thread_edge と同系統の検証)。
     if not isinstance(chronicle_page_id, str) or not chronicle_page_id.strip():
         raise ValueError(
             f"chronicle_page_id must be a non-empty string, got: {chronicle_page_id!r}"
@@ -109,7 +109,7 @@ def delete_chunk_page_edges(
     """指定したページに繋がる辺を**両向きとも**消す。消した本数を返す。
 
     ページを**物理削除**する側が、その削除と同じトランザクションで呼ぶ。
-    ``chunk_page_edges`` には外部キーも削除連鎖も無いため、呼ばなければ消えた
+    ``chunk_page_edges`` には外部キーもカスケード削除も無いため、呼ばなければ消えた
     ページを指す辺が残り続ける —— 実際に起きる経路が両側にある:
 
     - チャンク側: Chronicle の再生成 (``arasuji.storage.regenerate_entry``) は
@@ -120,7 +120,7 @@ def delete_chunk_page_edges(
       (``Memopedia.clear_all_pages`` / ``import_json(clear_existing=True)``)。
 
     両向きを 1 関数で消すのは、削除する側が「このページはチャンクか実体か」を
-    知らなくてよくするため —— 判定を呼び出し元へ配ると、片側だけ忘れた経路が
+    知らなくてよくするため —— 判定を呼び出し元へ任せると、片側だけ忘れた経路が
     必ず出る。
 
     **commit しない。** 確定は呼び出し元の削除と同じ tx に委ねる (辺だけ先に
@@ -142,15 +142,15 @@ def delete_chunk_page_edges(
                 block + block,
             )
         except sqlite3.OperationalError as exc:
-            # 見逃してよいのは「テーブルがまだ無い」だけ — 想起用タグが一度も
-            # 走っていない DB のこと。辺が無いのだから孤児も生まれない。
+            # 無視してよいのは「テーブルがまだ無い」だけ — 想起用タグが一度も
+            # 走っていない DB のこと。辺が無いのだから孤児参照も生まれない。
             #
-            # ⚠ 種類を見ずに握ると、``database is locked`` や I/O エラーまで
-            # 飲み込む。呼び出し元は辺の削除と**同じトランザクション**でページ
-            # 本体を消すので (docstring 参照)、途中で落ちたことに気づかないまま
-            # 削除を進め、消えたページを指す辺が孤児として残る。返り値は呼び出し元
+            # ⚠ 例外の種類を見ずに捕捉すると、``database is locked`` や I/O エラーまで
+            # 無視してしまう。呼び出し元は辺の削除と**同じトランザクション**でページ
+            # 本体を消すので (docstring 参照)、途中で失敗したことに気づかないまま
+            # 削除を進め、消えたページを指す辺が孤児参照として残る。返り値は呼び出し元
             # 4 箇所とも見ていないので、気づく機会は例外だけしかない
-            # (2026-08-22 掃討フェーズ 束 1 指摘 1)。
+            # (2026-08-22 一掃修正フェーズ 束 1 指摘 1)。
             if "no such table" not in str(exc):
                 raise
             return deleted

@@ -1,7 +1,7 @@
 """RSS/Atom フィードの取得・解析層 (純粋関数中心)。
 
 docs/intent/rss_feed_intake.md の取得層。方言差 (RSS 2.0 / Atom 等) は
-feedparser で吸収し、エントリを guid / title / summary / link / published の
+feedparser で解消し、エントリを guid / title / summary / link / published の
 正規形に揃えて返す。**転載のみで、要約・言い換えは一切しない** (intent 不変条件 1)。
 
 - fetch_feed: 条件付き GET (ETag / Last-Modified) 対応のフィード取得 + 解析
@@ -9,7 +9,7 @@ feedparser で吸収し、エントリを guid / title / summary / link / publis
   ユーザーが与えた site_url 起点のみ — 記事の中身等が購読先を注入する経路は
   作らない (intent 不変条件 5)
 
-DB やマネージャには依存しない。永続化・配送は saiverse/feed_manager.py が担う。
+DB やマネージャには依存しない。永続化・配信は saiverse/feed_manager.py が担う。
 """
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ import feedparser
 import requests
 # HTML autodiscovery (discover_feed) 用。モジュール先頭で import する理由:
 # 関数内 import だと依存欠落 (clean install で beautifulsoup4 が無い) が
-# discovery の広い except に吸われて黙って死ぬ — import 時に騒がしく失敗させる。
+# discovery の広い except に吸われてエラーを出さずに失敗する — import 時に明示的に失敗させる。
 from bs4 import BeautifulSoup
 
 LOGGER = logging.getLogger(__name__)
@@ -75,7 +75,7 @@ _SUMMARY_MAX_CHARS = 5000
 _LINK_MAX_CHARS = 512  # DB 列 FeedItem.LINK の宣言長 String(512) と一致させる
 # guid の上限 (DB 列 feed_item.GUID の宣言長 String(512) と揃える)。guid は
 # 重複判定キーなので切り詰めではなくハッシュ置換 (_entry_guid 参照) — 末尾を
-# 落とすと別記事同士が同一 guid に潰れる。
+# 切り詰めると別記事同士が同一 guid として同一視されてしまう。
 _GUID_MAX_CHARS = 512
 
 # discover_feed が返す候補タイトルの上限。HTML の <link title=...> は外部入力で
@@ -94,7 +94,7 @@ USER_AGENT = (
 # フィード autodiscovery で拾う <link rel="alternate"> の MIME タイプ
 _FEED_LINK_TYPES = ("application/rss+xml", "application/atom+xml")
 
-# autodiscovery が空振りしたときに試す定番パス (site の同一オリジンのみ)
+# autodiscovery で見つからなかったときに試す定番パス (site の同一オリジンのみ)
 _COMMON_FEED_PATHS = ("/feed", "/rss", "/atom.xml", "/rss.xml", "/index.xml", "/feed.xml")
 
 # 先頭バイト判定: これらのマーカーが冒頭に見えたらフィードとみなす
@@ -247,8 +247,8 @@ def _ensure_url_allowed(url: str) -> None:
     弾くもの: http/https 以外の scheme、userinfo 付き URL、そして hostname の
     解決結果 (全アドレス) に 1 つでもグローバルでないアドレスが混ざるもの。
     アドレス判定の軸は「全アドレスが is_global であること」— 個別フラグ
-    (is_private 等) の否定の列挙だと、どのフラグにも該当しない非グローバル帯
-    (例: CGN 共有帯 100.64.0.0/10 は is_private=False かつ is_global=False)
+    (is_private 等) の否定の列挙だと、どのフラグにも該当しない非グローバル範囲
+    (例: CGN 共有アドレス空間 100.64.0.0/10 は is_private=False かつ is_global=False)
     がすり抜ける。個別フラグの否定は読み手への明示として補助的に残す。
     違反は FeedFetchError(kind="forbidden_url")。
     SAIVERSE_FEED_ALLOW_PRIVATE=1 でアドレス検査だけ無効化できる
@@ -256,7 +256,7 @@ def _ensure_url_allowed(url: str) -> None:
 
     既知の残余リスク: 検査時と接続時の DNS 再解決差 (rebinding TOCTOU) は
     塞いでいない。対策には接続先 IP の pin (TLS/SNI 絡みのカスタムアダプタ)
-    が要り、ローカル個人アプリの脅威モデルでは過剰と裁定 (2026-08-02)。
+    が要り、ローカル個人アプリの脅威モデルでは過剰とする設計決定 (2026-08-02)。
     攻撃成立には悪意フィード + 攻撃者制御 DNS が必要で、成立しても内部への
     GET 応答はフィード形式でない限り表面化しない。
     """
@@ -323,18 +323,18 @@ def _checked_get(
 ) -> Tuple[requests.Response, str]:
     """SSRF ガードを通した GET。リダイレクトは手動追跡 (最大 5 hop) し、
     各 hop で ``_ensure_url_allowed`` を再検査する (公開 URL → 内部宛への
-    リダイレクトで関門を迂回させない)。
+    リダイレクトでガード処理を迂回させない)。
 
     各 hop の残予算検査は SSRF ガード (DNS 解決 = getaddrinfo を含む) より
     **前**に行う — 期限切れなら DNS すら呼ばずに timeout を上げる。残余:
     期限内に始まった単発の遅い getaddrinfo は予算を超過しうるが、OS リゾルバ
-    のタイムアウトで有界 — deadline-aware DNS のスレッドラッパは過剰と裁定し
+    のタイムアウトで有界 — deadline-aware DNS のスレッドラッパは過剰と設計決定し
     受容 (2026-08-03)。
 
     リダイレクトで得た URL (Location) は外部入力で、urlparse 不能な形
     (不正な IPv6 ブラケット等) がありうる — hop 0 の URL は呼び出し側が
     _normalize_url で検査済みだが、hop 1 以降の urljoin / SSRF ガード内の
-    urlparse が上げる生 ValueError はここで invalid_url に写像する
+    urlparse が送出する生 ValueError はここで invalid_url に写像する
     (漏らすと API 層が 500 になる)。
 
     Returns: (response, 最終 URL)。response は stream=True (本文未読)。
@@ -389,7 +389,7 @@ def _read_limited(response, max_bytes: int, deadline: float) -> bytes:
     deadline と socket timeout の関係: chunk 待ちのブロックは requests へ
     渡した read timeout (残り予算との min) で有界であり、deadline 超過の
     最悪値は read timeout 一回分。絶対 deadline をソケット層へ貫通させる
-    改修は、有界性が既に成立しているため見送り (2026-08-02 裁定)。
+    改修は、有界性が既に成立しているためスキップ (2026-08-02 設計決定)。
     """
     chunks: List[bytes] = []
     total = 0
@@ -466,7 +466,7 @@ def _safe_link(raw: str) -> str:
 
     フィードは外部入力であり、link は最終的に UI の href とペルソナへの
     提示テキストに流れる。javascript: / data: 等のスキームをここ (供給側の
-    正規化) で落とす — 下流の表示層それぞれに検証を散らさない。
+    正規化) で除外する — 下流の表示層それぞれに検証を散らさない。
 
     urlparse が解釈できない悪性リンク (不正な IPv6 ブラケット等で ValueError)
     も空文字に無害化する — 記事 1 件の壊れた link でフィード全体の取得を
@@ -645,12 +645,12 @@ def _probe_feed_url(url: str, timeout_s: int, deadline: float) -> bool:
     """URL がフィードらしいか、先頭バイトだけ読んで確認する。
 
     候補固有の失敗 (network / http_error / not_a_feed / forbidden_url) は
-    「フィードではない」= False に落とす。ただし予算切れ (kind="timeout") は
-    この候補の性質でなく探索全体の中断なので再送出する — False に畳むと
+    「フィードではない」= False として扱う。ただし予算切れ (kind="timeout") は
+    この候補の性質でなく探索全体の中断なので再送出する — False として扱うと
     discover_feed が「候補なし」を返し、API 層で 422 (サイトにフィードなし)
-    に化けてしまう。requests 層の Timeout (iter_content 中の ReadTimeout 等)
+    として返ってしまう。requests 層の Timeout (iter_content 中の ReadTimeout 等)
     も同じ理由で timeout として再送出する — 汎用 RequestException に吸わせて
-    False に畳まない。SSRF ガード・リダイレクト再検査は _checked_get 側。
+    False にフォールバックしない。SSRF ガード・リダイレクト再検査は _checked_get 側。
     """
     try:
         response, _final_url = _checked_get(

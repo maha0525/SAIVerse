@@ -26,6 +26,7 @@ VIDEO_URI_PREFIX = "saiverse://video/"
 ITEM_IMAGE_URI_PREFIX = "saiverse://item/"  # also covers /audio, /video suffixes
 PERSONA_URI_PREFIX = "saiverse://persona/"
 BUILDING_URI_PREFIX = "saiverse://building/"
+API_MEDIA_IMAGE_PREFIX = "/api/media/images/"
 SUPPORTED_LLM_IMAGE_MIME = {"image/png", "image/jpeg", "image/jpg", "image/webp"}
 # Send-time cap on an image's long edge (pixels). Stored originals keep full
 # resolution for display; only the copy sent to the LLM is shrunk. Pixels beyond
@@ -81,31 +82,76 @@ def _ensure_video_dir() -> Path:
     return dest_dir
 
 
+def _media_file_inside(base_dir: Path, name: str, *, source: str) -> Optional[Path]:
+    """Return base_dir / name when it stays inside base_dir, else None (logs a warning).
+
+    The check is ``saiverse.file_policy.safe_child_path``; the returned path is
+    the unresolved ``base_dir / name`` so callers keep the same path form.
+    """
+    from .file_policy import safe_child_path
+    try:
+        safe_child_path(base_dir, name)
+    except ValueError as exc:
+        LOGGER.warning(
+            "Rejected media reference %r: %r is not inside %s (%s)",
+            source, name, base_dir, exc,
+        )
+        return None
+    return base_dir / name
+
+
+def _is_allowed_stored_path(path: Path) -> bool:
+    """True when *path* passes ``saiverse.file_policy.enforce_allowed_file_path``."""
+    from .file_policy import enforce_allowed_file_path
+    try:
+        enforce_allowed_file_path(path)
+    except ValueError:
+        LOGGER.warning("Skipped stored media path %s: outside the allowed roots", path)
+        return False
+    return True
+
+
 def resolve_media_uri(uri: str) -> Optional[Path]:
-    """Resolve a SAIVerse media URI to a local filesystem path."""
+    """Resolve a SAIVerse media URI to a local filesystem path.
+
+    The result is always inside the media directory of the URI's kind; a URI
+    whose name leaves that directory resolves to None.
+    """
     if not isinstance(uri, str):
         return None
     if uri.startswith(IMAGE_URI_PREFIX):
         filename = uri[len(IMAGE_URI_PREFIX):].strip()
         if not filename:
             return None
-        return _ensure_image_dir() / filename
+        return _media_file_inside(_ensure_image_dir(), filename, source=uri)
     elif uri.startswith(DOCUMENT_URI_PREFIX):
         filename = uri[len(DOCUMENT_URI_PREFIX):].strip()
         if not filename:
             return None
-        return _ensure_document_dir() / filename
+        return _media_file_inside(_ensure_document_dir(), filename, source=uri)
     elif uri.startswith(AUDIO_URI_PREFIX):
         filename = uri[len(AUDIO_URI_PREFIX):].strip()
         if not filename:
             return None
-        return _ensure_audio_dir() / filename
+        return _media_file_inside(_ensure_audio_dir(), filename, source=uri)
     elif uri.startswith(VIDEO_URI_PREFIX):
         filename = uri[len(VIDEO_URI_PREFIX):].strip()
         if not filename:
             return None
-        return _ensure_video_dir() / filename
+        return _media_file_inside(_ensure_video_dir(), filename, source=uri)
     return None
+
+
+def resolve_api_media_image_url(url: str) -> Optional[Path]:
+    """Resolve a stored ``/api/media/images/<name>`` value to a path in the image directory.
+
+    Returns None when the value has another form or its name leaves the image
+    directory.
+    """
+    if not isinstance(url, str) or not url.startswith(API_MEDIA_IMAGE_PREFIX):
+        return None
+    filename = url[len(API_MEDIA_IMAGE_PREFIX):]
+    return _media_file_inside(_ensure_image_dir(), filename, source=url)
 
 
 def resolve_extended_media_uri(
@@ -131,6 +177,27 @@ def resolve_extended_media_uri(
     Returns:
         Path to the image file, or None if not found/invalid
     """
+    result = _resolve_extended_media_uri_unchecked(uri, persona_id, building_id)
+    if result is None:
+        return None
+    from .file_policy import enforce_allowed_file_path
+    try:
+        enforce_allowed_file_path(result)
+    except ValueError as exc:
+        LOGGER.warning(
+            "Rejected media URI %r: resolved path %s is outside the allowed roots (%s)",
+            uri, result, exc,
+        )
+        return None
+    return result
+
+
+def _resolve_extended_media_uri_unchecked(
+    uri: str,
+    persona_id: Optional[str],
+    building_id: Optional[str],
+) -> Optional[Path]:
+    """Body of resolve_extended_media_uri before the allowed-roots check."""
     if not isinstance(uri, str):
         return None
 
@@ -204,7 +271,9 @@ def _resolve_item_image(item_id: str, saiverse_home: Path) -> Optional[Path]:
             if not file_path.is_absolute():
                 file_path = saiverse_home / item.FILE_PATH
 
-            if file_path.exists():
+            # A stored path outside the allowed roots is skipped here, so the
+            # recovery candidates under saiverse_home below are still tried.
+            if file_path.exists() and _is_allowed_stored_path(file_path):
                 return file_path
 
             # Try recovery for legacy paths
@@ -261,7 +330,9 @@ def _resolve_item_typed_file(
             if not file_path.is_absolute():
                 file_path = saiverse_home / item.FILE_PATH
 
-            if file_path.exists():
+            # A stored path outside the allowed roots is skipped here, so the
+            # recovery candidates under saiverse_home below are still tried.
+            if file_path.exists() and _is_allowed_stored_path(file_path):
                 return file_path
 
             # Try recovery for legacy paths
@@ -312,9 +383,11 @@ def _resolve_persona_image(persona_id: str, saiverse_home: Path) -> Optional[Pat
             image_path = ai.APPEARANCE_IMAGE_PATH
 
             # Handle API URL format
-            if image_path.startswith("/api/media/images/"):
-                filename = image_path[len("/api/media/images/"):]
-                return saiverse_home / "image" / filename
+            if image_path.startswith(API_MEDIA_IMAGE_PREFIX):
+                filename = image_path[len(API_MEDIA_IMAGE_PREFIX):]
+                return _media_file_inside(
+                    saiverse_home / "image", filename, source=image_path,
+                )
 
             # Handle saiverse:// URI
             if image_path.startswith("saiverse://"):
@@ -325,7 +398,9 @@ def _resolve_persona_image(persona_id: str, saiverse_home: Path) -> Optional[Pat
             if not file_path.is_absolute():
                 file_path = saiverse_home / image_path
 
-            if file_path.exists():
+            # A stored path outside the allowed roots is skipped here, so the
+            # recovery candidates under saiverse_home below are still tried.
+            if file_path.exists() and _is_allowed_stored_path(file_path):
                 return file_path
 
             # Try recovery
@@ -365,9 +440,11 @@ def _resolve_building_image(building_id: str, saiverse_home: Path) -> Optional[P
             image_path = building.IMAGE_PATH
 
             # Handle API URL format
-            if image_path.startswith("/api/media/images/"):
-                filename = image_path[len("/api/media/images/"):]
-                return saiverse_home / "image" / filename
+            if image_path.startswith(API_MEDIA_IMAGE_PREFIX):
+                filename = image_path[len(API_MEDIA_IMAGE_PREFIX):]
+                return _media_file_inside(
+                    saiverse_home / "image", filename, source=image_path,
+                )
 
             # Handle saiverse:// URI
             if image_path.startswith("saiverse://"):
@@ -378,7 +455,9 @@ def _resolve_building_image(building_id: str, saiverse_home: Path) -> Optional[P
             if not file_path.is_absolute():
                 file_path = saiverse_home / image_path
 
-            if file_path.exists():
+            # A stored path outside the allowed roots is skipped here, so the
+            # recovery candidates under saiverse_home below are still tried.
+            if file_path.exists() and _is_allowed_stored_path(file_path):
                 return file_path
 
             # Try recovery
@@ -444,7 +523,7 @@ def iter_image_media(metadata: Any) -> List[Dict[str, Any]]:
     if not isinstance(metadata, dict):
         return results
 
-    # (項目, "media" から来たか)。"media" は種類で絞り、"images" は全部画像とみなす
+    # (項目, "media" から来たか)。"media" は種類でフィルタし、"images" は全部画像とみなす
     candidates: List[Tuple[Any, bool]] = []
     media = metadata.get("media")
     if isinstance(media, list):
@@ -964,7 +1043,7 @@ def describe_wordless_utterance(metadata: Any) -> str:
     return f"(文章は無く、{attachments}を送ってきました)"
 
 
-#: 文脈を組むとき (sea/runtime.py の _enrich_history_with_attachments) は、発言の
+#: コンテキストを組むとき (sea/runtime.py の _enrich_history_with_attachments) は、発言の
 #: 末尾に「添付アイテム作成: 画像「名前」」の機構の文を足し、足す前の本文を
 #: metadata のこのキーに控える。足した文はユーザーが言った言葉ではないので、
 #: 発言の言葉を読む側 (自動想起など) は said_content でこちらを読む。
@@ -1184,8 +1263,8 @@ def _cap_image_long_edge_for_llm(
 # under its ceiling, ~12MB per request), and the cache must hold every image of
 # a request or the overflow is re-encoded on every turn.
 _LLM_IMAGE_CAP_CACHE: "OrderedDict[Tuple[str, int, int, str], Tuple[bytes, str]]" = OrderedDict()
-#: 縮小済み画像の控えの常駐メモリの上限 (控えの bytes の合計)。弁の天井 (~12MB/要求)
-#: の数要求ぶんを賄う。
+#: 縮小済み画像キャッシュ (_LLM_IMAGE_CAP_CACHE) の常駐メモリ上限 (キャッシュ内の
+#: bytes 合計)。画像サイズ上限のフォールバックの上限 (~12MB/要求) の数要求ぶんを賄う。
 _LLM_IMAGE_CAP_CACHE_MAX_BYTES = 64 * 1024 * 1024
 _LLM_IMAGE_CAP_CACHE_LOCK = threading.Lock()
 
@@ -1208,8 +1287,8 @@ def _cap_image_long_edge_cached(
         with _LLM_IMAGE_CAP_CACHE_LOCK:
             _LLM_IMAGE_CAP_CACHE[key] = result
             _LLM_IMAGE_CAP_CACHE.move_to_end(key)
-            # 合計は挿入のたびに数え直す (控えは縮小のあと、高々数十〜数百件)。
-            # 件数を別に持たないので、テストが控えを空にしても合計がずれない。
+            # 合計は挿入のたびに数え直す (キャッシュは縮小後のため高々数十〜数百件)。
+            # 件数を別に持たないので、テストがキャッシュを空にしても合計がずれない。
             total = sum(len(item[0]) for item in _LLM_IMAGE_CAP_CACHE.values())
             while total > _LLM_IMAGE_CAP_CACHE_MAX_BYTES and _LLM_IMAGE_CAP_CACHE:
                 _old_key, (old_bytes, _old_mime) = _LLM_IMAGE_CAP_CACHE.popitem(last=False)

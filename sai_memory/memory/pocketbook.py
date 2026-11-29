@@ -1,6 +1,6 @@
 """手帳 (pocketbook) — アクティビティとメモの記録層。
 
-正典: docs/intent/autonomous_behavior_v3.md §13.1 / §13.6 (2026-08-18 まはー承認)。
+基準仕様: docs/intent/autonomous_behavior_v3.md §13.1 / §13.6 (2026-08-18 まはー承認)。
 
 - **activities**: 活動粒度の名前と開閉状態。「眠っている」は列にせず、
   最後のできごとの日 (:func:`get_last_memo_date`) から導出する。
@@ -31,14 +31,14 @@ from typing import List, Optional
 
 #: activities.origin の閉語彙 (§13.6)。
 #:
-#: - ``sluice``: **ペルソナ本人由来** — スルースの採取と、本人が唱える手帳の
-#:   スペル (``pocketbook_write``) の両方がこれ。読み口 UI の表示も
+#: - ``sluice``: **ペルソナ本人由来** — Sluice (記憶抽出) による抽出と、本人が唱える
+#:   手帳のスペル (``pocketbook_write``) の両方がこれ。閲覧 UI の表示も
 #:   「ペルソナが書いた」で、区別しているのは「誰が立てたか」であって
 #:   「どの機構を通ったか」ではない (2026-08-23、§13.2.1 でスペルを足したとき
 #:   に語の意味をこちらへ確定させた — 語を増やすと UI の表示も同じ一語に
-#:   潰れるだけで、区別が使われる先が無い)
+#:   まとめられるだけで、区別が使われる先が無い)
 #: - ``user``: ユーザーが立てた / ``initial``: キャラクター作成時の初期関心 /
-#:   ``migration``: 既存データからの機械写し
+#:   ``migration``: 既存データからの機械的な移行
 ACTIVITY_ORIGINS = ("sluice", "user", "initial", "migration")
 
 #: memos.kind の閉語彙 (§13.1)。
@@ -46,9 +46,9 @@ MEMO_KINDS = ("did", "want")
 
 #: memos.origin の閉語彙 (docs/intent/sluice_coverage_gaps.md B-2 — 由来の印)。
 #:
-#: - ``live``: 定常のスルースの採取と、本人が唱える手帳のスペル
+#: - ``live``: 定常の Sluice (記憶抽出) による抽出と、本人が唱える手帳のスペル
 #:   (``pocketbook_write``) — いま進行中の暮らしから書かれたもの (既定)
-#: - ``readback``: 本人が過去の会話を読み返して拾ったもの (後から通す採取の
+#: - ``readback``: 本人が過去の会話を読み返して拾ったもの (後から実行する抽出の
 #:   本人モード)
 #: - ``mechanism``: 機構が拾った候補からの採用 (第二段 UI で採用されたとき用)
 #:
@@ -65,7 +65,7 @@ def owns_transaction(conn: sqlite3.Connection, commit: bool = True) -> bool:
 
     本モジュールの書き込み関数は ``commit=True`` を既定に持つが、これは
     「確定してよい」ではなく「**この関数がトランザクションを所有する**」の旗
-    である。呼び手が既に束を開いている (``conn.in_transaction``) ところへ
+    である。呼び手が既にトランザクションを開いている (``conn.in_transaction``) ところへ
     既定のまま呼ばれたとき、旗を額面どおり受け取ると呼び手の未確定分まで
     巻き込んで確定させ (成功時)、あるいは巻き込んで捨てる (失敗時)。所有は
     ``commit`` だけでは決まらず、呼び手の状態と合わせて初めて決まる。
@@ -74,16 +74,16 @@ def owns_transaction(conn: sqlite3.Connection, commit: bool = True) -> bool:
     と失敗時の rollback の**両方**で使うこと。DML を一文でも実行すると暗黙に
     トランザクションが開き、以後 ``conn.in_transaction`` は呼び手の有無に
     関わらず True になるため、実行後に判定しても意味を成さない。片方だけを
-    所有判定にすると、失敗時に呼び手の束を巻き戻す経路が残る。
+    所有判定にすると、失敗時に呼び手のトランザクションを巻き戻す経路が残る。
 
     出自: docs/issues/pocketbook_commit_flag_is_not_ownership_check.md
-    (2026-08-22 裁定 — 判定をここ一箇所に集約し、書き写しをやめる)。
+    (2026-08-22 設計決定 — 判定をここ一箇所に集約し、書き写しをやめる)。
     """
     return bool(commit) and not conn.in_transaction
 
 
 def init_pocketbook_tables(conn: sqlite3.Connection) -> None:
-    """手帳のテーブル二枚 (activities / memos) を用意する。冪等。"""
+    """手帳のテーブル二つ (activities / memos) を用意する。再実行しても安全 (冪等)。"""
     # storage が init_db 内で本モジュールを import する (相互依存の腕が片方
     # 遅延) ため、逆向きのこの import も遅延させて循環を避ける。
     from sai_memory.memory.storage import _ensure_column
@@ -107,7 +107,7 @@ def init_pocketbook_tables(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_activities_status ON activities(status)"
     )
-    # open な同名一意の DB 境界 (部分 UNIQUE)。アプリ層の直列化
+    # open な同名一意の DB 境界 (部分 UNIQUE)。アプリ層の排他制御（直列実行）
     # (get_or_create_activity の BEGIN IMMEDIATE) は commit=False モードを
     # 守れないため、最終保証はここが持つ。closed の同名は歴史として合法。
     conn.execute(
@@ -131,16 +131,16 @@ def init_pocketbook_tables(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_memos_activity_date ON memos(activity_id, date)"
     )
-    # idem_key: スルース再試行の重複防止キー (NULL 可 — NULL は UNIQUE に
-    # かからないので既存動作は不変)。既存 DB へは冪等な後付け (storage.py の
+    # idem_key: Sluice (記憶抽出) の再試行における重複防止キー (NULL 可 — NULL は UNIQUE に
+    # かからないので既存動作は不変)。既存 DB へは再実行しても安全 (冪等) な後付け (storage.py の
     # _ensure_column の流儀)。
     _ensure_column(conn, "memos", "idem_key", "TEXT")
     conn.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_memos_idem ON memos(idem_key)"
     )
     # 二つの時刻と由来 (docs/intent/sluice_coverage_gaps.md B-2):
-    # - event_date = できごとの日時 (日粒度)。採取元の会話のメッセージ時刻から
-    #   **機械が刻印**する (本人・LLM に申告させない)。date (書かれた日) と
+    # - event_date = できごとの日時 (日粒度)。抽出元の会話のメッセージ時刻から
+    #   **機械が刻印**する (本人・LLM に指定させない)。date (書かれた日) と
     #   別に持つことで、読み返しで当日作の記録が大量に生まれても、過去由来の
     #   記録は時間軸の本来の場所に並ぶ。既存行は NULL のまま (読み手は date で
     #   代替する)。
@@ -172,7 +172,7 @@ def init_pocketbook_tables(conn: sqlite3.Connection) -> None:
 def _backfill_uuids(conn: sqlite3.Connection, table: str) -> int:
     """``table`` の uuid IS NULL の行に uuid4 を埋める。埋めた行数を返す。
 
-    冪等 — 既に uuid を持つ行は触らない。確定は呼び手
+    再実行しても安全 (冪等) — 既に uuid を持つ行は触らない。確定は呼び手
     (:func:`init_pocketbook_tables`) の所有判定に従う。
     """
     rows = conn.execute(f"SELECT id FROM {table} WHERE uuid IS NULL").fetchall()
@@ -276,7 +276,7 @@ def _validate_activity_id(value: object) -> None:
     """activity_id の検査 — int だけを通す (bool 拒否)。
 
     bool は int のサブクラスで、True が id=1 の行に一致して無関係な
-    アクティビティを黙って読み書きする。str の '1' も INTEGER affinity の
+    アクティビティをエラーを出さずに読み書きしてしまう。str の '1' も INTEGER affinity の
     変換で 1 に一致するため、暗黙変換に頼らず入口で拒否する。
     """
     if isinstance(value, bool) or not isinstance(value, int):
@@ -286,7 +286,7 @@ def _validate_activity_id(value: object) -> None:
 def _validate_optional_str(name: str, value: object) -> None:
     """str か None だけを通す (span_start_id / span_end_id / idem_key 等)。
 
-    非文字列は TEXT affinity で '42' の顔に着地して messages.id への降り口が
+    非文字列は TEXT affinity で文字列 '42' 扱いになり messages.id への参照が
     壊れるため、暗黙変換で救わず入口で拒否する。
     """
     if value is not None and not isinstance(value, str):
@@ -325,10 +325,10 @@ def add_activity(
 
     open な同名が既にあると INSERT は部分 UNIQUE (idx_activities_open_name)
     に弾かれる — そのときは既存の open 同名行へ収束して返す (get-or-create)。
-    ``commit=False`` は、呼び手が一連の操作を一つのトランザクションに束ねて
+    ``commit=False`` は、呼び手が一連の操作を一つのトランザクションにまとめて
     最後に ``conn.commit()`` する用 (既定 True = 従来どおり即 commit)。既定の
     まま呼ばれても、呼び手が既にトランザクションを開いていれば確定も巻き戻しも
-    しない (:func:`owns_transaction` — 所有していない束には触らない)。
+    しない (:func:`owns_transaction` — 所有していないトランザクションには触らない)。
     """
     if origin not in ACTIVITY_ORIGINS:
         raise ValueError(
@@ -392,25 +392,25 @@ def get_or_create_activity(
 ) -> Activity:
     """open な同名アクティビティがあればそれを返し、無ければ追加する。
 
-    スルースの再試行で同じ ``new_activity_name`` が二度来ても一本に収束させる
+    Sluice (記憶抽出) の再試行で同じ ``new_activity_name`` が二度来ても一本に収束させる
     (get-or-create)。名前は strip して比較する (大文字小文字は区別する)。
-    closed の同名は再利用しない — 明示的に閉じたものを機械が蘇らせない。
+    closed の同名は再利用しない — 明示的に閉じたものをシステムが自動で復活させない。
 
     原子性: 既存確認 → INSERT は、本関数がトランザクションを所有するとき
-    (``commit=True`` かつ呼び手がトランザクション外) ``BEGIN IMMEDIATE`` で
+    (``commit=True`` かつ呼び出し元がトランザクション外) ``BEGIN IMMEDIATE`` で
     不可分にする — これ無しでは確認と INSERT の間に他接続の同名追加が
-    滑り込み、open な同名が二本できる。呼び手が既にトランザクション中
-    (``conn.in_transaction``)、または ``commit=False`` (呼び手が束ねる) の
-    ときは BEGIN も commit も発行せず呼び手に委ねる。ロック競合
+    滑り込み、open な同名が二本できる。呼び出し元が既にトランザクション中
+    (``conn.in_transaction``)、または ``commit=False`` (呼び出し元がまとめる) の
+    ときは BEGIN も commit も発行せず呼び出し元に委ねる。ロック競合
     (``sqlite3.OperationalError: database is locked``) はそのまま送出する
-    (呼び手の再試行の領分)。
+    (再試行は呼び出し元の責務)。
 
     最終保証は DB 境界の部分 UNIQUE (idx_activities_open_name) が持つ —
-    BEGIN IMMEDIATE が発行されない並び (``commit=False`` や呼び手の
+    BEGIN IMMEDIATE が発行されない並び (``commit=False`` や呼び出し元の
     トランザクション中) で確認と INSERT の間に他接続の同名追加が滑り込んでも、
     INSERT が UNIQUE に弾かれて既存の open 同名行へ収束する
-    (:func:`add_activity` の IntegrityError 処理)。直列化は先取り、UNIQUE が
-    最後の網、の二段。
+    (:func:`add_activity` の IntegrityError 処理)。排他制御（直列実行）を先に行い、UNIQUE 制約を
+    最後の防御線とする二段構成。
     """
     if origin not in ACTIVITY_ORIGINS:
         raise ValueError(
@@ -552,9 +552,9 @@ def find_memo_by_content(
     """同じできごとの日・同じアクティビティ・同じ種類・同じ本文のメモを探す。
 
     重複防止用。冪等キー (``idem_key``) が守るのは「同じ担当範囲の同じ番号」の
-    再適用だけなので、担当範囲が変われば同じ内容でも別キーになって通る。退場が
-    次回へ繰り越された回は採取済みの会話が窓に残り、本人が同じメモをもう一度
-    返す — その内容ベースの重複をここで見つける。
+    再適用だけなので、担当範囲が変われば同じ内容でも別キーになって通る。古い会話の
+    圧縮 (eviction) が次回へ繰り越された回は抽出済みの会話がコンテキストに残り、
+    本人が同じメモをもう一度返す — その内容ベースの重複をここで見つける。
 
     日付を条件に含めるのは、手帳が日々の記録だから — 「今日も小説を書いた」が
     二日続くのは重複ではなく事実で、単純な内容一致で弾くと正しい記録が落ちる。
@@ -600,18 +600,18 @@ def add_memo(
     origin: str = "live",
     commit: bool = True,
 ) -> Memo:
-    """メモを追加する。span はスルースの一手が担当した範囲を機械が刻印する引数。
+    """メモを追加する。span は Sluice (記憶抽出) の 1 ステップが担当した範囲をシステム側で記録する引数。
 
-    ``idem_key`` は冪等キー。与えると get-or-create になり、スルースの再試行で
-    同じメモが二重に書かれるのを防ぐ (既存が勝つ)。キーは呼び手 (スルース) が
-    スルース実行 ID + 操作番号で採番する。省略 (None) は従来どおり毎回新規。
-    ``event_date`` は**できごとの日** (採取元の会話のメッセージ時刻から機械が
-    刻印する — 本人・LLM に申告させない)。None は「刻印できなかった」で、
-    読み手は date で代替する。``origin`` は由来の印 (:data:`MEMO_ORIGINS`、
+    ``idem_key`` は冪等キー。与えると get-or-create になり、Sluice の再試行で
+    同じメモが二重に書かれるのを防ぐ (既存レコード優先)。キーは呼び出し元 (Sluice) が
+    Sluice 実行 ID + 操作番号で採番する。省略 (None) は従来どおり毎回新規作成。
+    ``event_date`` は**できごとの日** (抽出元の会話のメッセージ時刻からシステム側で
+    記録する — 本人・LLM に指定させない)。None は「記録できなかった」を意味し、
+    読み手は date で代替する。``origin`` は由来の識別値 (:data:`MEMO_ORIGINS`、
     既定 'live')。
-    ``commit=False`` は、呼び手が一連の操作を一つのトランザクションに束ねて
+    ``commit=False`` は、呼び出し元が一連の操作を一つのトランザクションにまとめて
     最後に ``conn.commit()`` する用 (既定 True = 従来どおり即 commit)。既定の
-    まま呼ばれても、呼び手が既にトランザクションを開いていれば確定も巻き戻しも
+    まま呼ばれても、呼び出し元が既にトランザクションを開いていれば確定もロールバックも
     しない (:func:`owns_transaction`)。
     """
     owns_txn = owns_transaction(conn, commit)
@@ -629,8 +629,8 @@ def add_memo(
         raise ValueError(
             f"unknown memo origin: {origin!r} (expected one of {MEMO_ORIGINS})"
         )
-    # idem_key は非空の str か None — 空白のみを None に倒すと冪等性が静かに
-    # 無効化され、そのまま通すと空白キー同士が UNIQUE 衝突で既存返しに化ける。
+    # idem_key は非空の str か None — 空白のみを None として扱うと冪等性が
+    # エラーを出さずに無効化され、そのまま通すと空白キー同士が UNIQUE 衝突で既存行を返してしまう。
     if idem_key is not None and (
         not isinstance(idem_key, str) or not idem_key.strip()
     ):
@@ -643,10 +643,10 @@ def add_memo(
         existing = _get_memo_by_idem_key(conn, idem_key)
         if existing is not None:
             # 所有しているときの契約は「この呼び出しから戻るときトランザクション
-            # が確定している」— INSERT 経路と同様、冪等ヒットの早期 return でも
+            # が確定している」— INSERT 経路と同様、冪等キー一致による早期 return でも
             # 確定してから返す。確定せず返すと、同接続に未確定の書き込みがある
-            # とき書き込みロックが残り、他接続を塞ぐ。所有していない (呼び手が
-            # 束を開いている) ときは確定しない — 呼び手の未確定分を巻き込む。
+            # とき書き込みロックが残り、他接続を塞ぐ。所有していない (呼び出し元が
+            # トランザクションを開いている) ときは確定しない — 呼び出し元の未確定分を巻き込む。
             if owns_txn:
                 conn.commit()
             return existing
@@ -664,11 +664,11 @@ def add_memo(
             conn.commit()
     except sqlite3.IntegrityError:
         # 並行の add が同じ idem_key を先に入れた (UNIQUE idx_memos_idem) —
-        # 既存行を読み直して返す (冪等)。本関数がトランザクションを所有して
+        # 既存行を読み直して返す (再実行しても安全 / 冪等)。本関数がトランザクションを所有して
         # いるなら、失敗した INSERT が暗黙に開いたトランザクションを先に
         # 巻き戻す — 開いたまま return するとこの接続が書き込みロックを
-        # 握り続け、他接続の書き込みを塞ぐ。所有していなければ呼び手の束なので
-        # 巻き戻さない (失敗した文だけが巻き戻り、束は呼び手が閉じる)。
+        # 握り続け、他接続の書き込みを塞ぐ。所有していなければ呼び出し元のトランザクションなので
+        # 巻き戻さない (失敗した文だけが巻き戻り、トランザクション自体は呼び出し元が閉じる)。
         if owns_txn:
             conn.rollback()
         if idem_key is None:

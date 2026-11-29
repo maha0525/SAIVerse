@@ -70,17 +70,17 @@ class InitializationMixin:
             if not my_city_config:
                 # Fallback: find by CITYID=1 and auto-repair CITY_SLUG.
                 # 旧チュートリアルが内部の識別子を表示名 (非 ASCII を含む) で
-                # 上書きしてしまった世界の救済。供給源は塞いだ — 表示名は
+                # 上書きしてしまったデータの救済。供給源は塞いだ — 表示名は
                 # CITYNAME が持ち、識別子は City 作成後に変更できない
                 # (docs/intent/city_identity.md §4 不変条件 2) — が、既に壊れた
                 # DB を起動できるようにするためこの経路は残す。
                 #
-                # 関所 (2026-07-31 席競合案件・十巡目): 同じ DB を所有する別の
+                # 検証処理 (2026-07-31 スロット競合案件・十巡目): 同じ DB を所有する別の
                 # 稼働中プロセスがいる間は修復しない。runtime marker は City 名
                 # でしか二重起動を弾かないため、稼働中の City を別名で起動する
                 # と、この修復が CITYID=1 を改名して**同じペルソナ群を 2 プロセス
-                # が同時運転する**状態を作ってしまう (判断・ライフ境界・台帳の
-                # 直列化前提が全て破れる)。修復はあくまで単一 City ホームの
+                # が同時運転する**状態を作ってしまう (判断・ライフ境界・DB 記録の
+                # 排他制御 (直列実行) の前提が全て破れる)。修復はあくまで単一 City ホームの
                 # 改名事故の救済であって、稼働中の実体の乗っ取りではない。
                 from saiverse.runtime_marker import another_running_process_owns_db
 
@@ -96,7 +96,7 @@ class InitializationMixin:
                     )
                 # 修復は「City が 1 行だけの DB」に限る (2026-07-31 十一巡目)。
                 # 複数 City の DB で未知名を渡された場合、それは改名事故ではなく
-                # 呼び出しの誤りなので、CITYID=1 の所属を黙って書き換えない。
+                # 呼び出しの誤りなので、CITYID=1 の所属をサイレントに書き換えない。
                 city_count = db.query(CityModel).count()
                 my_city_config = (
                     db.query(CityModel).filter(CityModel.CITYID == 1).first()
@@ -152,11 +152,11 @@ class InitializationMixin:
 
         v0.3.0 より前の部屋は ID に「/」などを含みうる (表示名「2/28」→ ``2/28_city_a``)。
         そのままだと会話ファイルが 2 段のフォルダの奥にあり、過去ログの取り込みが毎起動
-        空振りする。付け替えは部屋とペルソナの記憶を読み込む前 (_init_buildings) に
+        対象なし (no-op) になる。付け替えは部屋とペルソナの記憶を読み込む前 (_init_buildings) に
         済ませ、後段の過去ログの確認処理 (_check_legacy_building_log_import) が新しい
         1 段のフォルダから会話を移す。docs/issues/building_id_contains_path_separator.md
 
-        **起動は止めない。** 見送り・失敗は startup_alerts に載せる。この時点では
+        **起動は止めない。** スキップ・失敗は startup_alerts に載せる。この時点では
         self.saiverse_home がまだ無い (_init_file_paths で決まる) ので、同じ関数で引く。
         """
         from saiverse.building_id_repair import (
@@ -319,15 +319,15 @@ class InitializationMixin:
         時点で取らなければならない。
 
         過去ログの取り込み (`_check_legacy_building_log_import`) の後に取る —
-        取り込んだ行の seq は 0 未満なので水位には影響しないが、順序を固定して
-        おく方が読み違えにくい。
+        取り込んだ行の seq は 0 未満なので基準値 (watermark) には影響しないが、
+        順序を固定しておく方が読み違えにくい。
         """
         from database.models import BuildingMessage
         from sqlalchemy import func as sa_func
 
         # **まず登録済みの全部屋を 0 で埋める。** SELECT の結果だけで作ると、
-        # 起動時に空だった部屋が水位に載らない。そこへ起動後の最初のメッセージが
-        # 届くと、水位が無いので「現在の末尾」= そのメッセージ自身が境界になり、
+        # 起動時に空だった部屋が基準値 (watermark) の一覧に載らない。そこへ起動後の最初の
+        # メッセージが届くと、基準値が無いため「現在の末尾」= そのメッセージ自身が境界になり、
         # ユーザーが送った 1 通目が誰にも読まれない (2026-08-16 Codex 指摘)。
         self.startup_seq_watermark: Dict[str, int] = {
             b.building_id: 0 for b in self.buildings
@@ -348,9 +348,9 @@ class InitializationMixin:
             finally:
                 db.close()
         except Exception:
-            # 水位を測れなかった。全部屋 0 のまま進む = 記録の無いペルソナは
+            # 基準値 (watermark) を取得できなかった。全部屋 0 のまま進む = 記録の無いペルソナは
             # その部屋の履歴を全部読む。読み過ぎは高くつくが、ユーザーが送った
-            # メッセージを黙って捨てるよりはよい。気づけるようアラートに出す。
+            # メッセージをサイレントに破棄するよりはよい。気づけるようアラートに出す。
             LOGGER.warning("[legacy-log] 起動時の会話の末尾を測れませんでした", exc_info=True)
             self.startup_alerts.append({
                 "id": "startup_seq_watermark_failed",
@@ -373,8 +373,8 @@ class InitializationMixin:
 
         **見つけた本人が直す。** 見つけられるのに放置してバナーだけ出すと、
         ユーザーは「取り込まれていません」と言われるだけで何もできない
-        (2026-08-16 まはー裁定)。取り込みは冪等 — 既に DB に居る発言は入れない —
-        なので毎起動走らせて構わない。
+        (2026-08-16 まはーの設計決定)。取り込みは再実行しても安全 (冪等: 既に DB に
+        存在する発言は入れない) なので毎起動走らせて構わない。
 
         取り込んだ過去ログは 0 未満の seq を持ち、通常の発言 (1 以上) より必ず
         前に並ぶ。既存の行は 1 つも動かないので、行を指している他の記録
@@ -391,7 +391,7 @@ class InitializationMixin:
         """
         from saiverse.legacy_log_import import scan_legacy_log_deficits
 
-        # 直せる見込みのある種類。壊れて読めないファイルと、検算自体が倒れた部屋は
+        # 自動修復できる見込みのある種類。壊れて読めないファイルと、整合性検証自体が失敗した部屋は
         # 取り込みを試しても同じ場所で失敗するので触らない。
         repairable = {"not_imported", "live_rows_only", "partial"}
         try:
@@ -404,7 +404,7 @@ class InitializationMixin:
                 targets = [d["building_id"] for d in deficits if d["kind"] in repairable]
                 if targets:
                     self._repair_legacy_building_logs(db, targets)
-                    # 直った証拠は自分の帳簿でなく DB から取り直す
+                    # 修復完了の確認は手元の記録ではなく DB から再取得する
                     deficits = scan_legacy_log_deficits(
                         db, self.saiverse_home, self.city_name,
                         [b.building_id for b in self.buildings],
@@ -412,8 +412,8 @@ class InitializationMixin:
             finally:
                 db.close()
         except Exception as e:
-            # 検算そのものが倒れたことを黙って飲まない。ここで return するだけだと
-            # 「漏れが無かった」と見分けがつかず、沈黙が正常の顔をしてしまう。
+            # 検証処理そのものが失敗した事実をサイレントに無視しない。ここで return するだけだと
+            # 「漏れが無かった」と見分けがつかず、無通知の状態が正常扱いになってしまう。
             LOGGER.warning("legacy building log check failed", exc_info=True)
             self.startup_alerts.append({
                 "id": "legacy_log_check_failed",
@@ -537,7 +537,7 @@ class InitializationMixin:
         self.context_length = context_length
         self.provider = provider
         self.model_parameter_overrides: Dict[str, Any] = {}
-        # Metabolism は常時 ON (2026-07-30 OFF トグル撤去)。水位は model 定義
+        # Metabolism は常時 ON (2026-07-30 OFF トグル撤去)。閾値 (watermarks) は model 定義
         # 一本で解決する (sea/session_lifecycle.py get_metabolism_watermarks)。
         self.max_image_embeds_override: Optional[int] = None
 
@@ -588,8 +588,8 @@ class InitializationMixin:
         読むたびにいまの状態から作る — どの入口から設定が変わっても古い警告は残らない。
 
         - チャット画面のモデル一時上書きのモデルが SAIVerse に無いか、会話には
-          使えない宛先 (反射判断専用のモデル) なら、そのこと。判定は保存・上書きの
-          入口と同じ一本 (saiverse/persona_model_selection.py の
+          使えない設定先 (反射判断専用のモデル) なら、そのこと。判定は保存・上書きの
+          入口と同じ共通関数 (saiverse/persona_model_selection.py の
           save_rejection_reason) から引く。
         - グローバル設定: ``MODEL_ROLES`` の 7 役割を環境変数から読む。定義の無い値は
           「止まっています」。標準・軽量・Memory Weave・反射判断のモデルは、その値を
@@ -602,15 +602,15 @@ class InitializationMixin:
           あるものだけを対象にする — 反射判断は sea/runtime.py の
           ``_get_reflex_model_for_persona`` が ``AI.REFLEX_JUDGMENT_MODEL`` を読む。
           画像/音声/動画要約モデルは、ペルソナ単位の値を読む箇所が無いので対象にしない。
-          定義の無い名前はペルソナ設定の保存の関所 (manager/admin.py) が断るが、保存の
-          あとで設定ファイルを消せば列の値だけが残る — この警告はそのための網。
+          定義の無い名前はペルソナ設定の保存時の検証処理 (manager/admin.py) が断るが、保存の
+          あとで設定ファイルを消せば列の値だけが残る — この警告はそのための検出機構。
         - 切り替えられなかったペルソナ: 読み込んでいるペルソナのうち、決め方
           (saiverse/persona_model_selection.py) が指すモデルと、実際に使っている
           モデルが食い違う人だけ、その名前つきで知らせる。失敗を記録しておかず、
           いまの状態から毎回判定する。
         - DB からペルソナ行を読み出せなかったときは、グローバル設定の警告をそのまま
-          返し、ペルソナ単位の確認ができていないことを警告一件で伝える。黙って
-          ペルソナ分を落とすと、警告が無い画面を「問題なし」と読ませてしまう。
+          返し、ペルソナ単位の確認ができていないことを警告一件で伝える。警告を出さずに
+          ペルソナ分の確認を省略すると、警告が無い画面を「問題なし」と読ませてしまう。
         """
         import os
 
@@ -630,9 +630,9 @@ class InitializationMixin:
         warnings: List[Dict[str, str]] = []
         if override is not None:
             # 定義の有無だけでなく「会話に使える宛先か」まで見る。定義済みの反射判断
-            # 専用のモデルが上書きに残っていると (入口の関所ができる前に入った値や、
+            # 専用のモデルが上書きに残っていると (入口の検証処理ができる前に入った値や、
             # 前のプロセスからの引き継ぎ) 会話は失敗するのに、定義はあるので
-            # 「SAIVerse にありません」の検査は素通りしてしまう。
+            # 「SAIVerse にありません」の検査は通過してしまう。
             # 検査そのものが失敗したときは save_rejection_reason が「断る」側に倒し、
             # ログを残す (確かめられない名前を問題なしとは言わない)。
             reason = save_rejection_reason("default_model", override)

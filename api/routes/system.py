@@ -470,7 +470,7 @@ class LegacyLogArchiveResponse(BaseModel):
 async def archive_unreadable_legacy_log(building_id: str):
     """読めなくなった旧形式の履歴ファイルを脇へ退避し、警告を閉じる。
 
-    毎起動の検算は ``log.json`` という名前のファイルだけを見るので、名前を変えて
+    毎起動時の検証は ``log.json`` という名前のファイルだけを見るので、名前を変えて
     しまえば対象から外れ、警告は次の起動から出なくなる。**確認済みのフラグは
     持たない** — ファイルが移っていること自体が「ユーザーが認識した」の記録に
     なる (フラグを別に持つと、いつ消すか / いつ復活させるかの規則が増える)。
@@ -479,7 +479,7 @@ async def archive_unreadable_legacy_log(building_id: str):
     として残るので、後から救う手が見つかれば使える。
 
     対象は「今この瞬間、読めないと報告されている部屋」だけ。任意のパスを動かせる
-    口にはしない。
+    API にはしない。
     """
     manager = app_state.manager
     if manager is None or not hasattr(manager, "startup_alerts"):
@@ -581,7 +581,7 @@ def list_system_notice_review():
 def get_system_notice_review_context(persona_id: str, message_id: str):
     """確認待ちの行の前後の文脈 (同じスレッドの前の 3 件と後ろの 3 件) を読み取り専用で返す。
 
-    確定の画面の「前後を見る」が使う。前後は記憶 DB の正典の順 (created_at, rowid)
+    確定の画面の「前後を見る」が使う。前後は記憶 DB の基準順 (created_at, rowid)
     で取り、確認待ちの行や書き手の決まっていない行も外さない。何も書き換えない
     (形は ``saiverse.system_notice_review.build_review_context``)。ペルソナは一覧と
     同じ範囲 (``known_persona_dbs``) から引き、無いペルソナ・無い行は 404。

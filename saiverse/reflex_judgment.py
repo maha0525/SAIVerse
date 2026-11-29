@@ -1,6 +1,6 @@
 """反射判断 — 状況と型付きの質問を渡すと、確率・選択・数値だけが返る判断の層。
 
-設計の正典は docs/intent/reflex_judgment.md。考えて文章を組み立てる判断 (通常の
+設計の基準仕様 (正) は docs/intent/reflex_judgment.md。考えて文章を組み立てる判断 (通常の
 LLM 呼び出し) より速く・安く・形が保証される代わりに、自由記述はできない。
 
 **答える側の決め方**: モデルの役割「反射判断」(``saiverse/model_defaults.py`` の
@@ -18,7 +18,7 @@ LLM 呼び出し) より速く・安く・形が保証される代わりに、�
 どちらの種別かは :class:`ReflexBackend` の ``kind`` が持ち、解決の入口
 (:func:`resolve_backend`) と呼び出しの入口 (:func:`evaluate`) は 1 つずつのまま。
 
-**リクエストの形 (jev 互換)** (TypeSafe 公式 https://docs.typesafe.ai/api.md が正典。
+**リクエストの形 (jev 互換)** (TypeSafe 公式 https://docs.typesafe.ai/api.md が基準仕様 (正)。
 互換勢も中身は同じで、違うのは宛先の path・認証・応答の欄の名前・対応する型):
 
     POST <base_url><path>
@@ -37,24 +37,24 @@ API) だけは、組み立て方そのものが違うので送る直前に変換
 criteria の欄が無い。choice の選択肢の説明は ``choices`` へ、score の段階の説明は
 ``levels`` へ写し、構造の中に居場所の無い基準 (noul の基準と、choices に入らなかった
 choice の基準) を ``input`` の最後に書き足す。答えも ``name`` 付きの配列で返るので、
-qid の辞書へ戻してから同じ検算に通す。System One の形が本流で、呼び出し側が組む質問の
+qid の辞書へ戻してから同じ検証に通す。System One の形が本流で、呼び出し側が組む質問の
 形はどちらの宛先でも変わらない。
 
 ``request_shape: "gemini_decisions"`` (Gemini の Decisions API) は System One とほぼ同じ
 形で、送る直前の変換は 3 点だけ — 状況は文字列の ``input`` (OpenAI Decisions と同じ
 文字列化)、noul の基準の欄名は ``true_description`` / ``false_description``、choice は
 ``options`` の欄が無く ``criteria`` の「選択肢 → 説明」の辞書だけで選択肢を決める。
-答えは System One と同じ qid の辞書で返るので、読み戻しは System One の道のまま。
+答えは System One と同じ qid の辞書で返るので、応答の読み取りは System One の道のまま。
 
 **画像** (intent §8): ``evaluate`` の ``images`` に渡された画像は、答える側のモデル設定が
 画像を受け付けるとき (:attr:`ReflexBackend.supports_images`、判定は会話用クライアントと
 同じ ``llm_clients.factory.supports_images``) だけ送る。受け付けないなら無視して、従来と
 まったく同じ要求を送る。送る画像はワーカーの中 (締切の計測の内側) で整え
-(:func:`_prepare_images`)、読めない・開けない画像はその画像だけを落として続ける。
+(:func:`_prepare_images`)、読めない・開けない画像はその画像だけを除外して続ける。
 送り方は ``request_shape`` ごと (:func:`_attach_images`) と、通常の LLM の道の
 ``metadata`` (:class:`_LLMCall`)。
 
-**リクエストの形 (通常の LLM)**: 状況と質問一覧を 1 通のプロンプトに畳み、答えは
+**リクエストの形 (通常の LLM)**: 状況と質問一覧を 1 通のプロンプトにまとめ、答えは
 ``{"answers": [{"qid": ..., "noul"/"score"/"choice": ...}, ...]}`` の構造化出力で
 受ける。**辞書ではなく配列**なのは、qid が実行時に決まるうえ Gemini が
 ``additionalProperties`` を使えないため (intent §3)。
@@ -74,9 +74,9 @@ qid の辞書へ戻してから同じ検算に通す。System One の形が本�
 しばらく喋らないだけで古い警告を見続けることがないようにするため。
 
 ``saiverse/typesafe_client.py`` を置き換えたモジュール (2026-09-20)。会話の返事を
-待たせる場所で使う前提の器 — 同時本数の上限 (プロセス全体で 4 本)・実際の経過時間で
+待たせる場所で使う前提の基盤 — 同時本数の上限 (プロセス全体で 4 本)・実際の経過時間で
 打ち切る締切・キーの伏せ字・全 qid の揃わない応答の不成立 — はそちらで実証済みの
-形をそのまま引き継いでいる。器は 2 種類の答える側で共有する。
+形をそのまま引き継いでいる。この基盤は 2 種類の答える側で共有する。
 """
 
 from __future__ import annotations
@@ -111,7 +111,7 @@ REFLEX_KIND_JEV = "jev_compat"  # System One の形をそのまま送る
 REFLEX_KIND_LLM = "llm"         # 質問をプロンプトへ変換し、構造化出力で答えさせる
 
 #: 質問の型 (System One の 3 型)。第 1 段の利用者 (自動想起の選別) は noul だけを
-#: 使うが、器は 3 型とも通す。
+#: 使うが、この基盤は 3 型とも通す。
 QUESTION_TYPES = ("noul", "choice", "score")
 
 #: 第 1 段でこの層に仕事を頼む唯一の機能 (自動想起の選別) が投げる質問の型。
@@ -126,7 +126,7 @@ FIRST_STAGE_QUESTION_TYPE = "noul"
 #: provider / モデル設定で方言を宣言する欄の名前 (jev 互換の宛先だけが使う)。
 DIALECT_FIELD = "reflex_judgment"
 
-#: 方言の宣言が無い欄の既定 (TypeSafe 公式 = 正典の形)。
+#: 方言の宣言が無い欄の既定 (TypeSafe 公式 = 基準仕様 (正) の形)。
 _DEFAULT_PATH = "/v1/systemone"
 _DEFAULT_ANSWERS_KEY = "answers"
 _DEFAULT_USAGE_KEY = "usage"
@@ -139,13 +139,13 @@ _DEFAULT_USAGE_FIELDS = {"input_tokens": "input_tokens", "output_tokens": "outpu
 #:   ``questions``) をそのまま送る。本流の形で、呼び出し側が組む質問もこの形。
 #: - ``openai_decisions``: OpenAI の Decisions API の形へ、送る直前に変換する。質問は
 #:   ``name`` 付きの配列、型名は ``predicate`` / ``choice`` / ``score``、状況は文字列の
-#:   ``input``。Decisions には criteria の欄が無い。まはーの裁定 (2026-10-07) は
+#:   ``input``。Decisions には criteria の欄が無い。まはーの設計決定 (2026-10-07) は
 #:   「System One 側を本流のままにし、OpenAI では criteria を input の最後に押し込む」と
 #:   「OpenAI だけ対応できない型を残さない」の二つで、それを受けて、構造の中に居場所が
 #:   ある基準はそこへ写す形にした (score の段階の説明 → ``levels``、choice の選択肢の
 #:   説明 → ``choices`` の ``description``)。居場所の無い基準 (noul のはい/いいえの
 #:   基準と、choices に入らなかった choice の基準) は ``input`` の最後の節に書き足す。
-#:   答えも ``name`` 付きの配列で返るので、qid の辞書へ戻してから既存の検算に渡す。
+#:   答えも ``name`` 付きの配列で返るので、qid の辞書へ戻してから既存の検証に渡す。
 #: - ``gemini_decisions``: Gemini の Decisions API の形へ、送る直前に変換する
 #:   (intent §7)。質問は System One と同じ qid の辞書で型名も同じ。状況は文字列の
 #:   ``input`` (``openai_decisions`` と同じ文字列化)、noul の基準は
@@ -186,7 +186,7 @@ _DEFAULT_ANSWER_FIELDS_BY_SHAPE = {
 }
 #: ``usage_fields`` の既定を ``request_shape`` ごとに引く表。Gemini Decisions の使用量は
 #: ``total_input_tokens`` / ``total_output_tokens`` の欄に載る。user_data で provider を
-#: 上書きして usage_fields を書き忘れても、使用量が黙って記帳されなくならないよう、
+#: 上書きして usage_fields を書き忘れても、使用量がサイレントに記録漏れにならないよう、
 #: answer_fields と同じく形ごとに既定を持つ。
 _DEFAULT_USAGE_FIELDS_BY_SHAPE = {
     REQUEST_SHAPE_SYSTEM_ONE: _DEFAULT_USAGE_FIELDS,
@@ -223,7 +223,7 @@ _SENDABLE_IMAGE_FORMATS = {"PNG": "image/png", "JPEG": "image/jpeg"}
 #: 通常の LLM の道で、整えた画像を LLM クライアントへ渡す一時ファイルの接頭辞。
 _LLM_IMAGE_TEMP_PREFIX = "saiverse-reflex-image-"
 #: 構造に居場所の無い基準を ``input`` の最後に書き足すときの見出し (通常 LLM 向けの
-#: 前置きと揃えて英語)。OpenAI がモデルに ``name`` を見せるかは確かめられていないので、
+#: プロンプト先頭と揃えて英語)。OpenAI がモデルに ``name`` を見せるかは確かめられていないので、
 #: 各ブロックは名前だけでなく質問文 (instructions) でも質問を指す。「above」とは
 #: 書かない — Decisions の質問は input とは別の欄にあり、モデルから見て上にあるとは
 #: 限らない。
@@ -231,7 +231,7 @@ _DECISIONS_CRITERIA_HEADER = (
     "Criteria for the questions (each block starts with the question name "
     "and its instructions):"
 )
-#: score の段階の数の下限 (System One の正典も 2〜10 個)。1 個では段階にならない。
+#: score の段階の数の下限 (System One の基準仕様も 2〜10 個)。1 個では段階にならない。
 _DECISIONS_MIN_LEVELS = 2
 
 #: 通常の LLM に組ませる構造化出力の、答えの配列が載る欄。
@@ -249,19 +249,19 @@ DEADLINE_MARGIN = 0.5
 
 # 締切超過で置き去りにしたワーカーが積み上がらないための同時実行の上限。
 # 締切を超えた呼び出しはメインスレッドから通信を切るのでワーカーは速やかに終わるが、
-# それでも一度に走る本数はここで頭打ちにする (上限に達している間の呼び出しは待たずに
+# それでも一度に走る本数はここで上限で止める (上限に達している間の呼び出しは待たずに
 # ReflexJudgmentUnavailable にする — 会話の同期経路にいるので、キュー待ちで返事を
 # 遅らせない)。
 # 通信を切れない答える側 (通常の LLM の ``generate``) では、ワーカーは応答が返るまで
 # 枠を 1 本占有し続ける。その場合の症状は毎回の「too many in-flight calls」INFO で
-# 観測でき、会話は従来方式へ戻る (壊れ方は費用ゼロ側)。
+# 観測でき、会話は従来方式へ戻る (エラー時の挙動は費用ゼロ側)。
 _MAX_IN_FLIGHT = 4
 _IN_FLIGHT = threading.BoundedSemaphore(_MAX_IN_FLIGHT)
 
 # ワーカースレッド名 (テストが居残りワーカーを join するための目印)。
 _WORKER_THREAD_NAME = "reflex-judgment-post"
 
-#: 使用量の記帳に使う区分 (saiverse/usage_tracker.py の category / node_type)。
+#: 使用量の記録に使う区分 (saiverse/usage_tracker.py の category / node_type)。
 USAGE_CATEGORY = "reflex_judgment"
 
 
@@ -300,7 +300,7 @@ class ReflexBackend:
 
     Attributes:
         model_key: モデル設定のキー (ファイル名の stem)。**使用量と費用はこの名義で
-            記帳する** — 答える側を替えても費用が同じ場所に見える (intent §2)。
+            記録する** — 答える側を替えても費用が同じ場所に見える (intent §2)。
         api_model: API 上のモデル名 (jev 互換ではリクエストの ``model`` 欄に載る)。
         kind: ``REFLEX_KIND_JEV`` か ``REFLEX_KIND_LLM``。どちらの道を通すかはこの欄
             だけで決まる (提供元の名前による分岐はコードに置かない)。
@@ -315,7 +315,7 @@ class ReflexBackend:
         answer_fields: 質問の型 → 答えの数値が載る欄の名前。jev 互換の宛先では、
             宣言の無いキーの既定が ``request_shape`` ごとに違う (``openai_decisions``
             の noul は ``probability``)。
-        usage_fields: 記帳する使用量の名前 → 応答の欄の名前。jev 互換のみ。
+        usage_fields: 記録する使用量の名前 → 応答の欄の名前。jev 互換のみ。
         request_shape: リクエストの組み立て方 (:data:`REQUEST_SHAPES` のどれか)。
             jev 互換のみ。既定は System One の形のまま送る ``system_one``。
         supports_images: この答える側へ画像を送るか。モデル設定の ``supports_images``
@@ -376,15 +376,15 @@ def _dialect(key: str, config: Mapping[str, Any]) -> Dict[str, Any]:
     """方言の宣言を読む。欄が無い (None) ときだけ「宣言なし」= 空の辞書。
 
     辞書でない宣言 (``"reflex_judgment": "typo"`` など) を空の辞書に読み替えると、
-    書いた人の宣言が全部消えて TypeSafe 正典の既定へ黙って落ち、違う宛先・違う形で
-    毎回失敗する。だから設定ミスとして解決を断る。
+    書いた人の宣言が全部消えて TypeSafe 基準仕様の既定へサイレントにフォールバックし、
+    違う宛先・違う形で毎回失敗する。だから設定ミスとして解決を断る。
     """
     if DIALECT_FIELD not in config:
         return {}
     raw = config[DIALECT_FIELD]
     if raw is None:
         # 明示の null は「宣言なし」ではない。provider の宣言を null で消した形で、
-        # 既定へ落とすと Decisions の宛先へ System One の形を送り続ける。
+        # 既定へフォールバックすると Decisions の宛先へ System One の形を送り続ける。
         raise _refuse_dialect(key, "is null")
     if not isinstance(raw, Mapping):
         raise _refuse_dialect(key, f"is not an object: {raw!r}")
@@ -398,9 +398,9 @@ def _dialect_field(
 
     - キーが無ければ既定。
     - キーがあって値が null・型違い (``expected`` でない)・中身の無い文字列なら、
-      設定ミスとして解決を断る。既定へ黙って落とさない — モデル側に null を書くと
+      設定ミスとして解決を断る。既定へサイレントにフォールバックしない — モデル側に null を書くと
       キー単位の合成 (``model_configs._merge_reflex_judgment``) で provider の宣言を
-      消しているので、既定へ落とすと違う宛先・違う欄名で毎回失敗し、誰も気づかない。
+      消しているので、既定へフォールバックすると違う宛先・違う欄名で毎回失敗し、誰も気づかない。
     """
     if name not in dialect:
         return default
@@ -408,7 +408,7 @@ def _dialect_field(
     if value is None or isinstance(value, bool) or not isinstance(value, expected):
         raise _refuse_dialect(key, f"has an unusable {name!r}: {value!r}")
     if isinstance(value, str):
-        # 前後の空白は落とす (" answers" のまま使うと、毎回その欄が見つからない)。
+        # 前後の空白は除去する (" answers" のまま使うと、毎回その欄が見つからない)。
         value = value.strip()
         if not value:
             raise _refuse_dialect(key, f"has an empty {name!r}")
@@ -421,8 +421,8 @@ def _string_map(
     """``{名前: 欄名}`` の宣言を読む。書いたキーだけが既定を上書きする。
 
     欄そのものの null・型違いは :func:`_dialect_field` の規則で断る。中の 1 項目が
-    文字列でない・空の文字列のときも同じ理由で断る (黙って既定の欄名へ落とすと、
-    答えや使用量を違う欄から読み続ける)。
+    文字列でない・空の文字列のときも同じ理由で断る (サイレントに既定の欄名へ
+    フォールバックすると、答えや使用量を違う欄から読み続ける)。
     """
     raw = _dialect_field(key, dialect, name, Mapping, None)
     merged = dict(default)
@@ -475,8 +475,8 @@ def _resolve_jev_backend(
         raise ReflexJudgmentUnavailable(f"model {key!r} declares no usable question type")
 
     # リクエストの組み立て方。キーが無ければ本流 (System One の形)。null・型違いは
-    # 他の欄と同じ規則で断り (null を既定へ落とすと、Decisions の宛先へ System One の
-    # 形を送り続ける)、文字列でも知らない値なら同じく設定ミスとして断る。
+    # 他の欄と同じ規則で断り (null を既定へフォールバックすると、Decisions の宛先へ
+    # System One の形を送り続ける)、文字列でも知らない値なら同じく設定ミスとして断る。
     request_shape = _dialect_field(
         key, dialect, "request_shape", str, REQUEST_SHAPE_SYSTEM_ONE,
     )
@@ -543,7 +543,7 @@ def _image_request_headers(
 ) -> Dict[str, str]:
     """画像を含む要求にだけ付けるヘッダの宣言 (``image_request_headers``) を読む。
 
-    文字列 → 文字列の辞書 (名前も値も空でない文字列、前後の空白は落とす)。欄そのものの
+    文字列 → 文字列の辞書 (名前も値も空でない文字列、前後の空白は除去する)。欄そのものの
     null・型違いは :func:`_dialect_field` の規則で断る。``Content-Type`` と資格情報の
     ヘッダ (``auth_header`` の名前) は上書きできない (大小文字を区別せずに比べる)。
     重なる宣言は、本文の型や資格情報を画像の有無で差し替える設定ミスなので断る。
@@ -580,17 +580,17 @@ def _resolve_llm_backend(
     答えられる質問の型は 3 型すべて (変換はこの層が全型分を持っている)。
 
     ``api_key_env`` / ``api_key_required`` はモデル設定の宣言をそのまま写すだけで、
-    この道のキー検査はそれを見ない — 通常の LLM が実際に読むキーは宣言以外にもある
+    この経路のキー検査はそれを見ない — 通常の LLM が実際に読むキーは宣言以外にもある
     (代替キー名、provider の既定キー名) ので、検査は ``is_model_available`` に任せる
     (:func:`_has_credentials`)。
 
     Raises:
-        ReflexJudgmentUnavailable: LLM クライアントの工場が話せない protocol。
-            照合は工場側の解決規則そのもの (``llm_clients.factory`` の
+        ReflexJudgmentUnavailable: LLM クライアントのファクトリが対応していない protocol。
+            照合はファクトリ側の解決規則そのもの (``llm_clients.factory`` の
             ``resolve_protocol`` + ``SUPPORTED_PROTOCOLS``) で行う — ここで素通しに
-            すると、未知の protocol を書いた壊れた設定が「解決できた」顔で保存と
-            画面警告を通り抜け、実行時に毎ターン黙って失敗し続ける
-            (2026-09-20 の敵対レビュー 1 巡目)。
+            すると、未知の protocol を書いた壊れた設定が「解決できた」扱いで保存と
+            画面警告を通り抜け、実行時に毎ターンサイレントに失敗し続ける
+            (2026-09-20 の厳密レビュー 1 巡目)。
     """
     from llm_clients.factory import SUPPORTED_PROTOCOLS, resolve_protocol
 
@@ -626,7 +626,7 @@ def resolve_backend(
         model_key: モデル設定キー。省略すると役割 (env) に割り当てられた値を使う。
             ペルソナ個別の上書き (``AI.REFLEX_JUDGMENT_MODEL``) はここへ渡ってくる。
         required_type: 「この型の質問に答えられること」を解決の条件に足す。
-            省略すると型は問わない (器としての解決)。呼び出し側が投げる型が決まって
+            省略すると型は問わない (基盤としての解決)。呼び出し側が投げる型が決まって
             いるときは渡すこと — 答えられない宛先を「使える」と答えると、呼び出し側は
             その前提で動き出したまま毎ターン判定に失敗する。
 
@@ -634,7 +634,7 @@ def resolve_backend(
         ReflexJudgmentUnavailable: 役割が未割り当て / 設定が無い / キーと宛先の組が
             照合に通らない / jev 互換なのに宛先が宣言されていない /
             ``required_type`` に答えられない。理由は WARNING に出す (設定ミスは
-            黙って「効かないだけ」にしない — intent §2)。
+            サイレントに「効かないだけ」にしない — intent §2)。
     """
     from saiverse import model_configs
 
@@ -656,7 +656,7 @@ def resolve_backend(
         raise ReflexJudgmentUnavailable(f"model config {key!r} was not found")
 
     # キーと宛先の組の照合。通常の会話クライアントは接続を作る前にこれを必ず通る
-    # (llm_clients/factory.py)。反射判断だけ素通りさせると、拡張データや user_data の
+    # (llm_clients/factory.py)。反射判断だけそのまま通過させると、拡張データや user_data の
     # provider が ``api_key_env`` に他所のキーの env 名を書き、宛先を自分の好きな所に
     # 向けるだけで、そのキーが第三者へ送られる。intent §2 が「既存の provider 照合が
     # 守る」と書いている約束は、この呼び出しがあって初めて成立する。
@@ -740,7 +740,7 @@ def _has_credentials(backend: ReflexBackend) -> bool:
 def _warn_missing_api_key(backend: ReflexBackend) -> None:
     """資格情報が揃っていないので呼べないことを WARNING に出す。
 
-    設定ミスが続いている間は毎ターン出る。それでよい — 黙って「効かないだけ」に
+    設定ミスが続いている間は毎ターン出る。それでよい — サイレントに「効かないだけ」に
     しないのがこの層の方針 (intent §2)。どちらの文面もモデル設定キーを載せる
     (env の値そのものは載せない)。
     """
@@ -809,7 +809,7 @@ def _mask_secret(text: str, secret: _Secrets) -> str:
     メッセージに載せる前に通す。切り詰めより先に置換すること (先に切り詰めると
     キーの断片が残りうる)。``secret`` は 1 本の値でも候補の一覧でもよい。
 
-    生の値に加えて ``repr(値)`` のエスケープ表現も落とす: httpx/h11 の例外や
+    生の値に加えて ``repr(値)`` のエスケープ表現もマスクする: httpx/h11 の例外や
     ``%r`` 経由の記録では、キーに含まれる改行やタブが ``\\n`` のような表現へ
     化けて生文字列の置換をすり抜けるため。
     """
@@ -858,8 +858,8 @@ def _clean_usage(raw: Any, usage_fields: Mapping[str, str]) -> Dict[str, Any]:
     bool は数値として扱わない。
 
     トークン数として成り立たない値 (負数・NaN・inf) も欄ごと捨てる。負数をそのまま
-    記帳すると累計の使用量と費用が目減りし、非有限値は記帳側の ``int()`` で落ちて
-    WARNING になるだけで、どちらも黙って会計を歪める。**捨てるのはその欄だけで、
+    記録すると累計の使用量と費用が目減りし、非有限値は記録側の ``int()`` で落ちて
+    WARNING になるだけで、どちらもサイレントに会計を歪める。**捨てるのはその欄だけで、
     判定そのものは成立のまま**にする — 答えが正しいのに会計の欄が壊れているだけの
     応答を「判定できなかった」に化かさない。
     """
@@ -879,11 +879,11 @@ def _clean_usage(raw: Any, usage_fields: Mapping[str, str]) -> Dict[str, Any]:
 
 
 def _usable_token_count(value: Any) -> bool:
-    """トークン数として記帳してよい値か (bool を除く有限の非負数)。
+    """トークン数として記録してよい値か (bool を除く有限の非負数)。
 
     総数 (:func:`_clean_usage`) とキャッシュ内訳 (:func:`_usage_from_jev`) の
-    両方がこの一つの規則で読む。別々に検査すると、整数を float で直列化する
-    経路 (プロキシ等) で総数だけが残り内訳が落ちて、割引が黙って消える。
+    両方がこの一つの規則で読む。別々に検査すると、整数を float でシリアライズする
+    経路 (プロキシ等) で総数だけが残り内訳が除外されて、割引がサイレントに消える。
     """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
@@ -891,7 +891,7 @@ def _usable_token_count(value: Any) -> bool:
 
 
 def _usage_from_jev(raw: Any, backend: ReflexBackend) -> Dict[str, Any]:
-    """方言の使用量を、通常応答と締切後の応答で同じ記帳の形へ戻す。
+    """方言の使用量を、通常応答と締切後の応答で同じ記録の形へ戻す。
 
     Decisions の input_tokens はキャッシュ読取・書込を含む総数。内訳だけを
     展開し、差し引きと単価の選択は既存の calculate_cost に任せる。
@@ -943,11 +943,11 @@ _CLIENT_USAGE_FIELDS = ("input_tokens", "output_tokens", "cached_tokens", "cache
 
 
 def _usage_from_client(info: Any) -> Dict[str, Any]:
-    """LLM クライアントの ``consume_usage()`` の戻りを、記帳できる dict に写す。
+    """LLM クライアントの ``consume_usage()`` の戻りを、記録できる dict に写す。
 
-    クライアントは自分では記帳しない (記帳は呼び出し側の仕事) ので、ここで受け取って
+    クライアントは自分では記録しない (記録は呼び出し側の仕事) ので、ここで受け取って
     この層の入口 (:func:`_record_usage`) へ渡す。数値として成り立たない欄は
-    :func:`_clean_usage` と同じ規則で落とす。
+    :func:`_clean_usage` と同じ規則で除外する。
     """
     if info is None:
         return {}
@@ -988,7 +988,7 @@ def _request_question(qid: str, question: Mapping[str, Any], backend: ReflexBack
             既存の厳格さのまま、質問ひとまとまりごと不成立にする)。
     """
     if not isinstance(qid, str) or not qid:
-        # qid は答えとの突き合わせの鍵 (Decisions では name)。文字列でないと JSON に
+        # qid は答えとの突き合わせのキー (Decisions では name)。文字列でないと JSON に
         # した時点で形が変わり、返ってきた答えと対応しなくなる。
         raise ValueError(f"question id {qid!r} must be a non-empty string")
     if not isinstance(question, Mapping):
@@ -1016,9 +1016,9 @@ def _request_question(qid: str, question: Mapping[str, Any], backend: ReflexBack
 
 
 def _usable_options(question: Mapping[str, Any]) -> Optional[Tuple[str, ...]]:
-    """選択肢の宣言を、答えの検算に使える形 (文字列の並び) で返す。
+    """選択肢の宣言を、答えの検証に使える形 (文字列の並び) で返す。
 
-    宣言が無い / 文字列以外が混ざっている質問では None (= 検算しない)。選択肢が
+    宣言が無い / 文字列以外が混ざっている質問では None (= 検証しない)。選択肢が
     文字列でない形で使われているときに、正しい答えを取りこぼさないため。
     """
     options = question.get("options")
@@ -1039,7 +1039,7 @@ def _read_answer(
     secret: _Secrets,
     options: Optional[Sequence[str]] = None,
 ) -> Any:
-    """答え 1 件を型ごとに検算して返す (jev 互換の道と変換層の道で共用する)。
+    """答え 1 件を型ごとに検証して返す (jev 互換の経路と変換層の経路で共用する)。
 
     ``noul`` (0〜1 の確率) だけは実運用で使われている型なので、範囲まで固定する。
     ``score`` は有限の数値であること、``choice`` は空でない文字列であることを
@@ -1106,7 +1106,7 @@ def _read_all_answers(
     backend: ReflexBackend,
     secret: _Secrets,
 ) -> Dict[str, Any]:
-    """要求した全 qid の答えを検算して ``{qid: 答え}`` にする (部分回答は不成立)。"""
+    """要求した全 qid の答えを検証して ``{qid: 答え}`` にする (部分回答は不成立)。"""
     resolved: Dict[str, Any] = {}
     for qid, qtype in types_by_qid.items():
         answer = answers.get(qid) if isinstance(answers, dict) else None
@@ -1125,16 +1125,16 @@ def _record_usage(
     persona_id: Optional[str],
     event_time: Optional[float] = None,
 ) -> None:
-    """使用量を既存の記帳 (saiverse/usage_tracker.py) へモデル設定キー名義で載せる。
+    """使用量を既存の記録処理 (saiverse/usage_tracker.py) へモデル設定キー名義で載せる。
 
     LLM クライアントが通る道と同じ入口を使うので、モデル設定ファイルに ``pricing``
-    を書けば費用もそのまま出る (intent §2)。記帳の失敗で会話を止めない。
+    を書けば費用もそのまま出る (intent §2)。記録の失敗で会話を止めない。
 
     キャッシュの欄は、値が入っているときだけ渡す — jev 互換の道は input/output しか
-    持たないので、そちらの記帳は今までどおりの形のまま。
+    持たないので、そちらの記録は今までどおりの形のまま。
 
     ``event_time`` は応答を受け取った時刻 (epoch 秒)。締切で見切った応答は後から
-    記帳されるので、料金はこの時刻で決める (無ければ記帳の時刻)。
+    記録されるので、料金はこの時刻で決める (無ければ記録の時刻)。
     """
     if not usage:
         return
@@ -1170,8 +1170,8 @@ def _record_usage(
 #
 # 呼び出し側が組む質問と状況は System One の形のまま (本流)。OpenAI の Decisions
 # API へは、送る直前にここで組み替え、受け取った答えを qid の辞書へ戻してから
-# 既存の検算 (_read_all_answers) に渡す。Gemini の Decisions API へも送る直前に
-# 組み替えるが、答えは System One と同じ qid の辞書で返るので読み戻しは要らない。
+# 既存の検証 (_read_all_answers) に渡す。Gemini の Decisions API へも送る直前に
+# 組み替えるが、答えは System One と同じ qid の辞書で返るので形式を戻す変換は要らない。
 # ---------------------------------------------------------------------------
 
 
@@ -1220,7 +1220,7 @@ def _decisions_input(state: Any, criteria_blocks: Sequence[Sequence[str]]) -> st
 
     状況が文字列ならそのまま、それ以外は JSON。Decisions の質問の構造に居場所の無い
     基準 (noul の基準と、choices に入らなかった choice の基準) を持つ質問が 1 つでも
-    あれば、その節を input の**最後**に書き足す (まはーの裁定「criteria は input の
+    あれば、その節を input の**最後**に書き足す (まはーの設計決定「criteria は input の
     最後に押し込む」)。各ブロックは ``[<qid>] <instructions>`` の見出し行で始まる —
     OpenAI がモデルに ``name`` を見せるかは確かめられていないので、質問文でも結び
     付ける。載せる質問が 1 つも無ければ節ごと付けない。
@@ -1252,8 +1252,8 @@ def _choice_options(
     写すと、片方だけ直したときに二つの宛先で同じ質問の選択肢が食い違う)。
 
     値は、``options`` が空でないリスト/タプルならその順 (要素が文字列でなければ
-    :func:`_as_text` で文字列にする — 文字列でない options を黙って捨てると、Decisions の
-    宛先だけが使えない形が残る)、無ければ ``criteria`` が辞書のときそのキーの順
+    :func:`_as_text` で文字列にする — 文字列でない options をサイレントに捨てると、
+    Decisions の宛先だけが使えない形が残る)、無ければ ``criteria`` が辞書のときそのキーの順
     (System One の choice の criteria は「選択肢 → 説明」の辞書。キーも文字列にする)。
 
     説明は、``criteria`` の辞書のキーを文字列にしたものが値の文字列と一致すれば
@@ -1280,8 +1280,8 @@ def _choice_options(
     descriptions = criteria if isinstance(criteria, Mapping) else {}
     options = question.get("options")
     if options is not None and not isinstance(options, (list, tuple)):
-        # _request_question は空の options を落とすので、ここへ来るのは中身のある
-        # 辞書や文字列。criteria のキーへ黙って切り替えると options が消える。
+        # _request_question は空の options を除外するので、ここへ来るのは中身のある
+        # 辞書や文字列。criteria のキーへサイレントに切り替えると options が消える。
         raise refuse(f"options must be a list, got {type(options).__name__}")
     raw_values: Sequence[Any] = options if options else list(descriptions.keys())
     if not raw_values:
@@ -1356,7 +1356,7 @@ def _score_levels(qid: str, question: Mapping[str, Any], backend: ReflexBackend)
     段階にならないので不成立 (Jev でも受け付けない形)。
 
     中身の無い段階 (:func:`_has_information` — null・空白だけの文字列・空の入れ物) が
-    1 つでもあれば不成立。黙って落とすと後ろの段階の番号が 1 つずつずれ、答えの
+    1 つでもあれば不成立。サイレントに除外すると後ろの段階の番号が 1 つずつずれ、答えの
     score の意味が変わる (段階 2 の答えが、呼び出し側の段階 3 を指してしまう)。
     文字列の段階はそのまま、それ以外は :func:`_as_text` で文字列にする。
     """
@@ -1394,8 +1394,8 @@ def _decisions_request(
 
     Returns:
         ``(payload, qid → 実際に送った choices の value の並び)``。後者は choice の答えが
-        送った選択肢のどれかであることの検算に使う (criteria の辞書だけから組んだ
-        choice でも検算が効くように)。
+        送った選択肢のどれかであることの検証に使う (criteria の辞書だけから組んだ
+        choice でも検証が効くように)。
 
     Raises:
         ReflexJudgmentUnavailable: この形で表せない質問 — Decisions に型が無い、選択肢を
@@ -1537,8 +1537,8 @@ def _gemini_decisions_request(
     文字列の配列のまま送る (:func:`_score_levels`)。
 
     Returns:
-        ``(payload, qid → 実際に送った選択肢の名前の並び)``。後者は choice の答えの検算に
-        使う (criteria の辞書だけから組んだ choice でも検算が効くように)。
+        ``(payload, qid → 実際に送った選択肢の名前の並び)``。後者は choice の答えの検証に
+        使う (criteria の辞書だけから組んだ choice でも検証が効くように)。
 
     Raises:
         ReflexJudgmentUnavailable: この形で表せない質問 (選択肢を作れない・受け付けられない
@@ -1587,8 +1587,8 @@ def _answers_from_decisions(
     - ``type: "refusal"`` の要素は、その質問の答えが無いものとして扱う (辞書に
       載せない → 要求した質問なら不成立)。拒否されたことは WARNING に出す。
     - 同じ ``name`` が 2 回出たら不正応答 (どちらを採るかを決められない)。
-    - 辞書でない要素・``name`` が文字列でない要素も不正応答 (黙って捨てると、壊れた
-      応答が「その質問の答えが無い」に化けて原因が見えなくなる)。
+    - 辞書でない要素・``name`` が文字列でない要素も不正応答 (エラーを出さずに捨てると、
+      壊れた応答が「その質問の答えが無い」に化けて原因が見えなくなる)。
     - ``type`` が文字列で ``predicate`` / ``choice`` / ``score`` / ``refusal`` のどれかで
       ない要素 (型の欄が無い、``noul`` のような System One の語彙、未知の語) も不正応答。
       写した後の型と質問の型の食い違い (predicate を choice の質問へ返す等) は、既存の
@@ -1629,7 +1629,7 @@ def _answers_from_decisions(
             answer_type not in _DECISIONS_ANSWER_TYPES and answer_type != _DECISIONS_REFUSAL
         ):
             # 型の欄が無い・System One の語彙 (noul)・未知の語は、Decisions の応答として
-            # 読めない。型の欄が無い要素を素通しすると、既存の検算 (_read_answer) は
+            # 読めない。型の欄が無い要素を素通しすると、既存の検証 (_read_answer) は
             # 型の欄の無い答えを受け付けるので、壊れた応答が「判定できた」になりうる。
             shown_name = _masked_repr(name, secret)[:_ERROR_BODY_PREVIEW]
             shown = _masked_repr(answer_type, secret)[:_ERROR_BODY_PREVIEW]
@@ -1743,7 +1743,7 @@ def _fit_system_one_edges(data: bytes, format_name: str) -> Optional[bytes]:
         width, height = img.size
         if low <= width <= high and low <= height <= high:
             return data
-        # 元の EXIF は描き直しで落ちるので、向きを画素に反映してから測り直す。
+        # 元の EXIF は画像の再保存で落ちるので、向きを画素に反映してから測り直す。
         img = ImageOps.exif_transpose(img)
         width, height = img.size
         long_edge, short_edge = max(width, height), min(width, height)
@@ -1769,7 +1769,7 @@ def _fit_system_one_edges(data: bytes, format_name: str) -> Optional[bytes]:
 #: 縮小の前に画像を全部デコードするので、寸法の巨大な画像 (圧縮率の高い画像を含む) を
 #: そのまま渡すと、送る量の上限 (:data:`_MAX_REFLEX_IMAGE_BYTES`) に届く前に判断の
 #: ワーカーがメモリと CPU を使い切りうる。ヘッダだけを読んで寸法を確かめ、超える画像は
-#: デコードせずに落とす。4800 万画素級のスマートフォンの写真は通る値にしてある。
+#: デコードせずに除外する。4800 万画素級のスマートフォンの写真は通る値にしてある。
 _MAX_REFLEX_IMAGE_PIXELS = 64_000_000
 
 
@@ -1785,7 +1785,7 @@ def _prepare_one_image(
     4. ``system_one`` の形なら各辺を範囲に収める (:func:`_fit_system_one_edges`)。
 
     1 の前に、ヘッダだけを読んで画素数を :data:`_MAX_REFLEX_IMAGE_PIXELS` と比べる
-    (``Image.open`` は画素をデコードしない)。超える画像は、デコードせずに落とす。
+    (``Image.open`` は画素をデコードしない)。超える画像は、デコードせずに除外する。
     """
     if not isinstance(descriptor, Mapping):
         return None, "it is not an image descriptor"
@@ -1842,7 +1842,7 @@ def _prepare_one_image(
 
 #: 1 回の判断に送る画像の枚数と、整えた後のバイト数の合計の上限 (intent §8)。
 #: 1 回の発言に画像が何枚・どれだけ大きく付いていても、判断 1 回の入力費用と送る
-#: 量が青天井にならないようにする。会話用クライアントの枚数上限・バイトの非常弁は
+#: 量が際限なく増えないようにする。会話用クライアントの枚数上限・画像サイズ上限のフォールバックは
 #: ``__skip_image_summary__`` の画像を数えないので、ここで先に絞る (全
 #: ``request_shape`` と通常の LLM に同じ上限が掛かる)。
 _MAX_REFLEX_IMAGES = 4
@@ -1852,13 +1852,13 @@ _MAX_REFLEX_IMAGE_BYTES = 8 * 1024 * 1024
 def _prepare_images(
     images: Sequence[Any], backend: ReflexBackend, secret: _Secrets,
 ) -> List[_PreparedImage]:
-    """送る画像を整える。整えられない画像はその 1 枚だけ落とし、WARNING に出す。
+    """送る画像を整える。整えられない画像はその 1 枚だけ除外し、WARNING に出す。
 
     判断そのものを「使えなかった」にはしない (画像は判断の補助で、無くても従来の
-    判断はできる — intent §8)。全部落ちたら空の並び = 画像なしの要求 (従来と同じ中身)。
+    判断はできる — intent §8)。全部除外されたら空の配列 = 画像なしの要求 (従来と同じ中身)。
 
-    渡された順に整え、:data:`_MAX_REFLEX_IMAGES` 枚に達したら残りは整えずに落とす。
-    整えた後のバイト数の合計が :data:`_MAX_REFLEX_IMAGE_BYTES` を超える画像も落とす
+    渡された順に整え、:data:`_MAX_REFLEX_IMAGES` 枚に達したら残りは整えずに除外する。
+    整えた後のバイト数の合計が :data:`_MAX_REFLEX_IMAGE_BYTES` を超える画像も除外する
     (その 1 枚だけで、後ろの小さい画像は引き続き試す)。どちらも WARNING に出す。
     """
     prepared: List[_PreparedImage] = []
@@ -1951,18 +1951,18 @@ def _attach_images(
 
 
 # ---------------------------------------------------------------------------
-# 答える側ごとの往復 (器は evaluate が共有する)
+# 答える側ごとの往復 (実行基盤は evaluate が共有する)
 # ---------------------------------------------------------------------------
 
 
 class _JevCall:
-    """jev 互換の宛先へ、方言の宣言 (``request_shape``) どおりの形で 1 往復する道。
+    """jev 互換の宛先へ、方言の宣言 (``request_shape``) どおりの形で 1 往復する処理。
 
     ``system_one`` なら System One の形をそのまま、``openai_decisions`` なら
     :func:`_evaluate` が組み替えた Decisions の形を送り、答えは qid の辞書へ戻して
-    から既存の検算に渡す。
+    から既存の検証に渡す。
 
-    ``evaluate`` の器 (同時実行の枠・ワーカースレッド・絶対締切・使用量の記帳の
+    ``evaluate`` の実行基盤 (同時実行の枠・ワーカースレッド・絶対締切・使用量の記録の
     取り決め) はこのクラスの外にある。ここが持つのは「1 往復の中身」だけ。
 
     ``images`` (送ると決めた画像の記述子) は :meth:`perform` の中で整えてから
@@ -1988,7 +1988,7 @@ class _JevCall:
         self.images = list(images)
         self.secret = secret
         self._client: Optional[httpx.Client] = None
-        # 応答を受け取った時刻。料金はこの時刻で決める (記帳は後になりうる)。
+        # 応答を受け取った時刻。料金はこの時刻で決める (記録は後になりうる)。
         self._received_at: Optional[float] = None
 
     def describe(self) -> str:
@@ -2018,10 +2018,10 @@ class _JevCall:
 
     def close(self) -> None:
         if self._client is not None:
-            self._client.close()  # 冪等
+            self._client.close()  # 再実行しても安全 (冪等)
 
     def record_abandoned_usage(self, result: Any, persona_id: Optional[str]) -> None:
-        """締切で見切った呼び出しの応答から、**使用量だけ**を best-effort で記帳する。"""
+        """締切で見切った呼び出しの応答から、**使用量だけ**を best-effort で記録する。"""
         if getattr(result, "status_code", None) != 200:
             return
         try:
@@ -2066,13 +2066,13 @@ class _JevCall:
             LOGGER.warning("[reflex] response is not a JSON object: %s", type(data).__name__)
             raise ReflexJudgmentUnavailable("response is not a JSON object")
 
-        # 使用量の記帳は、答えを読む**前**に済ませる (理由は evaluate の Note)。
+        # 使用量の記録は、答えを読む**前**に済ませる (理由は evaluate の Note)。
         usage = _usage_from_jev(data.get(backend.usage_key), backend)
         _record_usage(backend, usage, persona_id, self._received_at)
 
         answers = data.get(backend.answers_key)
         if backend.request_shape == REQUEST_SHAPE_OPENAI_DECISIONS:
-            # name 付きの配列で返る形。qid の辞書へ戻してから同じ検算に渡す。
+            # name 付きの配列で返る形。qid の辞書へ戻してから同じ検証に渡す。
             answers = _answers_from_decisions(answers, backend, secret)
         elif not isinstance(answers, dict):
             LOGGER.warning("[reflex] response has no %r object", backend.answers_key)
@@ -2082,7 +2082,7 @@ class _JevCall:
         return resolved, usage
 
 
-#: 通常の LLM に渡す前置き。会話ではなく判定であることを最初に言う。
+#: 通常の LLM に渡すプロンプト先頭。会話ではなく判定であることを最初に言う。
 _LLM_PROMPT_HEADER = (
     "You are a judgment component inside a running system, not a conversational "
     "assistant. Read the situation below and answer every question with a value "
@@ -2100,7 +2100,7 @@ _LLM_PROMPT_FOOTER = (
 
 
 def _build_llm_prompt(state: Any, request_questions: Mapping[str, Mapping[str, Any]]) -> str:
-    """状況と質問一覧を 1 通のプロンプトに畳む。"""
+    """状況と質問一覧を 1 通のプロンプトにまとめる。"""
     lines = [
         _LLM_PROMPT_HEADER,
         "",
@@ -2131,7 +2131,7 @@ def _llm_response_schema(
     **辞書ではなく配列で受ける**: qid は実行時に決まるので辞書スキーマにすると
     キーを列挙できず、Gemini は ``additionalProperties`` を受け付けない (intent §3)。
     要素は固定のプロパティだけを持ち、union 型も使わない — 型ごとの欄を並べ、
-    どれを埋めるかはプロンプトの指示と受け取り側の検算で決める。
+    どれを埋めるかはプロンプトの指示と受け取り側の検証で決める。
 
     全部の choice 質問が選択肢を宣言しているときだけ、``choice`` の欄に enum を
     付ける (宣言の無い質問が 1 つでもあると、その答えまで縛ってしまう)。
@@ -2213,8 +2213,8 @@ class _LLMCall:
 
         ``__skip_image_summary__`` の印を必ず付ける。印が無いと、クライアントは埋め込め
         なかった画像の代わりに ``ensure_image_summary`` で要約を作りに行き、課金のある
-        LLM 呼び出しが締切の中で黙って走る。この印のメッセージの画像は、クライアントの
-        枚数の上限とバイトの非常弁にも数えられず、常に埋め込まれる
+        LLM 呼び出しが締切の中でサイレントに走る。この印のメッセージの画像は、クライアントの
+        枚数の上限と画像サイズ上限のフォールバックにも数えられず、常に埋め込まれる
         (``llm_clients/utils.py`` の ``select_embedded_attachment_keys``)。
         """
         message = dict(self.messages[0])
@@ -2257,8 +2257,8 @@ class _LLMCall:
             client.prefer_minimal_reasoning()
             # temperature は指定しない (モデル設定の既定に従う)。
             raw = client.generate(messages, response_schema=self.schema)
-            # クライアントは自分では記帳しない (記帳は呼び出し側の仕事) ので、ここで
-            # 受け取って運ぶ。記帳そのものは read / record_abandoned_usage のどちらか
+            # クライアントは自分では記録しない (記録は呼び出し側の仕事) ので、ここで
+            # 受け取って運ぶ。記録そのものは read / record_abandoned_usage のどちらか
             # 一方だけが行う (evaluate の錠の取り決め)。
             return (raw, client.consume_usage())
         finally:
@@ -2296,7 +2296,7 @@ class _LLMCall:
         secret: _Secrets,
     ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         raw, info = result
-        # 答えを読む**前**に記帳する (理由は evaluate の Note)。
+        # 答えを読む**前**に記録する (理由は evaluate の Note)。
         usage = _usage_from_client(info)
         _record_usage(self.backend, usage, persona_id, _client_event_time(info))
 
@@ -2349,7 +2349,7 @@ OUTCOME_FAILED = "failed"      # それ以外の失敗 (キー欠落・接続失
 #: 何回分さかのぼって数えるか。
 OUTCOME_HISTORY_SIZE = 20
 
-#: どのくらい昔までの記録を数えるか (秒)。窓の外の記録は数から落とす。
+#: どのくらい昔までの記録を数えるか (秒)。時間窓の外の記録はカウントから除外する。
 #: これは**効果の観測**なので、古い証拠で警告を出し続けない — モデルを速いものへ
 #: 替えて直したあと、そのペルソナとしばらく喋らなければ、件数だけを頼りにした
 #: 警告は永遠に「最近 3 回中 3 回…」と言い続ける。時間の窓を付けると、直した人が
@@ -2418,7 +2418,7 @@ def evaluate(
     質問が空の呼び出しは「呼んでいない」ので数えない (外部へは何も送っていない)。
 
     ``ValueError`` (呼び出し側の契約違反) は記録しない — それは反射判断の成否では
-    なく呼び出し側のバグで、混ぜると「宛先が不調」の顔をしてしまう。
+    なく呼び出し側のバグで、混ぜると「宛先が不調」扱いになってしまう。
     """
     try:
         result = _evaluate(
@@ -2459,7 +2459,7 @@ def _evaluate(
             答えは、その中のどれかであることまで要求する。
         timeout: タイムアウト (秒)。
         backend: 答える側。省略すると役割の割り当てから解決する。
-        persona_id: 使用量の記帳に載せるペルソナ (分からなければ省略)。
+        persona_id: 使用量の記録に載せるペルソナ (分からなければ省略)。
         transport: テストからトランスポート (``httpx.MockTransport``) を差し込むための口
             (jev 互換の道だけが使う)。本番経路では常に None。
         images: 判断に見せる画像の記述子 (``saiverse.media_utils.iter_image_media`` が
@@ -2488,11 +2488,11 @@ def _evaluate(
             質問が辞書でない・``instructions`` が無い・型が 3 型のどれでもない。
 
     Note:
-        使用量は**答えを読む前**に記帳する。応答が届いた時点で API 側の課金はもう
+        使用量は**答えを読む前**に記録する。応答が届いた時点で API 側の課金はもう
         発生しているので、答えの側の不備 (qid の欠落・型違い・範囲外) で判定が
-        不成立になっても台帳からは落とさない。締切超過で見切った呼び出しも、応答が
-        後から届けば**使用量だけ**は記帳される (答えは読まない)。非 200 と JSON と
-        して読めない応答は記帳しない。
+        不成立になっても DB 記録からは落とさない。締切超過で見切った呼び出しも、応答が
+        後から届けば**使用量だけ**は記録される (答えは読まない)。非 200 と JSON と
+        して読めない応答は記録しない。
     """
     if backend is None:
         backend = resolve_backend()
@@ -2561,7 +2561,7 @@ def _evaluate(
                     else _gemini_decisions_request
                 )
                 payload, offered = build(state, request_questions, backend)
-                # choice の答えの検算は、実際に送った選択肢の値で行う (criteria の
+                # choice の答えの検証は、実際に送った選択肢の値で行う (criteria の
                 # 辞書だけから組んだ choice や、文字列でない options を文字列にして
                 # 送った choice でも、送っていない値を「判定できた」にしない)。
                 options_by_qid = {
@@ -2632,14 +2632,14 @@ def _evaluate(
         holder: Dict[str, Any] = {}
         done = threading.Event()
         # 「見切りの宣言」と「完了の判定」を同じ錠の下で行い、置き去りにされた応答の
-        # 使用量を**どちらが記帳するか**を 1 回だけ決める。
+        # 使用量を**どちらが記録するか**を 1 回だけ決める。
         #
         # 錠が無いと、メインの done.wait が False を返してから見切りの印を立てるまでの
         # 隙にワーカーの後始末が通り抜け、ワーカーは「まだ見切られていない」と見て
-        # 記帳せず、メインは「まだ完了していない」と見て記帳しないまま例外で戻る —
+        # 記録せず、メインは「まだ完了していない」と見て記録しないまま例外で戻る —
         # 課金済みの使用量が両者の手から漏れる。
         #
-        # 錠の下でやるのは印の読み書きだけで、記帳そのものは錠の外で行う (記帳は
+        # 錠の下でやるのは印の読み書きだけで、記録そのものは錠の外で行う (記録は
         # UsageTracker への I/O なので、錠を長く持たない)。担当の決定は錠の中で
         # 終えているので、外に出た時点で競合は残らない。
         outcome_lock = threading.Lock()
@@ -2653,12 +2653,12 @@ def _evaluate(
             except BaseException as exc:  # noqa: BLE001 - 例外はメインスレッドへ運んで再送出する
                 holder["error"] = exc
             finally:
-                # 完了を宣言し、同じ錠の下で「自分が記帳するか」を決める。既に見切りの
-                # 印が立っていれば、その応答を受け取る者はもういないので記帳はワーカーの役。
+                # 完了を宣言し、同じ錠の下で「自分が記録するか」を決める。既に見切りの
+                # 印が立っていれば、その応答を受け取る者はもういないので記録はワーカーの役。
                 with outcome_lock:
                     outcome["worker_done"] = True
                     record_here = result is not None and outcome["abandoned"]
-                # 置き去りにされた呼び出しの後始末。記帳の失敗でこの下の
+                # 置き去りにされた呼び出しの後始末。記録の失敗でこの下の
                 # close / release / done.set を妨げないよう、全体を包む。
                 try:
                     if record_here:
@@ -2695,15 +2695,15 @@ def _evaluate(
         raise ReflexJudgmentUnavailable(f"could not start the request: {detail}") from exc
 
     # 絶対締切 (壁時計)。httpx の timeout は I/O 単位なので、少量ずつ返し続ける
-    # 応答は合計時間が青天井になりうる。会話の同期経路にいるので全体を打ち切る。
+    # 応答は合計時間が際限なく延びうる。会話の同期経路にいるので全体を打ち切る。
     deadline = timeout + DEADLINE_MARGIN
     if not done.wait(deadline):
         # 見切る前に「見切った」印を立てる。後から応答を得たワーカーは、この印を見て
-        # 使用量だけを記帳する (答えは読まない — メインはもう会話を先へ進めている)。
+        # 使用量だけを記録する (答えは読まない — メインはもう会話を先へ進めている)。
         #
         # 締切と完了がぶつかったとき (ワーカーが既に完了を宣言していて、その時点では
-        # 見切りの印がまだ立っていなかったとき) は、ワーカーは記帳せずに通り抜けて
-        # いる。その応答の記帳はメインが引き受ける — 課金は発生済みなので、どちらの
+        # 見切りの印がまだ立っていなかったとき) は、ワーカーは記録せずに通り抜けて
+        # いる。その応答の記録はメインが引き受ける — 課金は発生済みなので、どちらの
         # 手からも落とさない。
         with outcome_lock:
             outcome["abandoned"] = True

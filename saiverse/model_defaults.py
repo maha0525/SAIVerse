@@ -59,8 +59,8 @@ MODEL_ROLES: Dict[str, str] = {
     "audio_summary_model": "SAIVERSE_AUDIO_SUMMARY_MODEL",
     "video_summary_model": "SAIVERSE_VIDEO_SUMMARY_MODEL",
     # 反射判断 (docs/intent/reflex_judgment.md)。組み込みの既定は空 = 役割は
-    # 未割り当てで、反射判断を使う機能はどれも動かない。黙って費用が発生する
-    # 経路を作らないため、チュートリアルのプリセットもここには値を配らない。
+    # 未割り当てで、反射判断を使う機能はどれも動かない。気づかないうちに費用が
+    # 発生する経路を作らないため、チュートリアルのプリセットもここには値を配らない。
     "reflex_judgment_model": "SAIVERSE_REFLEX_JUDGMENT_MODEL",
 }
 
@@ -133,9 +133,8 @@ def _config_by_find_model_config(value: str) -> Optional[Mapping[str, Any]]:
 #: - memory_weave_model: find_model_config。saiverse/memory_weave_llm.py の
 #:   resolve_memory_weave_config が引く。
 #: - image/audio/video_summary_model: find_model_config。全体設定の値を
-#:   saiverse/media_summary.py が引く。ペルソナ単位の VISION_MODEL / AUDIO_MODEL /
-#:   VIDEO_MODEL は読む箇所が無い (保存されるだけ) ので、ペルソナ単位の検査
-#:   (manager/initialization.py の current_model_setting_warnings) には入れていない。
+#:   saiverse/media_summary.py が引く (ペルソナ単位の要約モデル設定は廃止済み、
+#:   docs/issues/persona_media_summary_models_unused.md)。
 #: - reflex_judgment_model: 設定キーの完全一致。saiverse/reflex_judgment.py の
 #:   resolve_backend が MODEL_CONFIGS を設定キーで引く。
 _ROLE_CONFIG_LOOKUPS: Dict[str, Callable[[str], Optional[Mapping[str, Any]]]] = {
@@ -175,7 +174,7 @@ def _protocol_of(config: Mapping[str, Any]) -> Optional[str]:
 def _reflex_destination_mismatch(_role: str, value: str) -> bool:
     """反射判断の役割に、反射判断の宛先として解決できない値が割り当たっているか。
 
-    定義はあるので「SAIVerse にありません」の検査は素通りするが、その値では反射判断が
+    定義はあるので「SAIVerse にありません」の検査は通過するが、その値では反射判断が
     動かないことがある。**第 2 段で通常の LLM も答える側になった**ので、ここに残るのは
     「どちらの答える側としても解決できない設定」だけ — jev 互換なのに宛先の URL が
     宣言されていない、答えられる質問の型が呼び出し側の投げる型を含まない、キーと宛先の
@@ -226,7 +225,7 @@ def is_reflex_only_model(value: str) -> bool:
     モデル選択欄が印の付いたものを選択肢に出さないために使う。一覧そのものからは
     落とさない — モデル管理画面と反射判断の選択欄には出し続ける必要がある。
 
-    判定は保存の関所 (:func:`role_model_save_rejection` が通す
+    判定は保存時の検証処理 (:func:`role_model_save_rejection` が通す
     ``_jev_only_destination``) と同じ一枚。だから「選べるのに保存だけ断られる」
     「選択肢に出ないのに保存は通る」のずれは生まれない。
 
@@ -265,7 +264,7 @@ def _jev_only_destination(role: str, value: str) -> bool:
 #: 反射判断の役割は「その宛先で反射判断ができるか」(実行側と同じ関数を通す)、
 #: それ以外の全役割は「反射判断専用の宛先が紛れ込んでいないか」。表を役割ごとに
 #: 手で並べず ``MODEL_ROLES`` から組むのは、役割を増やしたときに検査の無い役割が
-#: 黙って生まれないようにするため。
+#: サイレントに生まれないようにするため。
 _ROLE_DESTINATION_CHECKS: Dict[str, Callable[[str, str], bool]] = {
     role: (
         _reflex_destination_mismatch
@@ -309,11 +308,11 @@ def role_model_save_rejection(role: str, value: str) -> Optional[str]:
 
     ペルソナ設定の保存・グローバル設定のモデルロールの保存・チャット画面のモデル
     一時上書きが、同じ判定をここから引く (入口ごとに書くと、ある画面からだけ
-    会話の止まる設定を作れる穴が残る)。
+    会話の止まる設定を作れる抜け漏れが残る)。
 
     Raises:
         Exception: 定義の引き方そのものが失敗したとき。呼び出し側はこれを捕まえて
-            「保存しない」に倒す (確かめられない名前を保存したあとで「無かった」と
+            「保存しない」として扱う (確かめられない名前を保存したあとで「無かった」と
             分かっても遅い)。
     """
     if not role_model_is_defined(role, value):
@@ -568,15 +567,15 @@ def missing_model_warnings(
             defined = role_model_is_defined(role, value)
             # 定義があっても、その役割の宛先として噛み合っていないことがある
             # (反射判断に通常の LLM や宛先の宣言が欠けたモデル、逆に会話の役割に
-            # 反射判断専用の宛先)。env の直書きなど保存の関所を通らない経路で
+            # 反射判断専用の宛先)。env の直書きなど保存時の検証処理を通らない経路で
             # 入った値もここで拾う。
             check = _ROLE_DESTINATION_CHECKS.get(role)
             mismatched = bool(defined and check is not None and check(role, value))
         except Exception:
-            # 確かめられなかった値は「定義なし」と同じ扱いにして画面に出す。黙って
-            # 飛ばすと、検査そのものが壊れている間だけ警告が消え、設定が正しいのと
-            # 見分けがつかない。保存と一時上書きの関所も「確かめられない値は断って
-            # 知らせる」側に倒してあるので、警告だけ逆に倒さない。
+            # 確かめられなかった値は「定義なし」と同じ扱いにして画面に出す。サイレントに
+            # スキップすると、検査そのものが壊れている間だけ警告が消え、設定が正しいのと
+            # 見分けがつかない。保存と一時上書きの検証処理も「確かめられない値は断って
+            # 知らせる」側に寄せているので、警告だけ逆の扱いにしない。
             LOGGER.warning(
                 "Model config check failed (role=%s value=%r persona=%s); "
                 "warning about it as if it were undefined.",

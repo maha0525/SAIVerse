@@ -102,40 +102,49 @@ KNOWN_COLUMN_RENAMES = {
     "region": {"LOBBY_BUILDING_ID": "ENTRANCE_BUILDING_ID"},
     # 2026-08-14: City の名前欄を意味で分離 (docs/intent/city_identity.md)。
     # 旧 CITYNAME は表示名ではなく内部の識別子 (起動引数・user_room の BUILDINGID・
-    # ペルソナ ID・ログ保存先フォルダ・二重起動チェックの鍵の材料) だったので
+    # ペルソナ ID・ログ保存先フォルダ・二重起動チェックのキーの材料) だったので
     # CITY_SLUG へ改名し、空いた CITYNAME を表示名の列として新設する。
-    # 冪等性: 移行後の DB は CITYNAME (表示名) と CITY_SLUG の両方を持つので
+    # 再実行しても安全 (冪等性): 移行後の DB は CITYNAME (表示名) と CITY_SLUG の両方を持つので
     # 「新列が無いときだけ」の条件によりこの rename は二度と発火しない。
     "city": {"CITYNAME": "CITY_SLUG"},
 }
 
 
-# 廃止して DB から落とす列: {table_name: (col, ...)}。
+# 廃止して DB から削除する列: {table_name: (col, ...)}。
 # 列を消すだけの差分は、放っておくと _schema_diff の extra 列として全書換
-# (ファイル move) に落ちる — 生きた DB では Windows の WinError 32 を踏むし、
+# (ファイル move) にフォールバックする — 稼働中の DB では Windows の WinError 32 を踏むし、
 # たかが 2 列のために全テーブルをコピーし直すのは割に合わない。SQLite 3.35 以降の
-# ALTER TABLE DROP COLUMN で先に落として、追加系パスで完結させる。
-# 落とせなかった (古い SQLite 等) 場合は差分が残るので、従来どおり全書換が受ける。
+# ALTER TABLE DROP COLUMN で先に削除して、追加系パスで完結させる。
+# 削除できなかった (古い SQLite 等) 場合は差分が残るので、従来どおり全書換で処理する。
 KNOWN_COLUMN_DROPS = {
-    # 2026-09-09: 知覚の二水位の廃止 (docs/intent/presented_context_reduction.md
+    # 2026-09-09: 知覚の 2 段階閾値 (target / high watermarks) の廃止 (docs/intent/presented_context_reduction.md
     # 設計 3)。しきい値は「残す量 / 上限」の一系統だけになった。
     "user_settings": ("PERCEPTION_TARGET_CHARS", "PERCEPTION_HIGH_CHARS"),
+    # 2026-09-11 / 2026-11-28: ペルソナ単位のメディア要約モデル設定の廃止
+    # (docs/issues/persona_media_summary_models_unused.md)。要約モデルは
+    # グローバル設定 (環境変数) だけで決まり、この 4 列は読まれていなかった。
+    "ai": (
+        "LIGHTWEIGHT_VISION_MODEL",
+        "VISION_MODEL",
+        "AUDIO_MODEL",
+        "VIDEO_MODEL",
+    ),
 }
 
 
 def apply_known_column_drops(db_path: str) -> None:
-    """KNOWN_COLUMN_DROPS の列を ALTER TABLE DROP COLUMN で落とす (冪等)。
+    """KNOWN_COLUMN_DROPS の列を ALTER TABLE DROP COLUMN で削除する (再実行しても安全 / 冪等)。
 
     列が既に無ければ何もしない。モデル側に同名の列が残っている列は触らない
-    (誤記で現役の列を落とさない)。
+    (誤記で現役の列を削除しない)。
 
-    **全部落ちるか、一つも落ちないか**の二択にする — 落とす列は 1 回の
+    **全部削除されるか、一つも削除されないか**の二択にする — 削除対象の列は 1 回の
     トランザクションにまとめ、途中で失敗したら全部戻す。列ごとに commit すると
     「PERCEPTION_TARGET_CHARS だけ消えて PERCEPTION_HIGH_CHARS が残る」DB が
     生まれ、呼び出し側 (try_additive_migration) が「False なら DB を変えない」
     と言っている契約とも食い違う (ローカルレビュー指摘 2026-09-10)。
-    落とせなかった場合は警告だけ出して続行する — 差分は残るので、従来どおり
-    全書換が受ける。
+    削除できなかった場合は警告だけ出して続行する — 差分は残るので、従来どおり
+    全書換で処理する。
 
     DDL は SQLAlchemy のトランザクション境界に乗らない (pysqlite は DML まで
     BEGIN を出さないので、DDL は autocommit で走って rollback で戻らない) ため、
@@ -186,7 +195,7 @@ def apply_known_column_drops(db_path: str) -> None:
                 conn.execute("ROLLBACK")
             except Exception:
                 # 戻すものが無い (BEGIN 自体が通らなかった) 場合もここに来る。
-                # 元の失敗を握り潰さないよう、ここでは黙って続ける。
+                # 元の失敗を隠してしまわないよう、ここではエラーを出さずに続行する。
                 pass
             logging.warning(
                 "廃止列の削除に失敗しました。%d 列すべてを元に戻します "
@@ -202,8 +211,8 @@ def apply_known_column_drops(db_path: str) -> None:
 def apply_known_column_renames(db_path: str) -> None:
     """KNOWN_COLUMN_RENAMES に従い ALTER TABLE RENAME COLUMN を適用する。
 
-    旧列が存在し新列が存在しない場合のみ発行する冪等な操作。
-    ALTER 系なので生きた DB にも安全に当たる (additive パスと同じ理屈)。
+    旧列が存在し新列が存在しない場合のみ発行する、再実行しても安全 (冪等) な操作。
+    ALTER 系なので稼働中の DB にも安全に適用できる (additive パスと同じ理屈)。
     """
     engine = create_engine(f"sqlite:///{db_path}")
     try:
@@ -228,7 +237,7 @@ def apply_known_column_renames(db_path: str) -> None:
 def try_additive_migration(db_path: str) -> bool:
     """追加系 (新規テーブル / 新規列) のみのスキーマ差分を ALTER/CREATE で適用する。
 
-    全書換 (ファイル move) と違い、生きた DB に対して直接 ALTER TABLE ADD COLUMN /
+    全書換 (ファイル move) と違い、稼働中の DB に対して直接 ALTER TABLE ADD COLUMN /
     CREATE TABLE を発行するため、 他コネクションがファイルを開いていても
     (Windows の WinError 32 を踏まずに) 適用できる。 これがマイグレーションの大半
     (列追加) を占めるので、 全書換より先にこちらを試す。
@@ -242,11 +251,11 @@ def try_additive_migration(db_path: str) -> bool:
 
     False でも DB が変わっていないとは限らない: 既知のリネーム
     (:func:`apply_known_column_renames`) と既知の廃止列の削除
-    (:func:`apply_known_column_drops`) は差分検出の**前**に当たる。 どちらも
-    全書換パスでも同じ結果になる冪等な整地で、 リネームは全書換のデータ移行
-    (列名一致コピー) の前提そのものなので、 ここで当てておく必要がある。
+    (:func:`apply_known_column_drops`) は差分検出の**前**に適用される。 どちらも
+    全書換パスでも同じ結果になる再実行しても安全 (冪等) な事前処理で、 リネームは全書換のデータ移行
+    (列名一致コピー) の前提そのものなので、 ここで適用しておく必要がある。
     廃止列の削除はまとめて 1 トランザクションなので、 中途半端に一部の列だけ
-    落ちた DB は残らない (2026-09-10 に文言と実装を揃えた)。
+    削除された DB は残らない (2026-09-10 に文言と実装を揃えた)。
     """
     apply_known_column_renames(db_path)
     apply_known_column_drops(db_path)
@@ -361,9 +370,9 @@ def migrate_database_in_place(db_path: str):
         shutil.move(db_path, backup_path)
         logging.info(f"データベースをバックアップしました: {backup_path}")
     except Exception as e:
-        # ここで黙って return すると、 呼び出し側 (main.py) は「migration completed」と
+        # ここでエラーを出さずに return すると、 呼び出し側 (main.py) は「migration completed」と
         # 誤認してマイグレーション未適用の DB のまま起動を続行し、 後段の AI クエリが
-        # `no such column` で落ちる。 失敗を握り潰さず raise して起動を明示的に止める。
+        # `no such column` で落ちる。 失敗を無視せず raise して起動を明示的に止める。
         logging.error(
             f"バックアップの作成に失敗しました (DB がロックされている可能性): {e}",
             exc_info=True,
@@ -417,7 +426,7 @@ def migrate_database_in_place(db_path: str):
                     )).scalar() or 0
                 if partial_rows:
                     # AA2 (二十三巡目): feed_item の id 欠落は「判定不能」
-                    # ではなく「コピー時の自動採番で id が振り直され、配送
+                    # ではなく「コピー時の自動採番で id が振り直され、配信
                     # カーソルの座標を復元できない」のが停止理由 — 指針に
                     # それを書く ("id" は feed_item のキー列にのみ含まれる)
                     if "id" in missing_feed_keys:
@@ -465,7 +474,7 @@ def migrate_database_in_place(db_path: str):
                     rows = result.fetchall()
 
                 if total_rows is not None and total_rows > len(rows):
-                    # 黙って間引かない: 何件をコピー対象から外したか表明する
+                    # サイレントに除外しない: 何件をコピー対象から外したか表明する
                     logging.warning(
                         "テーブル '%s' の重複・親なし・必須キー NULL の"
                         "フィード行 %d 件をコピー対象から除外しました "
@@ -554,8 +563,8 @@ def migrate_database_in_place(db_path: str):
         # の移送はここで行う。docs/intent/city_identity.md §6。
         _backfill_city_display_names(target_engine)
 
-        # Post-migration: feed_item の採番高水位をソース (剪定前の真の値) と
-        # 配送カーソルから継承する — コピーだけでは sequence が現存行の最大
+        # Post-migration: feed_item の採番の最大値 (high watermark) をソース (剪定前の真の値) と
+        # 配信カーソルから継承する — コピーだけでは sequence が現存行の最大
         # id までしか進まず、剪定済みの高 id を指すカーソルを下回る (Y1)。
         _inherit_feed_item_sequence_high_water(source_engine, target_engine)
 
@@ -761,12 +770,12 @@ def _migrate_realtime_info_to_item_toggles(source_engine, target_engine) -> None
             converted = 0
             for ai_id, legacy_enabled in rows:
                 # NULL は旧列の既定 (True) と同じ扱い — 旧列は NOT NULL だったが、
-                # 手で作られた DB で NULL が来ても「見せていた」側に倒す。
+                # 手で作られた DB で NULL が来ても「見せていた (True)」側にフォールバックする。
                 # SQLite は列型を強制しないので、手作業の DB では文字列 "0" /
                 # "false" が来うる — bool("0") は True になり、OFF にした選択を
                 # 勝手に ON へ反転させてしまうため、文字列は明示的に読む。
-                # 許可表現の外の値は、黙って倒さず WARNING を残して旧列の既定
-                # (True) に倒す (移行全体を止めるほどの異常ではない)。
+                # 許可表現の外の値は、サイレントにフォールバックせず WARNING を残して旧列の既定
+                # (True) として扱う (移行全体を止めるほどの異常ではない)。
                 if isinstance(legacy_enabled, str):
                     normalized = legacy_enabled.strip().lower()
                     if normalized in ("0", "0.0", "false", "no", "off", ""):
@@ -1042,13 +1051,13 @@ def backfill_item_short_ids(db_path: str) -> None:
 
 
 def _backfill_schedule_instance_tokens(engine) -> None:
-    """persona_schedule の NULL INSTANCE_TOKEN に行一生トークンを採番する (冪等)。
+    """persona_schedule の NULL INSTANCE_TOKEN に行単位の固有トークンを採番する (再実行しても安全 / 冪等)。
 
-    W3 Codex 第三陣: 台帳冪等キー ``{schedule_id}:{instance_token}:{occurrence}``
-    の instance_token は行作成時に書き手が採番するが、列追加 (追加系 ALTER)
-    直後の既存行は NULL のまま。NULL 行は読み手が "legacy" として扱うため
+    W3 Codex 第三陣: 記録テーブル (execution_ledger) 冪等キー ``{schedule_id}:{instance_token}:{occurrence}``
+    の instance_token は行作成時に書き込み側が採番するが、列追加 (追加系 ALTER)
+    直後の既存行は NULL のまま。NULL 行は読み込み側が "legacy" として扱うため
     動作はするが、legacy 同士では SCHEDULE_ID 再利用の分離が効かない —
-    ここで一括採番して塞ぐ。randomblob(6) は SQLite が行ごとに評価するので
+    ここで一括採番して対処する。randomblob(6) は SQLite が行ごとに評価するので
     各行に異なる 12 hex 文字が入る。対象行が無ければ no-op なので起動ごとに
     無条件で呼んで問題ない。
     """
@@ -1080,7 +1089,7 @@ def _backfill_city_display_names(engine) -> None:
     移送元を DESCRIPTION にするのは、**チュートリアルで街の名前を入力した人の
     入力を落とさない**ため。DESCRIPTION が seed の説明文のままだった世界では
     表示名が一度だけ説明文になるが、それはマップ画面の編集で直せる (取り返しが
-    つく側の不都合を選ぶ)。まはー裁定 (2026-08-14) により DESCRIPTION 自体は
+    つく側の不都合を選ぶ)。まはーによる設計決定 (2026-08-14) により DESCRIPTION 自体は
     消さず両方に残す。
 
     DESCRIPTION も空の世界では CITY_SLUG を入れる (表示名が空でも UI は
@@ -1128,7 +1137,7 @@ def _backfill_day_plan_refs(engine) -> None:
     """persona_day_plan.slots_json のコマ ref を ``desire:N`` → ``task:N`` に統合する。
 
     参照アドレッシング統一 (Q2=A): 欲求とタスクは同一 short_id 空間なので、
-    prefix を task: に畳むだけで実体は変わらない。移行対象は構造化データのみで、
+    prefix を task: に統一するだけで実体は変わらない。移行対象は構造化データのみで、
     過去の自然文は触らない (reference_addressing.md §5)。冪等なので毎起動で呼んでも
     害はない (desire: を含む行だけを LIKE で拾って書き換える)。schema 変更を伴わない
     データ移行なので needs_migration では拾えず、起動時に無条件で呼ぶ。
@@ -1182,22 +1191,22 @@ def _backfill_desire_stage_normalization(engine) -> None:
 
     concept_consolidation.md P3c-0「stage を読み出し時導出から書き込み時刻印へ」の
     main DB 側移行。schema 変更を伴わないデータ移行なので needs_migration では
-    拾えず、起動ごとに無条件で呼んで問題ない (各ステップとも実行後は対象行が
+    拾えず、起動ごとに無条件で問題ない (各ステップとも実行後は対象行が
     残らないため冪等)。
 
     **順序 (a)→(b) は不変条件**: 先に parent_kind='note' を外すと、stage 導出の
     根拠 (parent_kind='note' → candidate) が消えて誤って adopted に刻まれる。
 
     (a) stage IS NULL の全行に derive_stage() 相当を CASE で刻印
-    (a2) stage='candidate' で帳簿無し (desire_state IS NULL) の行に帳簿を
-        バックフィルする — 帳簿カラム導入前に生まれた古い候補行が対象。
-        「stage=candidate ⇒ 帳簿を持つ」の不変条件 (create_task が新規行で
+    (a2) stage='candidate' で DB 記録無し (desire_state IS NULL) の行に DB 記録を
+        バックフィルする — 状態記録カラム導入前に生まれた古い候補行が対象。
+        「stage=candidate ⇒ DB 記録を持つ」の不変条件 (create_task が新規行で
         保証) を既存行にも揃える。鮮度の起点は既存の created_at (decay の
         フォールバックと同じ基準なので減衰挙動は変わらない)
     (b) parent_kind='note' の行を親なし (parent_kind/note_id を NULL) にする
     (c) note_type='desire' の Note 行と、それを参照する note_page/note_message/
         track_open_note を削除する (desire ノートは title と定型 description
-        しか持たない器 — 中身の候補 Task 自体は (a)(b) で既に正規化済み)
+        しか持たない入れ物 — 中身の候補 Task 自体は (a)(b) で既に正規化済み)
     """
     try:
         with engine.begin() as conn:
@@ -1219,7 +1228,7 @@ def _backfill_desire_stage_normalization(engine) -> None:
                     result_a.rowcount,
                 )
 
-            # (a2) 古い候補行への帳簿バックフィル (stage=candidate ⇒ 帳簿あり)
+            # (a2) 古い候補行への DB 記録バックフィル (stage=candidate ⇒ DB 記録あり)
             result_a2 = conn.execute(text("""
                 UPDATE persona_task SET
                     desire_state = 'fresh',
@@ -1299,7 +1308,7 @@ def _drop_empty_legacy_note_tables(engine) -> None:
     全ペルソナが一度は起動してこの移行を経るまで note テーブルの行はゼロに
     ならない (docs/handoff/2026-07-11_p3c_purpose_note_audit.md §0-6)。
 
-    本関数は「note が存在してかつ空」の時だけ4テーブルを DROP する冪等ステップ
+    本関数は「note が存在してかつ空」の時だけ4テーブルを DROP する再実行しても安全な (冪等) ステップ
     で、未移行データが残っている間は何もしない (models.py から Note 系クラスを
     削除したため、Base.metadata 経由の schema diff (_schema_diff/needs_migration)
     はこれらのテーブルの存在に気づかない — 明示的な DROP が必要)。
@@ -1370,7 +1379,7 @@ def _assign_initial_slot_numbers(engine) -> None:
 
 
 def _ensure_execution_ledger_tables(engine) -> None:
-    """実行台帳 2 テーブル (execution_ledger / execution_outbox) を軽量パスで揃える。
+    """実行記録テーブル 2 種 (execution_ledger / execution_outbox) を軽量パスで揃える。
 
     docs/intent/execution_ledger.md Phase 0。新規テーブルは needs_migration →
     try_additive_migration の汎用パス (missing_tables → CREATE TABLE) でも作られる
@@ -1391,7 +1400,7 @@ def _ensure_execution_ledger_tables(engine) -> None:
 
 
 def ensure_execution_ledger_tables(db_path: str) -> None:
-    """実行台帳テーブルの軽量シンクを単体で走らせるエントリポイント。"""
+    """実行記録テーブル (execution_ledger) の軽量シンクを単体で走らせるエントリポイント。"""
     engine = create_engine(f"sqlite:///{db_path}")
     try:
         _ensure_execution_ledger_tables(engine)
@@ -1403,7 +1412,7 @@ def _ensure_episode_inheritance_table(engine) -> None:
     """継承エッジ (episode_inheritance) を軽量パスで揃える。
 
     experience_structure.md §3.3 / 完了計画書 W13。新規テーブルは
-    needs_migration → try_additive_migration の汎用パスでも作られるが、実行台帳・
+    needs_migration → try_additive_migration の汎用パスでも作られるが、実行記録テーブル (execution_ledger)・
     Building Memory と同様「テーブル追加は素早く確実に適用したい」ため
     CREATE TABLE IF NOT EXISTS 相当の冪等な軽量シンク経路を別途持つ
     (schema_sync.ensure_table_columns_indexes に委譲)。既存 DB に対しては
@@ -1430,8 +1439,8 @@ def ensure_episode_inheritance_table(db_path: str) -> None:
 def _ensure_task_book_table(engine) -> None:
     """タスク帳 (task_book) を軽量パスで揃える。
 
-    autonomous_behavior_v3.md §4.1-2 (相手のある一件の台帳)。新規テーブルは
-    needs_migration → try_additive_migration の汎用パスでも作られるが、実行台帳・
+    autonomous_behavior_v3.md §4.1-2 (相手のある一件の記録テーブル)。新規テーブルは
+    needs_migration → try_additive_migration の汎用パスでも作られるが、実行記録テーブル (execution_ledger)・
     継承エッジと同様「テーブル追加は素早く確実に適用したい」ため
     CREATE TABLE IF NOT EXISTS 相当の冪等な軽量シンク経路を別途持つ
     (schema_sync.ensure_table_columns_indexes に委譲)。既存 DB に対しては
@@ -1474,7 +1483,7 @@ def _ensure_runtime_alerts_table(engine) -> None:
     """動作中の警告 (runtime_alerts) を軽量パスで揃える。
 
     docs/intent/runtime_alerts.md。新規テーブルは needs_migration →
-    try_additive_migration の汎用パスでも作られるが、実行台帳・タスク帳と同様
+    try_additive_migration の汎用パスでも作られるが、実行記録テーブル (execution_ledger)・タスク帳と同様
     「テーブル追加は素早く確実に適用したい」ため CREATE TABLE IF NOT EXISTS 相当の
     冪等な軽量シンク経路を別途持つ (schema_sync.ensure_table_columns_indexes に
     委譲: 未作成なら CREATE / 列不足なら ALTER / インデックス不足なら CREATE INDEX)。
@@ -1540,19 +1549,19 @@ def _migrate_deadline_tasks_to_task_book(engine) -> None:
     """締め切りつきタスク (persona_task) をタスク帳 (task_book) へ機械写しする。
 
     autonomous_behavior_v3.md §9-8「判断なしの機械写し」の中央 DB 側。統合タスク
-    テーブルのうち、v3 のタスク帳に席があるのは**期限のある生きた一件だけ**
+    テーブルのうち、v3 のタスク帳に登録対象として載るのは**期限のある生きた一件だけ**
     (§13.6「残る仕事は『締め切りの一件』だけ」)。写す条件はそれをそのまま書いた
     もの: ``due_at IS NOT NULL`` かつ ``status IN (pending, active, paused)``。
 
     **相手 (COUNTERPART) は NULL で入れる。** persona_task に相手を表す列は無く、
     'user' を既定にすると「ユーザーとの約束」という**存在しなかった事実**を発明
     することになる (捏造)。期限があるので §4.1-2 の合法形の三形②「期限つきの
-    自分だけの一件」に当たり、相手なしのまま正当に載る。副次的な効き目として、
+    自分だけの一件」に当たり、相手なしのまま正当に載る。副次的な効果として、
     完遂時の成果物参照の必須 (相手のある一件だけの縛り、§9-5) を偽って課さない。
 
     ``DUE_AT`` は epoch 秒の整数 (persona_task の ``due_at`` は DateTime なので
     変換する)。変換は **Python 側でローカルタイムとして** 行い、パースできない値の
-    行は落とす (NULL の DUE_AT で入れると相手も期限も無い不正な行になる)。
+    行は除外する (NULL の DUE_AT で入れると相手も期限も無い不正な行になる)。
 
     ⚠ **SQLite の ``strftime('%s', ...)`` は使えない** (2026-08-22 Codex 指摘 4)。
     あれは引数を UTC として解釈するが、``persona_task.due_at`` はタイムゾーンを
@@ -1564,7 +1573,7 @@ def _migrate_deadline_tasks_to_task_book(engine) -> None:
     naive の datetime に対する Python の ``timestamp()`` はローカル解釈なので、
     それがそのまま正しい変換になる。
 
-    冪等: ``IDEM_KEY = 'migration:persona_task:<id>'`` と
+    再実行しても安全 (冪等): ``IDEM_KEY = 'migration:persona_task:<id>'`` と
     ``uq_task_book_idem (PERSONA_ID, IDEM_KEY)`` の組で、二周目は
     ``WHERE NOT EXISTS`` に弾かれて 0 件。**写し元は無傷で残す** (v3 §9-8 ①)。
     """
@@ -1694,10 +1703,10 @@ def _ensure_feed_tables(engine) -> None:
 
     docs/intent/rss_feed_intake.md。新規テーブルは needs_migration →
     try_additive_migration の汎用パス (missing_tables → CREATE TABLE) でも作られる
-    が、実行台帳・Building Memory と同様「テーブル追加は素早く確実に適用したい」
-    ため冪等な軽量シンク経路を別途持つ。既存 DB へはテーブル追加 (購読 0 本で
+    が、実行記録テーブル (execution_ledger)・Building Memory と同様「テーブル追加は素早く確実に適用したい」
+    ため再実行しても安全な (冪等) 軽量シンク経路を別途持つ。既存 DB へはテーブル追加 (購読 0 本で
     無害) に加え、欠落列の補修・既存 NULL の既定値埋め (二十二巡目 Z3)・
-    重複修復・feed_item の AUTOINCREMENT 再構築・採番高水位の継承・一意
+    重複修復・feed_item の AUTOINCREMENT 再構築・採番の到達最大値 (high-water mark) の継承・一意
     index 補修で現行スキーマへ収束させる。
 
     全工程を**単一 transaction** で行う (二十一巡目 Y2)。以前は列補修を
@@ -1717,13 +1726,13 @@ def _ensure_feed_tables(engine) -> None:
     この機能の開発期の DB にのみ存在しうる。記事・カーソルは再取得で再生
     する消耗データなので、決定論の削除修復が安全。重複を例外で表明して
     migration を止めると Web UI が起動できず、「UI から削除して再実行」の
-    案内自体が実行不能になる (2026-08-03 裁定)。
+    案内自体が実行不能になる (2026-08-03 設計決定)。
 
     修復後の index 作成失敗は migration 失敗として例外で表明する (続行
     しない) — 修復済みの DB で作成が失敗する正当な理由は無い。index 無しで
     走ると add_subscription の IntegrityError 収束 (同時 POST の
-    get-or-create) が効かず、重複購読を黙って作る。一時ロック等の一過性の
-    失敗も、握り潰すのではなく migration の再実行で解決するのが正しい。
+    get-or-create) が効かず、エラーを出さずに重複購読を作ってしまう。一時ロック等の一過性の
+    失敗も、無視するのではなく migration の再実行で解決するのが正しい。
     """
     from database.models import (
         FeedFixtureConfig,
@@ -1762,8 +1771,8 @@ def _ensure_feed_tables(engine) -> None:
             # 付きのため、重複が残っていると再構築のコピー INSERT が
             # IntegrityError になる (関数 docstring 参照)
             _rebuild_feed_item_with_autoincrement(conn)
-            # 採番の高水位をカーソルから継承する (二十一巡目 Y1)。再構築の
-            # 有無に関わらず毎回検査する冪等な補修 — 過去に低く戻った
+            # 採番の到達最大値 (high-water mark) をカーソルから継承する (二十一巡目 Y1)。再構築の
+            # 有無に関わらず毎回検査する再実行しても安全な (冪等) 補修 — 過去に低く戻った
             # sequence もここで治る
             _bump_feed_item_sequence(conn)
             conn.execute(text(
@@ -1873,7 +1882,7 @@ def _backfill_feed_null_columns(conn) -> None:
             if count:
                 repaired.append(f"{table.name}.{col.name} = {count} 行")
     if repaired:
-        # 黙って直さない: どの列を何行埋めたか表明する
+        # サイレントに直さない: どの列を何行埋めたか明示する
         logging.warning(
             "フィード表の NOT NULL 列に残っていた NULL をモデル既定値で"
             "埋めました: %s", " / ".join(repaired),
@@ -1881,16 +1890,16 @@ def _backfill_feed_null_columns(conn) -> None:
 
 
 def _bump_feed_item_sequence(conn, extra_high: int = 0) -> None:
-    """feed_item の採番 (sqlite_sequence) を配送カーソルの高水位以上へ進める。
+    """feed_item の採番 (sqlite_sequence) を配信カーソルの到達最大値 (high-water mark) 以上へ進める。
 
-    配送カーソル (FeedReadCursor.LAST_ITEM_ID) の座標系は「過去に採番された
+    配信カーソル (FeedReadCursor.LAST_ITEM_ID) の座標系は「過去に採番された
     どの id も再利用されない」が前提だが、剪定・購読削除は最大 id の行を普通に
-    消すため、**現存行だけからは剪定済みの高水位を復元できない**。再構築や
+    消すため、**現存行だけからは剪定済みの到達最大値 (high-water mark) を復元できない**。再構築や
     全書換のコピーで sqlite_sequence が「現存行の最大 id」まで戻ると、剪定済み
     の高 id を指すカーソルより小さい id が新規記事に振られ、`id > LAST_ITEM_ID`
-    の配送から永久に漏れる (空表なら採番が 1 から再開して非再利用も崩れる —
+    の配信から永久に漏れる (空表なら採番が 1 から再開して非再利用も崩れる —
     二十一巡目 Y1)。現存 feed_item.id の最大・全カーソルの LAST_ITEM_ID の
-    最大・既存 sequence 値・呼び出し元が知る追加の高水位 (extra_high、全書換の
+    最大・既存 sequence 値・呼び出し元が知る追加の到達最大値 (extra_high、全書換の
     ソース側 sequence 値) の最大まで明示的に進める。下げる方向には触らない。
     """
     if conn.execute(text(
@@ -1944,13 +1953,13 @@ def _repair_duplicate_feed_rows(conn) -> None:
 
     - feed_subscription: 同一 (FIXTURE_ID, FEED_URL) は最古の 1 行
       (rowid 最小) を残して後発を削除。従属する feed_item /
-      feed_read_cursor も同一 transaction で道連れ削除。
+      feed_read_cursor も同一 transaction で連動削除。
     - feed_item: 同一 (SUBSCRIPTION_ID, GUID) は rowid 最小を残す。
     - feed_read_cursor: 同一 (PERSONA_ID, SUBSCRIPTION_ID) は既読が
       最も進んだ行 (LAST_ITEM_ID 最大、同値なら rowid 最小) を残す —
-      巻き戻すと配送済み記事の重複配送になるため。
+      巻き戻すと配信済み記事が重複配信されるため。
 
-    何行消したかは WARNING ログで表明する (黙って消さない)。
+    何行消したかは WARNING ログで出力する (サイレントに消さない)。
     """
     # 後発の重複購読 (rowid 最小でない行) を特定する述語
     loser_subs = (
@@ -1991,15 +2000,15 @@ def _repair_duplicate_feed_rows(conn) -> None:
 
 
 def _rebuild_feed_item_with_autoincrement(conn) -> None:
-    """feed_item テーブルに AUTOINCREMENT が無ければ再構築して付与する (冪等)。
+    """feed_item テーブルに AUTOINCREMENT が無ければ再構築して付与する (再実行しても安全 / 冪等)。
 
-    FeedItem.id は配送カーソル (FeedReadCursor.LAST_ITEM_ID より新しいか) と
+    FeedItem.id は配信カーソル (FeedReadCursor.LAST_ITEM_ID より新しいか) と
     剪定の id 上限ガードの座標で、「一度使った id は再利用されない」単調性が
     前提。素の INTEGER PRIMARY KEY (rowid の別名) は最大 id の行を削除すると
     次の INSERT が同じ id を再利用する — 剪定は published 順で残す行を選ぶため
     最大 id の行 (newest-first 初回取り込みの最古記事) を普通に消すし、購読
     削除も記事を丸ごと消す。再利用が起きるとカーソルより小さい id の新着が
-    永久に配送から漏れる (二十巡目 V1)。
+    永久に配信から漏れる (二十巡目 V1)。
 
     models.py は sqlite_autoincrement で新規 CREATE に AUTOINCREMENT を出すが
     (全書換 migration の Base.metadata.create_all 経路も同じ定義で作る)、
@@ -2008,8 +2017,8 @@ def _rebuild_feed_item_with_autoincrement(conn) -> None:
     本機能は未リリースで対象は開発期 dev DB のみ。呼び出し元
     (_ensure_feed_tables) の同一 transaction 内で行い、失敗すれば丸ごと
     rollback する。行と id は保存される。コピー INSERT が進める
-    sqlite_sequence は「現存行の最大 id」まで — 剪定済みの高 id を指す配送
-    カーソルには届かないため、直後に _bump_feed_item_sequence が高水位を
+    sqlite_sequence は「現存行の最大 id」まで — 剪定済みの高 id を指す配信
+    カーソルには届かないため、直後に _bump_feed_item_sequence が到達最大値 (high-water mark) を
     継承する (二十一巡目 Y1)。
 
     順序の前提: _repair_duplicate_feed_rows の**後**に呼ぶこと — 新テーブルは
@@ -2066,7 +2075,7 @@ def _rebuild_feed_item_with_autoincrement(conn) -> None:
         f'WHERE NOT ({required_pred})'
     )).scalar() or 0
     if skipped:
-        # 黙って間引かない: 何行をコピー対象から外したか表明する
+        # サイレントに除外しない: 何行をコピー対象から外したか明示する
         logging.warning(
             "feed_item の AUTOINCREMENT 再構築で、必須キーが NULL の %d 行を"
             "コピー対象から除外しました (既定値で救えない修復不能行)",
@@ -2078,7 +2087,7 @@ def _rebuild_feed_item_with_autoincrement(conn) -> None:
         f'WHERE {required_pred}'
     ))
     # DROP は旧テーブルに付いていた index (idx_feed_item_sub / 補修済みの
-    # uq_feed_item_sub_guid) も道連れに消す — 新テーブル側へここで作り直す
+    # uq_feed_item_sub_guid) も連動して削除する — 新テーブル側へここで作り直す
     # (uq index は直後の _ensure_feed_tables の補修が立てる)
     conn.execute(text('DROP TABLE feed_item_pre_autoinc'))
     conn.execute(text(
@@ -2115,16 +2124,16 @@ def _feed_not_null_backfill_sql(column, dialect) -> "str | None":
 
 
 def _inherit_feed_item_sequence_high_water(source_engine, target_engine) -> None:
-    """全書換 migration 後、feed_item の採番高水位をソース DB から継承する。
+    """全書換 migration 後、feed_item の採番の到達最大値 (high-water mark) をソース DB から継承する。
 
     全書換は新 DB (Base.metadata.create_all) を作ってから行をコピーするため、
     sqlite_sequence は「コピーされた行の最大 id」までしか進まない。剪定済みの
-    高 id を指す配送カーソル (FeedReadCursor.LAST_ITEM_ID) がそれを上回って
+    高 id を指す配信カーソル (FeedReadCursor.LAST_ITEM_ID) がそれを上回って
     いると、新規記事がカーソル未満の id で採番され `id > LAST_ITEM_ID` の
-    配送から永久に漏れる (二十一巡目 Y1 — 理由の詳細は
+    配信から永久に漏れる (二十一巡目 Y1 — 理由の詳細は
     _bump_feed_item_sequence の docstring)。コピー後のターゲット側で、現存
     最大 id・カーソル最大値に加え、ソース側 sqlite_sequence の値 (剪定前の
-    真の高水位を含む) 以上へ明示的に進める。
+    真の到達最大値を含む) 以上へ明示的に進める。
     """
     src_seq = 0
     with source_engine.connect() as conn:
@@ -2142,12 +2151,12 @@ def _inherit_feed_item_sequence_high_water(source_engine, target_engine) -> None
 # _feed_copy_filter_select が生成する SQL の参照するキー列 (自表側) に加え、
 # コピーが意味を保つために欠けてはならない必須コピーキー列。部分スキーマの
 # 野生 DB でこれらが欠けていると、生成した SQL 自体が "no such column" で
-# 落ちるか、コピー結果が意味を失う。呼び出し元は生成前に
+# エラーになるか、コピー結果が意味を失う。呼び出し元は生成前に
 # _feed_copy_missing_key_columns で実列を検査する (二十二巡目 Z1)。
 #
 # feed_item の id はフィルタ SQL には現れないが必須コピーキー (二十三巡目
 # AA2): id 列の無い表をコピーすると INSERT の自動採番で id が振り直され、
-# 剪定済みの旧 id を指しうる配送カーソル (FeedReadCursor.LAST_ITEM_ID) の
+# 剪定済みの旧 id を指しうる配信カーソル (FeedReadCursor.LAST_ITEM_ID) の
 # 座標系が壊れる。旧 id → 新 id の決定的な移送は実装しない — models.py は
 # feed_item を常に id 付きで CREATE するため id 列の無い表はこのコード系譜
 # から生まれ得ず、万一の野生 DB への防衛は明示停止 (行があれば移行エラー、
@@ -2246,21 +2255,21 @@ def _feed_copy_filter_select(table_name: str, *, source_inspector, dialect):
 
     ソース = バックアップ DB は読み取り専用のまま、コピーされる行だけを
     起動時修復 (_repair_duplicate_feed_rows) と同じ決定論規則で選ぶ
-    (孤児の子行の扱いだけ修復より厳しい — 修復は残す、コピーは落とす。
+    (孤児の子行の扱いだけ修復より厳しい — 修復では残し、コピーでは除外する。
     下の docstring 末尾参照):
 
     - feed_subscription: 同一 (FIXTURE_ID, FEED_URL) は最古 (rowid 最小) のみ。
       FEED_URL は保存時に正規化済み (FeedManager._normalize_feed_url) なので
       格納値どおりの比較でよい — 一意 index (uq_feed_sub_fixture_url) も
-      格納値に対して立つため、index が通す行を余分に落とさない。
+      格納値に対して立つため、index が通す行を余分に除外しない。
     - feed_item: 勝者購読に親を持つ行に限定し、同一
       (SUBSCRIPTION_ID, GUID) は rowid 最小のみ。
     - feed_read_cursor: 勝者購読に親を持つ行に限定し、同一 (PERSONA_ID,
       SUBSCRIPTION_ID) は既読が最も進んだ行 (LAST_ITEM_ID 最大、同値なら
-      rowid 最小) のみ — 巻き戻すと配送済み記事の重複配送になるため。
-      LAST_ITEM_ID の大小比較は COALESCE でモデル既定値 (0) に落として
+      rowid 最小) のみ — 巻き戻すと配信済み記事が重複配信されるため。
+      LAST_ITEM_ID の大小比較は COALESCE でモデル既定値 (0) に補完して
       から行う — NULL のままだと比較が NULL になり、重複がどちらも
-    「敗者にならず」に両方コピーされて unique 制約で落ちる。
+    「敗者にならず」に両方コピーされて unique 制約違反で失敗する。
 
     NULL の扱い (二十二巡目 Z2 — nullable の旧形テーブルへの防衛):
 
@@ -2270,8 +2279,8 @@ def _feed_copy_filter_select(table_name: str, *, source_inspector, dialect):
     - 安全な既定値の無い NOT NULL 列 (SUBSCRIPTION_ID / GUID / PERSONA_ID
       等の参照キー) が NULL の行は WHERE でスキップする — 修復不能な
       消耗データで、素通しすると新スキーマの NOT NULL で migration 全体が
-      落ちる。キー NULL の購読はコピーされないため、その購読を親に持つ
-      子行も勝者述語のキー非 NULL 条件で道連れに除外する (孤児を新 DB へ
+      失敗する。キー NULL の購読はコピーされないため、その購読を親に持つ
+      子行も勝者述語のキー非 NULL 条件で連動して除外する (孤児を新 DB へ
       持ち込まない)。除外件数は呼び出し側が WARNING で表明する。
 
     敗者購読の記事・健康状態 (失敗回数等) を勝者へマージすることはしない —
@@ -2281,7 +2290,7 @@ def _feed_copy_filter_select(table_name: str, *, source_inspector, dialect):
     子表 (feed_item / feed_read_cursor) のコピーは「勝者購読への EXISTS」で
     限定する — 敗者を除外する NOT IN 形だと、親購読が存在しない子行 (孤児)
     を素通しし、親表が空のときは述語が常に真になって全子行が通ってしまう
-    (十二巡目 Q1)。孤児の子行は新 DB でも永遠に不活性 (取得・配送・UI の
+    (十二巡目 Q1)。孤児の子行は新 DB でも永遠に不活性 (取得・配信・UI の
     どの経路も購読 join で到達しない) なので、コピーしない。同じ理由で
     購読表が無い・購読表がキー列を欠く部分スキーマの野生 DB では子行を
     一切コピーしない — 親が存在しえない以上、全行が孤児確定のため
@@ -2292,7 +2301,7 @@ def _feed_copy_filter_select(table_name: str, *, source_inspector, dialect):
     """
     if table_name not in _FEED_COPY_KEY_COLUMNS:
         return None
-    # 参照キーが NULL の行を落とす述語 (Z2)。キー列は呼び出し元が実在を
+    # 参照キーが NULL の行を除外する述語 (Z2)。キー列は呼び出し元が実在を
     # 確認済みだが、モデル改定で必須列が増えた場合に備え実在列に絞る。
     # 生成は AUTOINCREMENT 再構築コピー (AA1) と共通のヘルパで行う
     existing = {c["name"] for c in source_inspector.get_columns(table_name)}
@@ -2378,7 +2387,7 @@ def ensure_feed_tables(db_path: str) -> None:
 
 
 def _backfill_session_anchors(engine) -> None:
-    """AI.METABOLISM_ANCHORS (単一 JSON) → session_anchor 行分離の移行 (冪等)。
+    """AI.METABOLISM_ANCHORS (単一 JSON) → session_anchor 行分離の移行 (再実行しても安全 / 冪等)。
 
     beat_execution_context.md §3.1 / SEA 監査 S8。旧列の JSON
     ``{model_key: {anchor_id, updated_at(iso), ttl_seconds?}}`` を 1 行 =
@@ -2387,7 +2396,7 @@ def _backfill_session_anchors(engine) -> None:
     - **既に session_anchor に行がある (persona, model) は上書きしない**
       (INSERT OR IGNORE — 新形式が正)。
     - 変換に成功した persona の AI.METABOLISM_ANCHORS は NULL にする
-      (旧経路の読み口は撤去済みで、旧データを残すと二重の真実になる)。
+      (旧経路の読み取り処理は撤去済みで、旧データを残すとデータの二重管理になる)。
       JSON が壊れている場合も NULL 化する (anchor はキャッシュ状態で損失許容 —
       最悪でも次の会話が一度コールドになるだけ)。
     - schema 変更を伴わないデータ移行なので needs_migration では拾えず、
@@ -2476,7 +2485,7 @@ def backfill_session_anchors(db_path: str) -> None:
 
 
 def _backfill_session_head_snapshots(engine) -> None:
-    """line_head_snapshot → session_head_snapshot の (persona, model) キー化移行 (冪等)。
+    """line_head_snapshot → session_head_snapshot の (persona, model) キー化移行 (再実行しても安全 / 冪等)。
 
     beat_execution_context.md §3.1 (§6-3b)。旧テーブルはキー (PERSONA_ID, LINE_ID)
     で LINE_ID は実質常に 'main'。新テーブルは PK=(PERSONA_ID, MODEL_KEY)。規則:
@@ -2490,12 +2499,12 @@ def _backfill_session_head_snapshots(engine) -> None:
       LINE_ID='main' の行を優先、無ければ UPDATED_AT 最新。
     - **既に session_head_snapshot に行がある (persona, model) は上書きしない**
       (INSERT OR IGNORE — 新形式が正)。
-    - 旧テーブルの行は残す (読み口は store から撤去済みで害がない。テーブル
+    - 旧テーブルの行は残す (読み取り経路は store から撤去済みで害がない。テーブル
       DROP ごと後続の掃除 wave で行う)。schema 変更を伴わないデータ移行なので
       needs_migration では拾えず、起動時に無条件で呼ぶ (対象が無ければ no-op)。
     """
     try:
-        # テーブル存在の軽量シンク (呼び出し順への依存を消す。冪等)。
+        # テーブル存在の軽量シンク (呼び出し順への依存を消す。再実行しても安全 / 冪等)。
         from database.schema_sync import ensure_table_columns_indexes
         from database.models import SessionHeadSnapshot
         ensure_table_columns_indexes(engine, SessionHeadSnapshot.__table__)
@@ -2579,7 +2588,7 @@ def _backfill_session_head_snapshots(engine) -> None:
                 inserted += result.rowcount if result.rowcount and result.rowcount > 0 else 0
 
             # 旧テーブルの行は DROP まで残るため毎起動ここを通る。実際に新規行を
-            # 書いた起動だけ info、以降の no-op 起動は debug に落とす。
+            # 書いた起動だけ info、以降の no-op 起動は debug レベルに下げる。
             log = logging.info if (inserted or skipped) else logging.debug
             log(
                 "session_head_snapshot バックフィル: 旧 %d 行 → %d Session 行を移行"
@@ -2607,7 +2616,7 @@ def _ensure_active_occupancy_unique(engine) -> None:
     「AIID ごとに EXIT_TIMESTAMP IS NULL は高々 1 行」を DB 制約にする。
     重複行がある状態で index を作ると CREATE が失敗するため、**修復が先**。
     index はモデル metadata に載せない設計 (理由は database/occupancy_repair.py
-    冒頭) なので、全書換 migration 後もここが再作成する。冪等・毎起動呼び出し。
+    冒頭) なので、全書換 migration 後もここが再作成する。再実行しても安全 (冪等) で、毎起動時に呼び出す。
     """
     try:
         from database.occupancy_repair import (

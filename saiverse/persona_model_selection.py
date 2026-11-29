@@ -70,8 +70,8 @@ TIER_LIGHTWEIGHT = "lightweight"
 REASON_MISSING = "missing"          # 設定ファイルが無い
 REASON_UNREACHABLE = "unreachable"  # 設定ファイルはあるが接続を作れない
 
-#: 使えないモデルを指すペルソナに入れておく文脈長 (どこでも使われない値だが、
-#: 未設定で 0 にすると窓の計算の退避先が崩れるので、既定と同じ値にしておく)。
+#: 使えないモデルを指すペルソナに入れておくコンテキスト長 (どこでも使われない値だが、
+#: 未設定で 0 にするとコンテキストウィンドウ計算のフォールバック先が崩れるので、既定と同じ値にしておく)。
 _UNDEFINED_CONTEXT_LENGTH = 120000
 
 _ROLE_BY_ENV_KEY: Dict[str, str] = {env_key: role for role, env_key in MODEL_ROLES.items()}
@@ -161,7 +161,7 @@ def resolve_speaking_model(
 def speaking_model_definition(
     choice: SpeakingModelChoice,
 ) -> Tuple[SpeakingModelChoice, str, int]:
-    """決めたモデルのプロバイダと文脈長を返す。
+    """決めたモデルのプロバイダとコンテキスト長を返す。
 
     決めたあとで読み直しにより定義が消えていたら、使えないと決め直して返す。
     使えないモデルのプロバイダは空文字。
@@ -198,7 +198,7 @@ def live_model_override(host: Any) -> Tuple[Optional[str], Dict[str, Any]]:
 def initial_speaking_model(
     host: Any, *, persona_default: Optional[str] = None,
 ) -> Tuple[SpeakingModelChoice, str, int, Dict[str, Any]]:
-    """いまの設定から決めたモデル・プロバイダ・文脈長・一時上書きのパラメータ。"""
+    """いまの設定から決めたモデル・プロバイダ・コンテキスト長・一時上書きのパラメータ。"""
     override, overrides = live_model_override(host)
     choice = resolve_speaking_model(
         override=override,
@@ -335,8 +335,8 @@ def _unswitched(persona: Any, name: Optional[str] = None) -> UnswitchedPersona:
 
 
 def _invalidate_cold_sweep() -> None:
-    # 記憶の整理の見張りは「前回と同じ状態なら結果も同じ」で素通しする。モデルを
-    # 選び直しても行が動かないと再試行されないので、記録を捨てる。
+    # 記憶整理の定期監視ワーカー (cold_precompaction) は「前回と同じ状態なら結果も同じ」で素通しする。
+    # モデルを選び直しても行が動かないと再試行されないので、記録を捨てる。
     from sea.session_lifecycle import invalidate_cold_sweep_fingerprints
 
     invalidate_cold_sweep_fingerprints()
@@ -595,7 +595,7 @@ def rejected_override_message(model: str, reason: str) -> str:
     """チャット画面のモデル一時上書きに使えない名前を断るときの知らせ。
 
     一時上書きは全ペルソナの標準モデルを一度に置き換えるので、反射判断専用の宛先を
-    受け付けると全員がその場で話せなくなる。保存の関所と同じ判定で断る。
+    受け付けると全員がその場で話せなくなる。保存時の検証処理と同じ判定で断る。
     """
     if reason == SAVE_REJECT_DESTINATION:
         return (
@@ -615,8 +615,8 @@ def override_missing_message(model: str) -> str:
 def override_unusable_message(model: str, reason: str) -> str:
     """いま入っているチャット画面のモデル一時上書きが使えないときの、画面の警告。
 
-    入口の関所 (:func:`rejected_override_message`) と同じ判定
-    (:func:`save_rejection_reason`) から引く。関所ができる前に入った値や、
+    入口の検証処理 (:func:`rejected_override_message`) と同じ判定
+    (:func:`save_rejection_reason`) から引く。この検証処理ができる前に入った値や、
     前のプロセスから引き継いだ値は入口を通っていないので、ここで拾う。
     """
     if reason == SAVE_REJECT_DESTINATION:
@@ -784,7 +784,7 @@ class ReplyModelBinding:
       代わりのモデルへは回さない。
 
     返事の中への伝え方: ``state["_model_binding"]``、``PulseContext.model_binding``
-    (スペルが別スレッドで走っても届く)、:func:`reply_binding_scope` の文脈変数
+    (スペルが別スレッドで走っても届く)、:func:`reply_binding_scope` のコンテキスト変数
     (同じスレッドで呼ばれる返事の後片付け、例えば記憶の整理にも届く)。
     """
 

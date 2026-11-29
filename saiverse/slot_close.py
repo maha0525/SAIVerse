@@ -16,11 +16,11 @@
 
 発火点は :func:`sea.work_session.run_work_session` の ``close_hook`` (Beat
 ロック内・セッションの messages と model がそのまま = 直前コールの prefix
-cache が熱い。sluice と同じ理由でこの瞬間に置く)。
+cache が有効。Sluice (記憶抽出) と同じ理由でこの瞬間に置く)。
 
 **v1 スコープ**: 締めコールを持つのは作業セッション系コマのみ。軽い一手コマ
 (出かける/自室で過ごす) は Pulse 記録が SAIMemory に残り、あらすじ→関与タグは
-代謝側 (entity_extractor B2 相乗り、別途) の担当 — コマごとの LLM コスト倍化を
+代謝側 (entity_extractor B2 処理への便乗、別途) の担当 — コマごとの LLM コスト倍化を
 避けるため、v1 では締めコールを足さない。
 
 失敗の扱い: 締めの一手の失敗 (LLM/パース/保存) はコマの完了自体を壊さない
@@ -207,12 +207,12 @@ def _build_close_prompt(
 ) -> str:
     """締めプロンプトの本文 (タグ無し)。
 
-    送る列には role=system のシステム通知として足す — 送り先のモデルに合わせた
+    送信メッセージ列には role=system のシステム通知として追加する — 送り先のモデルに合わせた
     変換はクライアント層が行う (docs/intent/system_notice_delivery.md)。
 
-    経験値ノートの意義説明は experience_ledger.md §4 の定義の短い写し。
-    接地条件 (直前の実体験に基づく・実際にやったこと以外を書かない) と
-    充填の禁忌 (空 note は正常) を明記する。
+    経験値ノートの意義説明は experience_ledger.md §4 の定義の抜粋。
+    事実根拠の条件 (直前の実体験に基づき、実際にやったこと以外を書かない) と
+    穴埋め禁止 (空 note は正常) を明記する。
     """
     kind = str(slot.get("kind") or "").strip() or "(不明)"
     ref = str(slot.get("ref") or "").strip()
@@ -269,10 +269,10 @@ def run_slot_close(
     slot: Dict[str, Any],
     index: int,
 ) -> str:
-    """コマ締めの一手を実行する (帰属 + 経験値ノート、構造化出力 1 コール)。
+    """コマ締め処理を実行する (帰属 + 経験値ノート、構造化出力 1 コール)。
 
-    ``close_ctx`` は :class:`sea.work_session.SessionCloseContext`。失敗は
-    raise せず WARNING に落とす (呼び出し側の hook 隔離と二重の安全)。
+    ``close_ctx`` は :class:`sea.work_session.SessionCloseContext`。失敗時は
+    raise せず WARNING 出力にとどめる (呼び出し側の hook 隔離と二重の安全)。
 
     Returns:
         締めの結果 (CLOSE_OUTCOME_*)。呼び出し側 (make_close_hook) が slot の
@@ -304,7 +304,7 @@ def run_slot_close(
         final = (close_ctx.final_continuation or "").strip()
         if final:
             # スペルループは最終応答 (spell 無し) を messages に積まないため、
-            # 締めコールの文脈にはここで積む (prefix 連続性の維持)。
+            # 締めコールのコンテキストにはここで追加する (prefix 連続性の維持)。
             final_msg: Dict[str, Any] = {"role": "assistant", "content": final}
             # 記録に保存した締めの発言と同じ分け方を載せる (保存した本文は
             # strip 前なので、外側の空白だけの違いを合わせる関数で照合する)。

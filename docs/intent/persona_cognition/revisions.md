@@ -58,7 +58,7 @@ v0.34 の動作観察で、メタ判断 Pulse の `judge` ノードが `fetch_tr
 
 #### 1. wait_response Track の自動 pause タイマー
 
-「`post_complete_behavior=='wait_response'` 全般」を対象に、N 分 idle で自動 pending 落とし + メタ判断 Pulse 発火する機構を追加。
+「`post_complete_behavior=='wait_response'` 全般」を対象に、N 分 idle で自動で pending に戻し、メタ判断 Pulse を発火する機構を追加。
 
 - ペルソナ別設定 `AI.USER_CONV_TIMEOUT_MINUTES` (Integer, NULL=既定値 30 分)。軽量モデルと重量級モデルで「自然な対話の間」が違うため環境変数ではなくペルソナ別。
 - TrackManager に `wait_response_timeout_provider` (= `track -> (minutes, last_msg_time)?`) と `wait_response_timeout_callback` (= `(persona_id, track_id) -> None`) を注入し、SAIVerseManager が両者を実装。Handler 解決 / AI 行参照 / SAIMemory 参照は SAIVerseManager 側のみ、TrackManager は EventScheduler への push と再評価ロジックだけを持つ。
@@ -78,7 +78,7 @@ v0.34 の動作観察で、メタ判断 Pulse の `judge` ノードが `fetch_tr
 #### 設計判断
 
 - ペルソナがメタ判断 spell で user_conversation Track を `track_activate` する経路は塞がない (= 「自分から話しかける」未来拡張のため)。あくまで **activate された後の脱出経路** を作る方針。
-- タイムアウト発火時の挙動は **pending 落とし + メタ判断発火**。単に pending に落とすだけだと自律稼働再開のトリガが無い。タイムアウト = 「今この Track が終わったので次を判断すべき」という能動的状態変化、と解釈。
+- タイムアウト発火時の挙動は **pending への遷移 + メタ判断発火**。単に pending に戻すだけだと自律稼働再開のトリガが無い。タイムアウト = 「今この Track が終わったので次を判断すべき」という能動的状態変化、と解釈。
 - 対象 Track は wait_response 全般 (Track 種別ハードコードでなく属性ベース)。将来の他応答待ち型 Track も自動カバー。
 
 #### 実装
@@ -94,7 +94,7 @@ v0.34 の動作観察で、メタ判断 Pulse の `judge` ノードが `fetch_tr
   - `frontend/src/components/memory/TracksViewer.tsx` で表示行追加 + 相対時刻ヘルパ
   - `builtin_data/tools/track_list.py` で出力 JSON に `last_message_at` / `last_message_relative` 追加
   - `frontend/src/components/SettingsModal.tsx` に「応答待ち Track 自動 pause 閾値」入力 UI 追加
-  - `manager/admin.py` / `saiverse/saiverse_manager.py` の `update_ai` シグネチャに `user_conv_timeout_minutes` 追加 (0/負値 → NULL = 既定値運用に倒す)
+  - `manager/admin.py` / `saiverse/saiverse_manager.py` の `update_ai` シグネチャに `user_conv_timeout_minutes` 追加 (0/負値 → NULL = 既定値運用にフォールバックする)
 - テスト: `tests/test_track_manager.py` に wait_response timeout 用ケース 6 件追加 (schedule / no-op / cancel-on-pause / cancel-on-other-activate / fire+callback / re-schedule-when-not-idle-enough)
 
 ---
@@ -300,7 +300,7 @@ API 露出 (`api/routes/people/tracks.py:57-58`) は実装済みだが、**書�
 | 項目 | 担当 Phase | 状態 |
 |------|-----------|------|
 | 起動時の識別子発行 (call_id 等) | Phase 5 | 🔲 |
-| 完了時に Track にイベントメッセージとして配送 (Track 不在なら Alert) | Phase 5 | 🔲 |
+| 完了時に Track にイベントメッセージとして送信・反映 (Track 不在なら Alert) | Phase 5 | 🔲 |
 | timeout 自体もイベントメッセージ化 | Phase 5 | 🔲 |
 | 並列起動 (3 つ同時投げ等) サポート | Phase 5 | 🔲 |
 | 個別ツール (Kitchen / MCP / dispatch / X 等) の汎用基盤への移植 | 別タスク | 🔲 |
@@ -649,7 +649,7 @@ handoff_2026-05-08.md で計画した作業 1 / 1.5 / 2 を一括実装。Phase 
 
 - `tests/test_response_schema_source.py` 6 件 (spell:解決、未知/空、不正形式)
 - `tests/test_pre_spells_dynamic_args.py` 8 件 (no_args パターン、decider 呼出、混在エントリ)
-- `tests/test_upgrade_handlers_legacy_selected_playbook.py` 9 件 (変換、追加、空、null、冪等、他ペルソナ非干渉、HANDLERS 登録)
+- `tests/test_upgrade_handlers_legacy_selected_playbook.py` 9 件 (変換、追加、空、null、再実行しても安全 (冪等)、他ペルソナ非干渉、HANDLERS 登録)
 - 計 23 件追加。全パス
 - tests/ 全体: 759 件パス (既知 flaky `test_gemini_client_generate_stream` 1 件は単独実行で確認 OK)
 
@@ -865,7 +865,7 @@ v0.24 で起動した `/run_playbook` Spell の MVP 制約 2 つを解消する�
 
 **旧 `call_playbook` ツールとの関係**:
 
-- 旧 `call_playbook` (meta_exec_speak 経由の間接実行) は **2026-08-17 に `meta_exec_speak` ごと撤去** (どこからも起動されない残置物であることを全経路の走査で確認 — Playbook のツールノード / `available_tools` / spell / 旧ツール割り当てテーブル / realtime binding / Python 直接呼び出しのいずれにも参照なし。まはー裁定)
+- 旧 `call_playbook` (meta_exec_speak 経由の間接実行) は **2026-08-17 に `meta_exec_speak` ごと撤去** (どこからも起動されない残置物であることを全経路の走査で確認 — Playbook のツールノード / `available_tools` / spell / 旧ツール割り当てテーブル / realtime binding / Python 直接呼び出しのいずれにも参照なし。まはーの設計決定)
 - `/run_playbook` が実機定着して既存 Playbook の Spell 利用が広まったら廃止検討
 
 ### v0.23 (2026-05-01) — 段階 4-C 完了: 既存 Playbook を line メタデータベースに一括翻訳
@@ -1102,7 +1102,7 @@ DB 上の Playbook は 48 → 43 件。
 - `_store_memory` (sea/runtime.py) は当面、列とタグ (`metadata.tags` の `"pulse:{uuid}"`) の両方に書き込む (互換維持)。読み出し経路が全部カラム参照に移行したらタグ書き込みは廃止予定
 - `add_message` (sai_memory/memory/storage.py) と `_append_message` (saiverse_memory/adapter.py) に `pulse_id` 引数を追加
 - `_promote_meta_judgment_in_pulse` の SQL を `pulse_id = ?` の INDEX 付き直接 WHERE に書き換え (旧 json_each 線形スキャンから O(log N) へ)
-- `_backfill_messages_pulse_id` で既存行の pulse_id をタグから抽出して埋める (起動時 1 回、べき等)
+- `_backfill_messages_pulse_id` で既存行の pulse_id をタグから抽出して埋める (起動時 1 回、再実行しても安全 (冪等))
 
 **改訂理由**:
 
@@ -1112,15 +1112,15 @@ Phase 2 実装直後の実機検証で `_promote_meta_judgment_in_pulse` が `Op
 
 メタ判断ログ機構 (Phase 2) が動き始める前に基盤を固める判断。`pulse_logs` テーブルが既に pulse_id カラムを持っているため、整合性も同時に取れた。
 
-### v0.16 (2026-04-30) — メタ判断 Pulse の per-persona 直列化 + メタ判断ログ機構の運用
+### v0.16 (2026-04-30) — メタ判断 Pulse の per-persona 排他制御（直列実行） + メタ判断ログ機構の運用
 
-**確定事項 (Part 1: 直列化)**:
+**確定事項 (Part 1: 排他制御（直列実行）)**:
 
 - 同一ペルソナのメタ判断 Pulse は同時 1 本に制限する。`MetaLayer` が persona_id ごとの `threading.Lock` を保持し、`on_track_alert` / `on_periodic_tick` の両入口で取得待ちする
 - 競合時は **wait** で確定 (skip しない)。理由: alert を skip すると即応イベントを取りこぼし、定期 tick を skip するとメインキャッシュ TTL 切れを誘発する
 - 別ペルソナ同士は Lock が独立しているため並列実行可能 (per-persona 粒度)
 - chat thread のブロックは一時的に許容。将来「安全な中断機構」を作る意思は持つ
-- `02_mechanics.md` §"メタ判断 Pulse は同時 1 本 (per-persona 直列化)" を追加
+- `02_mechanics.md` §"メタ判断 Pulse は同時 1 本 (per-persona 排他制御（直列実行）)" を追加
 
 **確定事項 (Part 2: ログ機構の運用)**:
 
@@ -1133,7 +1133,7 @@ Phase 2 実装直後の実機検証で `_promote_meta_judgment_in_pulse` が `Op
 
 **改訂理由**:
 
-Part 1: Phase C-2 のテスト中に「pending と思って pause したら裏で alert になっていた」現象を観測。原因: alert observer (chat thread 経由) と AutonomyManager 定期 tick (background thread 経由) が別 thread で同じ persona に対するメタ判断 Playbook を起動し、それぞれが独立した snapshot を見て Track 操作を発動していた。不変条件 11 ("メタ判断 = ペルソナ自身の思考の流れ 1 本") を構造で守るには、入口での直列化が必要だった。
+Part 1: Phase C-2 のテスト中に「pending と思って pause したら裏で alert になっていた」現象を観測。原因: alert observer (chat thread 経由) と AutonomyManager 定期 tick (background thread 経由) が別 thread で同じ persona に対するメタ判断 Playbook を起動し、それぞれが独立した snapshot を見て Track 操作を発動していた。不変条件 11 ("メタ判断 = ペルソナ自身の思考の流れ 1 本") を構造で守るには、入口での排他制御（直列実行）が必要だった。
 
 Part 2: `meta_judgment_log` テーブルは Phase 1 で新設したが、書き込み・読み込み・動的注入は Phase 2 以降で運用予定 (`phase_1_base.md`) と明記されていた。Part 1 で並列実行を抑止しても、過去の判断結果を参照できないと: (1) 別 Track からアラートが連続して来た時に毎回独立判断になり判断が劣化、(2) 古い snapshot 問題 (前回 pause したのに「pending と思って pause」をまた書く等) が残る。Part 2 でログ機構を実運用に乗せることで両者を解消。
 

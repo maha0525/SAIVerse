@@ -79,7 +79,7 @@ OpenAI SDK → Chat Completions (`POST https://api.meta.ai/v1/chat/completions`)
 - 会話の途中の system メッセージは user へ変換する
   (`default_convert_system_to_user`)。Meta の API では system が developer と同列に扱われ、
   会話構造の検証が OpenAI より厳密だと案内されているため、OpenRouter 経由の
-  Muse 定義と同じ安全側に倒す。
+  Muse 定義と同じ安全側に寄せる。
   2026-10-27 の実サービスでの確認では、変換しなくても Meta は受け付けた (Spark 1.3 と
   Wonder の両方で、system が会話の途中・末尾・先頭に 2 通連続・assistant の直後にある
   5 通りを送り、全部が普通に返答した)。一方、変換した会話では Wonder が「system の
@@ -134,5 +134,5 @@ Meta の実サーバーへの通信や、本番ペルソナの呼び出し・デ
   モデル定義の初期値のままでの会話・ストリーミング・画像付きの会話・構造化出力・ツール呼び出しが
   3 モデルとも通り、使用量とキャッシュの記録も返った (費用は合計 $0.035)。
 - 2026-10-28: 「会話の途中の system メッセージは user へ変換する」の決定は、PR #429 (2026-10-28 時点で未マージ) で撤回する。システム通知を role=system へ一本化する改修 ([system_notice_delivery.md](system_notice_delivery.md)) で、この撤回を全プロバイダへ一般化した — 途中の system を受け取れないモデルへは、クライアント層が送る直前に合言葉付きタグの user に変える。
-- 2026-11-10 (v0.3.30 のリリース準備で台帳を現況化): Contributor 版の PR #428 は develop に入って v0.3.27 として発行済みだった (台帳の更新が漏れていた)。台帳の旧文面 — 次アクション「3 モデルとも実サービスで会話・画像・構造化出力・ツール呼び出しが通る。Contributor 版の追加はブランチ feature/meta-muse-contributor の PR にある。次 = まはーが PR を確認し、会話の途中の system メッセージを user に変換する設定をやめるかを決める。」/ 誰待ち「まはー (PR 確認と変換の判断)」。
+- 2026-11-10 (v0.3.30 のリリース準備で進行中案件一覧 (`in_flight.md`) を現況化): Contributor 版の PR #428 は develop に入って v0.3.27 として発行済みだった (進行中案件一覧の更新が漏れていた)。進行中案件一覧の旧文面 — 次アクション「3 モデルとも実サービスで会話・画像・構造化出力・ツール呼び出しが通る。Contributor 版の追加はブランチ feature/meta-muse-contributor の PR にある。次 = まはーが PR を確認し、会話の途中の system メッセージを user に変換する設定をやめるかを決める。」/ 誰待ち「まはー (PR 確認と変換の判断)」。
 - 2026-11-13: まはーの依頼で Muse Ember (`muse-ember-1.0`) を加えた。Meta の料金は、1 回の要求の入力が 20 万トークンを超えると要求の全部が高い単価 ($0.30 / $0.012 / $1.50) になる 2 段の料金なので、まはーの指定どおり 2 つの定義に分けた — コンテキストを 200,000 で止める `meta-muse-ember-1.0` と、1,048,576 まで使って単価を入力の長さで切り替える `meta-muse-ember-1.0-long`。Contributor 版は無い。モデルの存在は Meta の `GET /v1/models/muse-ember-1.0` で確かめ、課金の出る生成は呼んでいない。Meta のプロバイダには `current_models` が無いので、Ember も最初から選ぶ欄に出る。

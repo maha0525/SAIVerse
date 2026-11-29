@@ -582,7 +582,7 @@ def generate_memopedia_page(
             LOGGER.warning(f"[Loop {loop + 1}] No context messages after filtering")
             continue
 
-        # 二つの当たりの窓を正典順 (created_at, rowid) で並べ直す — created_at
+        # 二つの当たりの窓を基準順 (created_at, rowid) で並べ直す — created_at
         # だけだと、別の窓に入った同じ秒の行の順が崩れる
         order = canonical_position_keys(conn, (m.id for m in all_context_messages))
         all_context_messages.sort(key=lambda m: order.get(m.id, ((1, m.created_at), 0)))

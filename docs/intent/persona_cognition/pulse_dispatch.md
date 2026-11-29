@@ -84,7 +84,7 @@
 事例 1b / 2b / 5 / 8 (熟慮経路) で発火するメタ判断 Pulse 自体は:
 
 - `runtime.run_meta_user(... pulse_type="meta_judgment")` を **MetaLayer から PulseController を経由せず直接呼ぶ**
-- per-persona Lock (`MetaLayer._get_lock`) で同一ペルソナのメタ判断は直列化
+- per-persona Lock (`MetaLayer._get_lock`) で同一ペルソナのメタ判断は排他制御（直列実行）される
 - 結果として Pulse の deferred_track_ops が Pulse 完了時に apply され Track 状態遷移が起きる
 
 これは「Pulse 起動経路の 1 種別」ではなく、**他 Pulse と並列で動く独立レーン** として再位置付けする (詳細は §6)。
@@ -151,7 +151,7 @@ PulseController.submit_xxx で Pulse 起動 (or 起動しない)
 
 > **改訂 (2026-07-17、beat_execution_context.md §2.2)**: 「並列に動く」の部分は
 > **解体済み**。記憶の一直線性 (execution_ledger.md 不変条件 9) のため、persona の
-> 記憶に書く生成処理は persona 単位の Beat ロック (`sea/beat_gate.py`) で直列化され、
+> 記憶に書く生成処理は persona 単位の Beat ロック (`sea/beat_gate.py`) で排他制御（直列実行）され、
 > メタ判断は **main レーンの Beat 境界 (spell ループの周の切れ目) に挟まる直列 Beat**
 > になった。本節の残りの性質は不変: メタ判断は priority 体系外で、他 Pulse を
 > 中断せず・中断されず、緊急時は判断結果が進行中 Pulse を `cancel()` で止める
@@ -170,7 +170,7 @@ PulseController.submit_xxx で Pulse 起動 (or 起動しない)
 設計:
 - PulseController に `submit_meta_judgment` を追加 (or priority=META_JUDGMENT を追加)
 - このレーンの Pulse は **他 Pulse を中断せず**、**他 Pulse から中断もされない**
-- メタ判断レーンの直列化は MetaLayer の per-persona Lock で従来通り保証
+- メタ判断レーンの排他制御（直列実行）は MetaLayer の per-persona Lock で従来通り保証
 - メタ判断結果として「進行中 Pulse を中断すべき」という判定が出た場合のみ、進行中 Pulse の `cancellation_token.cancel()` を呼ぶ
 
 並列実行の不変条件への影響:
@@ -244,7 +244,7 @@ USER (1) > SCHEDULE (2) > AUTO (3)
 - `ExecutionRequest.type = "meta_judgment"` を追加
 - `submit_meta_judgment(persona_id, ...)` ヘルパーを追加
 - `_should_interrupt` で META_JUDGMENT を中断対象から外す
-- META_JUDGMENT 同士の直列化は MetaLayer の per-persona Lock に委ねる (PulseController は素通し)
+- META_JUDGMENT 同士の排他制御（直列実行）は MetaLayer の per-persona Lock に委ねる (PulseController は素通し)
 - 進行中の Pulse があっても META_JUDGMENT は別レーンで起動する
 
 ### 6.2 メタ判断結果に応じた進行中 Pulse の中断
@@ -389,7 +389,7 @@ USER (1) > SCHEDULE (2) > AUTO (3)
 ### 10.2 将来の拡張の余地
 
 - **監査 Track 等の自己監視ユースケース**: メタ判断並列レーンの仕組みを流用して、Track Pulse と並列に動く監視 Track を追加可能。本 Intent ではこの拡張点だけ確保する (具体実装は別 Intent)
-- **緊急 Pulse の汎用並列化**: メタ判断レーン以外にも「緊急通知配送」等の並列実行ニーズがあれば、PulseController の並列レーン機構を拡張する形で対応可能
+- **緊急 Pulse の汎用並列化**: メタ判断レーン以外にも「緊急通知の送信」等の並列実行ニーズがあれば、PulseController の並列レーン機構を拡張する形で対応可能
 
 ---
 

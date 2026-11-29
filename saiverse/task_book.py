@@ -1,28 +1,28 @@
-"""タスク帳 (task_book) の操作モジュール — 相手のある一件の台帳。
+"""タスク帳 (task_book) の操作モジュール — 相手のある一件の記録テーブル。
 
 autonomous_behavior_v3.md §4.1-2「タスク帳」の永続化レイヤー。中央 DB の
 ``task_book`` テーブル (database/models.py の :class:`TaskBookEntry`) を CRUD
-する。生 SQL や直接の ORM 書き込みで台帳を触らず、必ずこのモジュールを通す。
+する。生 SQL や直接の ORM 書き込みで記録テーブルを直接触らず、必ずこのモジュールを通す。
 
 設計上の約束 (intent §4.1 / §4.2 / §9-5):
 
-- **器を決めるのは相手の有無**。相手のいる約束・依頼は期限が無くても入る。
-- **DUE_AT の NULL = 期限なし** — 期限のない約束は正当な行で、嘘の期限を
-  発明させない。機械の締め切り引き当て (:func:`list_open_with_due`) に乗るのは
+- **保存先を決めるのは相手の有無**。相手のいる約束・依頼は期限が無くても入る。
+- **DUE_AT の NULL = 期限なし** — 期限のない約束は正当な行で、架空の期限を
+  作らせない。機械の締め切り引き当て (:func:`list_open_with_due`) に乗るのは
   期限のある行だけ。
 - この軸から、受け入れられる行は三形: **相手のある一件** (期限任意) /
   **期限つきの自分だけの一件** (§4 の例「帰宅前に仕上げたいもの」) /
   **システムタスク** (ORIGIN='system'、期限も相手も任意)。期限も相手も
-  無い一件はタスク帳ではなく手帳 (やりたいメモ) の領分で、受け入れない。
+  無い一件はタスク帳ではなく手帳 (やりたいメモ) の担当範囲で、受け入れない。
 - 状態は三値: 'open' (ある) / 'done' (やり終えた) / 'withdrawn' (取り下げた)。
   閉じた行は再オープンしない (掃除は論理状態で、物理削除しない)。物理削除の
   唯一の例外はペルソナ削除の後始末 (:func:`purge_persona_entries`)。
-- **完遂の接地** (§9-5): 相手のある一件 (COUNTERPART あり) の完了には
+- **完了時の根拠確認** (§9-5): 相手のある一件 (COUNTERPART あり) の完了には
   成果物参照 (artifact_ref) か顛末一行 (outcome) のどちらかが要る —
-  v2 の空洞完了を防ぐ証跡。自分だけの一件 (COUNTERPART なし) は任意。
+  v2 の中身のない完了を防ぐ記録。自分だけの一件 (COUNTERPART なし) は任意。
 - システムタスク (ORIGIN='system') は機械がペルソナに差し込む急ぎでない
   依頼の一件。引き当て順は 締め切り → システムタスク → プール (§5)。
-- 時刻刻印は必ず ``saiverse.clock.now()`` 経由 (仮想クロック尊重)。
+- 時刻記録は必ず ``saiverse.clock.now()`` 経由 (仮想クロック尊重)。
 - DB access は ``manager.SessionLocal()`` → try/finally close の既存流儀
   (saiverse/experience_inheritance.py と同じ)。
 """
@@ -81,8 +81,8 @@ def _strip_or_none(name: str, value: Any) -> Optional[str]:
     """None か str だけを受けて strip し、空になったら None に正規化する。
 
     str() の暗黙変換はしない — ``complete_entry(outcome=True)`` の True が
-    "True" として保存され、相手のある一件の完遂証跡ガード (§9-5) を通過する
-    類の口を塞ぐ。str 以外は引数名を添えて TaskBookError。
+    "True" として保存され、相手のある一件の完了記録ガード (§9-5) を通過してしまう
+    経路を塞ぐ。str 以外は引数名を添えて TaskBookError。
     """
     if value is None:
         return None
@@ -109,8 +109,8 @@ def _require_str(name: str, value: Any) -> str:
 def _validate_id(name: str, value: Any) -> None:
     """ID 引数 (persona_id / task_id) の検査 — 非空の str だけを通す。
 
-    str 以外は SQLite の TEXT affinity 変換で別の顔 (int 1 ↔ '1') に着地して
-    別ペルソナ・別タスクの行に一致しうるため入口で拒否する。値は正規化しない
+    str 以外は SQLite の TEXT affinity 変換によって同じ文字列扱い (int 1 ↔ '1')
+    になり、別ペルソナ・別タスクの行に一致しうるため入口で拒否する。値は正規化しない
     (ID は与えられたまま照合する)。
     """
     if not isinstance(value, str) or not value.strip():
@@ -120,8 +120,8 @@ def _validate_id(name: str, value: Any) -> None:
 def _validate_meta(meta: Any) -> None:
     """meta の検査 — dict か None、キーは str 限定。
 
-    json.dumps は int / bool のキーを黙って "1" / "true" に文字列化するため、
-    読み戻した dict が書いた dict と別の姿になる — 入口で拒否する。
+    json.dumps は int / bool のキーをエラーを出さずに "1" / "true" に文字列化する
+    ため、読み戻した dict が書いた dict と異なる内容になる — 入口で拒否する。
     """
     if meta is None:
         return
@@ -141,9 +141,10 @@ def _validate_optional_str(name: str, value: Any) -> None:
 def _validate_idem_key(value: Any) -> None:
     """idem_key の検査 — None か非空の str。
 
-    空白のみのキーを None 扱いに黙って倒すと冪等性が静かに無効化され、逆に
-    そのまま通すと空白キー同士が UNIQUE で衝突して無関係な add が既存返しに
-    化ける — どちらも嘘なので入口で拒否する。
+    空白のみのキーをエラーを出さずに None 扱いへフォールバックすると、再実行時の
+    重複防止 (冪等性) が気づかないうちに無効化される。逆にそのまま通すと空白キー
+    同士が UNIQUE で衝突して無関係な add が既存行を返す挙動になる — どちらも
+    不正なため入口で拒否する。
     """
     if value is None:
         return
@@ -215,7 +216,7 @@ def _reload_dict(db, persona_id: str, task_id: str) -> Dict[str, Any]:
         )
         .first()
     )
-    if entry is None:  # 遷移直後の消失は起きない想定 (物理削除しない台帳)
+    if entry is None:  # 遷移直後の消失は起きない想定 (物理削除しない記録テーブル)
         raise TaskBookError(
             f"task disappeared after transition: {task_id!r} (persona {persona_id!r})"
         )
@@ -238,12 +239,12 @@ def _guarded_transition(
       競合 (close/close, close/update) を検出する。
     - ``REVISION = 読んだ時点の値`` (楽観ロック) — 他セッションの update が
       先に確定した競合 (update/update) を検出する。open のままでも REVISION
-      が進んでいれば rowcount=0 になり、後書きが先書きを黙って上書きする
-      消失を防ぐ。成功した遷移は SET で REVISION を +1 する。
+      が進んでいれば rowcount=0 になり、後からの書き込みがエラーを出さずに先の
+      更新を上書きしてしまう消失を防ぐ。成功した遷移は SET で REVISION を +1 する。
 
     ``expected_revision=None`` は軽量シンクの後付け列が未 backfill の行
-    (NULL) を読んだ場合 — SQLAlchemy の ``== None`` は IS NULL に落ちるので
-    その行にだけ一致し、遷移後は 1 になる。
+    (NULL) を読んだ場合 — SQLAlchemy の ``== None`` は IS NULL として解釈される
+    のでその行にだけ一致し、遷移後は 1 になる。
     """
     new_revision = (expected_revision or 0) + 1
     updated = (
@@ -288,17 +289,17 @@ def add_entry(
     一件 / システムタスク (origin='system'、期限も相手も任意)。
 
     Args:
-        content: 中身 — 実行の瞬間に再発明が要らない具体さ (指示書)。
+        content: 中身 — 実行の瞬間に考え直さずに済む具体さ (指示書)。
         origin: 出自 ('user' | 'sluice' | 'persona' = 本人が手帳のスペルで書いた |
             'system' | 'migration' 等)。必須。
         due_at: 期限 (epoch 秒)。**省略 = 期限なし** — 期限のない約束は正当な行。
         counterpart: 相手 ('user' / ペルソナ ID / 'system' 等)。strip され、
             空白のみは None (相手なし) と同じ扱い。
-        origin_ref: 出どころへの参照 (メッセージ ID 等)。不透明に保持する。
+        origin_ref: 出どころへの参照 (メッセージ ID 等)。中身を解釈せずそのまま保持する。
         meta: 任意の付帯情報 (JSON 化して保存)。
-        idem_key: 冪等キー。与えると (persona_id, idem_key) で get-or-create に
-            なり、スルースの再試行で同じ約束が別 TASK_ID として増えるのを防ぐ。
-            キーは呼び手 (スルース実行 ID + 操作番号) が採番する。
+        idem_key: 重複防止用の冪等キー。与えると (persona_id, idem_key) で
+            get-or-create になり、Sluice (記憶抽出) の再試行で同じ約束が別 TASK_ID
+            として増えるのを防ぐ。キーは呼び手 (Sluice 実行 ID + 操作番号) が採番する。
     """
     _validate_id("persona_id", persona_id)
     content_norm = _require_str("content", content)
@@ -389,12 +390,12 @@ def update_entry(
 
     ``expected_revision`` を与えると、行の読み直しではなく**その値**を楽観ロック
     (:func:`_guarded_transition` の WHERE) に使う — スナップショット時点の
-    revision で CAS する口 (スルースがプロンプト同梱一覧の時点の姿に対して
-    判断した更新を、実行中のユーザー編集へ黙って上書きしないため)。スナップ
-    ショット以降に他所の更新が確定していれば revision mismatch の
+    revision で CAS するための引数 (記憶抽出 Sluice がプロンプト同梱一覧の時点の姿に
+    対して判断した更新で、実行中に行われたユーザー編集をエラーを出さずに上書き
+    しないため)。スナップショット以降に他所の更新が確定していれば revision mismatch の
     TaskBookError になる。省略 (None) は従来どおり読み直した現在値で CAS する
     (None が正当な期待値になるのは軽量シンク後付け列の未 backfill 行だけで、
-    その行は読み直しでも None を得るため、意味は同じに落ちる)。
+    その行は読み直しでも None を得るため、同じ意味になる)。
 
     受け入れ不変条件 (§4.1) は更新後の姿にも効く: 期限を外した結果が
     「相手なし・期限なし・origin 非 system」になる更新は拒否する
@@ -453,12 +454,12 @@ def complete_entry(
 ) -> Dict[str, Any]:
     """一件を完了 (done) にする。
 
-    完遂の接地 (intent §9-5): 相手のある一件 (COUNTERPART あり) は
+    完了時の根拠確認 (intent §9-5): 相手のある一件 (COUNTERPART あり) は
     ``artifact_ref`` (成果物参照) か ``outcome`` (顛末一行) のどちらかが必須 —
     ユーザーとの約束を証拠なしに完了にしない。自分だけの一件は任意。
-    どちらも strip され、空白のみは None (無い) と同じ扱い — 空白の証跡で
-    接地をすり抜けさせない。str 以外 (True や 123) も "True"/"123" の顔で
-    証跡ガードを通過させない (暗黙 str() 変換なし、TaskBookError)。
+    どちらも strip され、空白のみは None (無い) と同じ扱い — 空白のみの記録で
+    必須チェックをすり抜けさせない。str 以外 (True や 123) も "True"/"123" 扱い
+    になって完了記録ガードを通過させない (暗黙 str() 変換なし、TaskBookError)。
     保存されるのは strip 済みの文字列。
     """
     _validate_id("persona_id", persona_id)
@@ -519,7 +520,7 @@ def withdraw_entry(
 def purge_persona_entries(db, persona_id: str) -> int:
     """ペルソナ削除の後始末 — 当該ペルソナの行を状態を問わず物理削除する。
 
-    「閉じた行は物理削除しない」(§4.2) はペルソナが生きている間の台帳の話で、
+    「閉じた行は物理削除しない」(§4.2) はペルソナが生きている間の記録テーブルの話で、
     本人ごと消えるペルソナ削除は唯一の例外。PERSONA_ID の FK (ai.AIID) は
     宣言のみで DB は強制しない (アプリ層検査の方針) ため、ここで消さないと
     存在しないペルソナ名義の孤児行が残る。

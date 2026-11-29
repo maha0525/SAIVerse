@@ -1,13 +1,13 @@
-"""Beat ロック + 実行台帳の関所 (BeatGate)。
+"""Beat ロック + 実行記録テーブル (execution_ledger) の検証処理 (BeatGate)。
 
 docs/intent/beat_execution_context.md §2.2 / §3.4 と
 docs/intent/execution_ledger.md §2.2-2.3 の実装:
 
 - **Beat ロック**: persona 単位の :class:`threading.RLock`。persona の記憶に
   書く可能性のある生成処理 (会話 Pulse / META 判断 / 自律 / 作業セッション /
-  Metabolism / sluice) を直列化する。どの記録も直前の記録を読める状態で
+  Metabolism / sluice) を排他制御（直列実行）する。どの記録も直前の記録を読める状態で
   生成される — 「一直線 = 踏まえた」が構造的に真になる (不変条件 9)。
-- **関所 (fail-closed)**: Beat の開始 (= 最外周のロック取得) 直後に
+- **検証処理 (fail-closed)**: Beat の開始 (= 最外周のロック取得) 直後に
   ``execution_ledger.flush_pending_for_persona`` を実行し、pending が残る
   persona では Beat を開始しない (:class:`BeatGateClosedError`)。これにより
   「pending が残ったまま新しい記憶が書かれる」状態は構造的に存在しない
@@ -15,13 +15,13 @@ docs/intent/execution_ledger.md §2.2-2.3 の実装:
 - **再入可能 (RLock)**: spell は ``run_playbook`` 等で子ラインを同期実行し、
   子が親より先に記録を書く既存構造がある (sea/runtime_llm.py の spell 実行
   ブロック参照)。同一実行スタック内の子は別 Beat ではなく親 Beat の一部
-  (「親の直列域を継承する」、intent §3.4)。関所は**最外周の取得時のみ**実行
-  する — 子ライン再入のたびに flush が走ると同一 Beat 内で配送が挟まり記録順
+  (「親の直列域を継承する」、intent §3.4)。検証処理は**最外周の取得時のみ**実行
+  する — 子ライン再入のたびに flush が走ると同一 Beat 内で pending の反映が挟まり記録順
   が乱れるため。
 - **Beat 境界** (:meth:`BeatGate.boundary`): 連続 Beat (spell ループの周) の
   切れ目でロックを一度手放し、待機中の別 Beat (META/user) を挟ませる。
   cancel 要求はこの境界で評価する (実行中の Beat は完了を待つ — 課金と生成の
-  保護、intent §3.4 まはー裁定 2026-07-16)。
+  保護、intent §3.4 まはーの設計決定 2026-07-16)。
 
 ロック順序の不変条件 (デッドロック回避):
 常に **MetaLayer Lock → Beat ロック** の一方向 (メタ判断は meta_layer.py で
@@ -50,11 +50,11 @@ LOGGER = logging.getLogger(__name__)
 
 
 class BeatGateClosedError(Exception):
-    """関所 (pending flush) が通らなかった (fail-closed)。
+    """検証処理 (pending flush) が通らなかった (fail-closed)。
 
     pending が残る persona では Beat を開始しない (execution_ledger.md §2.2)。
     この例外が出た時点で**実行は始まっていない** (副作用ゼロ) — 会話なら
-    ユーザーへエラー応答、自律・判断なら台帳に prepared で残る実行を回復処理が
+    ユーザーへエラー応答、自律・判断なら実行記録テーブル (execution_ledger) に prepared で残る実行を回復処理が
     拾う (PulseController 側の分岐参照)。
     """
 
@@ -68,10 +68,10 @@ class BeatGateClosedError(Exception):
         self.purpose = purpose
 
 
-#: いまの実行の文脈で Beat ロックを握っているペルソナの集合。``hold`` が
-#: 最外周で取ったときに足し、抜けるときに戻す。contextvars なので、
-#: ``sea/tool_wait.py`` がツールのスレッドへ文脈を写すと、そのスレッドからは
-#: 「このツールを呼んだ親が握っているペルソナ」として見える。
+#: 現在の実行コンテキストで Beat ロックを保持しているペルソナの集合。``hold`` が
+#: 最外周で取得したときに追加し、抜けるときに元に戻す。contextvars なので、
+#: ``sea/tool_wait.py`` がツールのスレッドへ実行コンテキストをコピーすると、そのスレッドからは
+#: 「このツールを呼んだ親が保持しているペルソナ」として見える。
 _HELD_BY_THIS_CONTEXT: "contextvars.ContextVar[frozenset]" = contextvars.ContextVar(
     "beat_gate_held_personas", default=frozenset(),
 )
@@ -87,8 +87,8 @@ class BeatLockFromToolThreadError(RuntimeError):
     ツールは ``sea/tool_wait.py`` の専用スレッドで走り、親 (Beat ロックを
     握ったスレッド) はその完了を待っている。RLock はスレッド束縛なので、
     ツールのスレッドから同じペルソナのロックを取りに行くと、親の解放を
-    待ち、親はツールの完了を待つ — 永久に固まる。黙って固まらせずに、
-    取れなければその場で投げる (docs/intent/stop_button.md)。
+    待ち、親はツールの完了を待つ — 永久に固まる。サイレントに固まらせずに、
+    取得できなければその場で例外を送出する (docs/intent/stop_button.md)。
     """
 
     def __init__(self, persona_id: Optional[str], purpose: str, *, abandoned: bool = False):
@@ -110,11 +110,11 @@ class BeatLockFromToolThreadError(RuntimeError):
 
 
 class BeatGate:
-    """persona 単位の Beat ロック レジストリ + 実行台帳の関所。
+    """persona 単位の Beat ロック レジストリ + 実行記録テーブル (execution_ledger) の検証処理。
 
     manager 所有の世界に 1 インスタンス (saiverse_manager.__init__ で構築のみ、
     スレッドも DB アクセスも発生しない)。manager に ``execution_ledger`` が
-    無い環境 (テストの SimpleNamespace manager 等) では関所をスキップして
+    無い環境 (テストの SimpleNamespace manager 等) では検証処理をスキップして
     ロックの取得だけを行う。
     """
 
@@ -150,10 +150,10 @@ class BeatGate:
         return self._depth_map().get(persona_id, 0)
 
     def _flush_gate(self, persona_id: str, purpose: str) -> None:
-        """関所: pending の全量配送を試み、通らなければ BeatGateClosedError。
+        """検証処理: pending の全件反映 (flush) を試み、通らなければ BeatGateClosedError。
 
         ledger が無い manager (テストシーム) では DEBUG ログのみでスキップする。
-        flush 自体の例外 (DB 障害等) も fail-closed — 「配送できたか不明」の
+        flush 自体の例外 (DB 障害等) も fail-closed — 「反映できたか不明」の
         まま Beat を開始しない。
         """
         ledger = getattr(self._manager, "execution_ledger", None)
@@ -185,11 +185,11 @@ class BeatGate:
         purpose: str,
         check_gate: bool = True,
     ) -> Iterator["BeatGate"]:
-        """Beat ロックを取得し、最外周なら関所 (pending flush) を通す。
+        """Beat ロックを取得し、最外周なら検証処理 (pending flush) を通す。
 
-        - 関所が通らない場合は**ロックを解放してから** :class:`BeatGateClosedError`
+        - 検証処理が通らない場合は**ロックを解放してから** :class:`BeatGateClosedError`
           を raise する (fail-closed。呼び出し側に lock leak しない)。
-        - 同一スレッドの再入 (子ライン / Metabolism 等) では関所を再実行しない —
+        - 同一スレッドの再入 (子ライン / Metabolism 等) では検証処理を再実行しない —
           子は親の直列域の一部であり、Beat 途中の flush は記録順を乱す。
         - exit では必ず release する。ただし :meth:`boundary` が cancel /
           gate-closed で手放したまま再取得しなかった場合 (このスレッドの depth
@@ -225,7 +225,7 @@ class BeatGate:
                 try:
                     self._flush_gate(persona_id, purpose)
                 except BaseException:
-                    # fail-closed: 関所が通らない Beat は開始しない。
+                    # fail-closed: 検証処理が通らない Beat は開始しない。
                     # ロックは解放して例外を伝播する。
                     depths.pop(persona_id, None)
                     lock.release()
@@ -259,14 +259,14 @@ class BeatGate:
         persona_id: str,
         cancellation_token: Optional[CancellationToken] = None,
     ) -> None:
-        """Beat 境界: 解放 → cancel 評価 → 再取得 → 関所。
+        """Beat 境界: 解放 → cancel 評価 → 再取得 → 検証処理。
 
         連続 Beat (spell ループの周) の切れ目で呼ぶ。解放の隙間で、待機中の
         別スレッドの Beat (META 判断 / user 会話) が挟まる。
 
         - cancel 済みなら**再取得せず** :class:`ExecutionCancelledException` を
-          raise する (次の Beat を開始しない — intent §3.4 の割り込み裁定)。
-        - 再取得後の関所が通らなければロックを解放して
+          raise する (次の Beat を開始しない — intent §3.4 の割り込み設計決定)。
+        - 再取得後の検証処理が通らなければロックを解放して
           :class:`BeatGateClosedError` を raise する (Pulse は中断、記録済み分は正)。
         - 最外周保持 (このスレッドの depth==1) でのみ有効。ネスト中 (depth>1、
           子ラインは親の直列域の一部) と非保持スレッド (depth==0、executor へ

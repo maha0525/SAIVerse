@@ -1,7 +1,7 @@
 """active occupancy (EXIT_TIMESTAMP IS NULL) の重複修復と部分一意 index。
 
 分離監査 P1-2 (W7 柱5): 「AIID ごとに active 行は高々 1 行」を DB 制約として
-持たせ、既存の重複行は index 作成前に明示修復する。設計の正典は
+持たせ、既存の重複行は index 作成前に明示修復する。設計の基準仕様 (正) は
 docs/handoff/2026-07-21_w7_location_occupancy_handoff.md D1。
 
 利用箇所:
@@ -51,7 +51,7 @@ def repair_duplicate_active_occupancy(
     """AIID ごとの active 行を高々 1 行へ修復する。
 
     canonical = ENTRY_TIMESTAMP 最新 (同時刻は ID 最大)。それ以外の active 行に
-    修復時刻の EXIT_TIMESTAMP を刻んで close する。
+    修復時刻の EXIT_TIMESTAMP を記録して close する。
 
     executor は SQLAlchemy Connection / Session (``execute(text(...))`` が使える
     もの)。commit / rollback は呼び出し側の責務 (明示 tx の内側で呼ぶこと)。
@@ -113,7 +113,7 @@ def repair_duplicate_active_occupancy(
 
 
 def ensure_active_occupancy_unique_index(executor: Any) -> None:
-    """部分一意 index を冪等に作成する (重複修復の後に呼ぶこと)。"""
+    """部分一意 index を再実行しても安全に (冪等に) 作成する (重複修復の後に呼ぶこと)。"""
     executor.execute(text(
         f"CREATE UNIQUE INDEX IF NOT EXISTS {ACTIVE_OCCUPANCY_UNIQUE_INDEX} "
         "ON building_occupancy_log (AIID) WHERE EXIT_TIMESTAMP IS NULL"

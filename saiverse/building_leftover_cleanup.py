@@ -11,7 +11,7 @@ ID を指したままのアイテムの置き場所・設置物 (とそれにぶ
 
 - アイテム: 置き場所の行だけを消して「どこにも置かれていない」状態にする。
   アイテム本体は消さない — 消す前に利用者へ訊くことができないので、取り返しの
-  つく方に倒す (ワールドエディタから置き直せる)。
+  つく側に寄せる (ワールドエディタから置き直せる)。
 - 設置物: ぶら下がる行ごと消す (建物の削除と同じ実装
   :func:`saiverse.observer_manager.delete_fixture_rows`)。設置物には
   「どこにも置かれていない」状態が無い。
@@ -25,7 +25,7 @@ ID を指したままのアイテムの置き場所・設置物 (とそれにぶ
 
 何度走らせても結果は同じ (残骸が無ければ何もしない)。同じ DB を使う別の
 SAIVerse が動いている間は、部屋 ID の付け替え (saiverse/building_id_repair.py)
-と同じ関所で見送る — 相手のプロセスが建物を作っている最中の行を、建物の無い
+と同じ検証処理でスキップする — 相手のプロセスが建物を作っている最中の行を、建物の無い
 残骸と取り違えないため。
 """
 from __future__ import annotations
@@ -49,10 +49,10 @@ def _missing_building_ids(db, column, building_ids: Sequence[str], *filters) -> 
     """``column`` に現れる建物 ID のうち、建物が無いもの。
 
     大文字小文字だけ違う建物がある ID は含めない (警告のログだけ) — 付け替え
-    (saiverse/building_retirement.py) の残骸の見つけ方と作成の口 (create_building) は
+    (saiverse/building_retirement.py) の残骸の見つけ方と作成経路 (create_building) は
     大文字小文字を畳んで比べるので、ここだけ区別すると、建物のフォルダを共有する
     (Windows は大文字小文字を区別しない) 今ある建物の中身を残骸として片付けてしまう。
-    取り違えるくらいなら残す方に倒す。
+    取り違えるくらいなら残す側に寄せる。
     """
     existing = set(building_ids)
     existing_lower = {b.lower() for b in building_ids}

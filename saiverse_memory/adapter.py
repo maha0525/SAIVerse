@@ -92,6 +92,29 @@ def _auto_backup_enabled() -> bool:
     return value in {"1", "true", "yes", "on"}
 
 
+# Startup persona backup coordination:
+# - _STARTUP_BACKUP_GATE is SET by default so standalone SAIMemoryAdapter callers
+#   and unit tests run backups immediately. main.py clears it before loading all
+#   personas and releases it once the server is ready, avoiding disk/GIL
+#   contention during boot.
+# - _STARTUP_BACKUP_SEMAPHORE serializes startup backups so multiple personas do
+#   not simultaneously copy/hash large memory.db files and trigger parallel
+#   gc.collect() pauses.
+_STARTUP_BACKUP_GATE = threading.Event()
+_STARTUP_BACKUP_GATE.set()
+_STARTUP_BACKUP_SEMAPHORE = threading.BoundedSemaphore(1)
+
+
+def defer_startup_backups() -> None:
+    """Pause automatic persona startup backup threads until release_startup_backups()."""
+    _STARTUP_BACKUP_GATE.clear()
+
+
+def release_startup_backups() -> None:
+    """Allow deferred persona startup backup threads to proceed."""
+    _STARTUP_BACKUP_GATE.set()
+
+
 def _coerce_content_to_text(content: Any) -> str:
     """Normalize a message ``content`` to text for the TEXT column.
 
@@ -187,6 +210,7 @@ class SAIMemoryAdapter:
         # 起動時の集計 (manager/persona.py) が全ペルソナで読むので、
         # 無効化で早期 return する経路でも必ず持たせる。
         self.embed_model_changed = False
+        self._closed = False
 
         if not self.settings.memory_enabled:
             LOGGER.warning("SAIMemory disabled via settings; adapter will no-op")
@@ -579,71 +603,6 @@ class SAIMemoryAdapter:
                 LOGGER.debug("Saved working_memory for %s", self.persona_id)
         except Exception as exc:
             LOGGER.warning("Failed to save working_memory for %s: %s", self.persona_id, exc)
-
-    # ------------------------------------------------------------------
-    # Recalled IDs (working memory subset) — DEPRECATED
-    # recall_entry / recall_navigate ツールが廃止されたため、これらのメソッドは
-    # 現在呼び出し元がなく非推奨。working_memory テーブルへの書き込みも停止済み。
-    # ------------------------------------------------------------------
-    RECALLED_IDS_KEY = "recalled_ids"
-    RECALLED_IDS_MAX = 10
-
-    def get_recalled_ids(self) -> List[Dict[str, Any]]:
-        """[DEPRECATED] Get recalled IDs from working memory."""
-        wm = self.load_working_memory()
-        return wm.get(self.RECALLED_IDS_KEY, [])
-
-    def add_recalled_id(
-        self,
-        source_type: str,
-        source_id: str,
-        title: str,
-        uri: str,
-    ) -> None:
-        """[DEPRECATED] Add a recalled ID to working memory."""
-        if not self._ready:
-            return
-        wm = self.load_working_memory()
-        ids: list = wm.get(self.RECALLED_IDS_KEY, [])
-
-        ids = [item for item in ids if item.get("id") != source_id]
-        ids.append({
-            "type": source_type,
-            "id": source_id,
-            "title": title,
-            "uri": uri,
-            "recalled_at": time.time(),
-        })
-        if len(ids) > self.RECALLED_IDS_MAX:
-            ids = ids[-self.RECALLED_IDS_MAX:]
-
-        wm[self.RECALLED_IDS_KEY] = ids
-        self.save_working_memory(wm)
-
-    def remove_recalled_id(self, source_id: str) -> bool:
-        """[DEPRECATED] Remove a specific recalled ID."""
-        if not self._ready:
-            return False
-        wm = self.load_working_memory()
-        ids: list = wm.get(self.RECALLED_IDS_KEY, [])
-        new_ids = [item for item in ids if item.get("id") != source_id]
-        if len(new_ids) == len(ids):
-            return False
-        wm[self.RECALLED_IDS_KEY] = new_ids
-        self.save_working_memory(wm)
-        return True
-
-    def clear_recalled_ids(self) -> int:
-        """[DEPRECATED] Clear all recalled IDs."""
-        if not self._ready:
-            return 0
-        wm = self.load_working_memory()
-        ids: list = wm.get(self.RECALLED_IDS_KEY, [])
-        count = len(ids)
-        if count > 0:
-            wm[self.RECALLED_IDS_KEY] = []
-            self.save_working_memory(wm)
-        return count
 
     def append_building_message(
         self,
@@ -1480,24 +1439,30 @@ class SAIMemoryAdapter:
     # ------------------------------------------------------------------
 
     def _run_startup_backup(self) -> None:
-        db_path = Path(self.settings.db_path)
-        rdiff_path = os.getenv("SAIMEMORY_RDIFF_PATH")
-        prefer_simple = os.getenv("SAIMEMORY_BACKUP_SIMPLE", "").strip().lower() in {"1", "true", "yes", "on"}
-        try:
-            result = run_backup_auto(
-                persona_id=self.persona_id,
-                db_path=db_path,
-                rdiff_path=rdiff_path,
-                prefer_simple=prefer_simple,
-            )
-            if result is None:
-                LOGGER.info("Auto SAIMemory backup skipped for persona=%s (no changes)", self.persona_id)
-            else:
-                LOGGER.info("Auto SAIMemory backup completed for persona=%s: %s", self.persona_id, result)
-        except BackupError as exc:
-            LOGGER.warning("Auto SAIMemory backup failed for persona=%s: %s", self.persona_id, exc)
-        except Exception:
-            LOGGER.exception("Unexpected error during auto SAIMemory backup for %s", self.persona_id)
+        _STARTUP_BACKUP_GATE.wait()
+        if getattr(self, "_closed", False):
+            return
+        with _STARTUP_BACKUP_SEMAPHORE:
+            if getattr(self, "_closed", False):
+                return
+            db_path = Path(self.settings.db_path)
+            rdiff_path = os.getenv("SAIMEMORY_RDIFF_PATH")
+            prefer_simple = os.getenv("SAIMEMORY_BACKUP_SIMPLE", "").strip().lower() in {"1", "true", "yes", "on"}
+            try:
+                result = run_backup_auto(
+                    persona_id=self.persona_id,
+                    db_path=db_path,
+                    rdiff_path=rdiff_path,
+                    prefer_simple=prefer_simple,
+                )
+                if result is None:
+                    LOGGER.info("Auto SAIMemory backup skipped for persona=%s (no changes)", self.persona_id)
+                else:
+                    LOGGER.info("Auto SAIMemory backup completed for persona=%s: %s", self.persona_id, result)
+            except BackupError as exc:
+                LOGGER.warning("Auto SAIMemory backup failed for persona=%s: %s", self.persona_id, exc)
+            except Exception:
+                LOGGER.exception("Unexpected error during auto SAIMemory backup for %s", self.persona_id)
 
     def recent_persona_messages(
         self,
@@ -2523,6 +2488,7 @@ class SAIMemoryAdapter:
         )
 
     def close(self) -> None:
+        self._closed = True
         if self.conn is not None:
             try:
                 self.conn.close()

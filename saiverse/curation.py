@@ -1,11 +1,11 @@
-"""編纂（curation）の検知層 — 決定論・ゼロ LLM コール。
+"""curation（Memopedia ページの分割・統合・命名）の検知層 — 決定論・ゼロ LLM コール。
 
-P4-a の三層（検知 → 裁定 → 実行）のうち「検知」を担う。
+P4-a の三層（検知 → 採否判断 → 実行）のうち「検知」を担う。
 判断材料（候補ページ・根拠・状況テキスト一行）を組み立て、
-裁定（就寝判断相乗り）に渡す形式で返す。
+採否判断（就寝判断への便乗）に渡す形式で返す。
 
 実際の分割・統合（書き換え）は P4-a2 で実装する `sai_memory/curation_ops.py`
-の領分——**このモジュールでは一切実行しない**。
+の責務——**このモジュールでは一切実行しない**。
 
 P4-b 命名（テーマ立て）の検知も本モジュールが担う。
 ``detect_naming_candidates`` を参照。
@@ -147,7 +147,7 @@ def _is_trunk(page: Dict[str, Any]) -> bool:
 def fetch_page_structure(conn: sqlite3.Connection) -> Dict[str, Any]:
     """木の形の判定に使う索引を**全ページ**から作る（削除済み・全カテゴリ込み）。
 
-    候補一覧（`_fetch_metabolizable_pages`）は未削除かつ編纂対象カテゴリだけなので、
+    候補一覧（`_fetch_metabolizable_pages`）は未削除かつ curation 対象カテゴリだけなので、
     そこから親子を引くと解決できない親が「親なし」に見える＝**吸われてよい**方へ
     倒れる（fail-open）。実際に起きうる: `Memopedia.delete_page` は soft-delete で
     **子に波及しない**ため、閉架された親の下に現役の子が残る（Codex 指摘 2026-08-05）。
@@ -193,7 +193,7 @@ def _can_be_absorbed(
     page: Dict[str, Any],
     structure: Dict[str, Any],
 ) -> bool:
-    """統合で「消える側」になれるページか（健全性規則 2026-08-05・まはー裁定）。
+    """統合で「消える側」になれるページか（健全性規則 2026-08-05・まはーの設計決定）。
 
     **実際のページ（trunk でない親）を親にも子にも持たないページだけ**が
     消える側になれる。木として根を張り始めたページが別のページに吸われること
@@ -243,8 +243,8 @@ def _detect_oversized(
     return sorted(candidates, key=lambda c: -c["content_len"])
 
 
-# 過小候補（fold: 過小ページを親へ畳む）は 2026-08-05 に**機構ごと撤去**。
-# 統合先を親に固定した時点で対象が「実親を持つページ」に縮み、実機ではそれが
+# 過小候補（fold: 過小ページを親へ統合する）は 2026-08-05 に**機構ごと撤去**。
+# 統合先を親に固定した時点で対象が「実親を持つページ」に絞られ、実機ではそれが
 # 全て分割の子だった＝構造的に分割の巻き戻ししかできない。「小さく枯れたページを
 # 片付ける」という当初の目的には、棚直下の小さいページ（実機 198 枚）に届かないので
 # 最初から達しない。実績も 0 件。経緯: docs/issues/curation_duplicate_pages_loop.md
@@ -277,7 +277,7 @@ def _detect_similar(
     **残す側の決定論規則**: 古い方（created_at、同秒なら id の小さい方）が残る。
     trunk は除外。最大候補数はここではフィルタしない（呼び出し元で行う）。
 
-    健全性規則（2026-08-05・まはー裁定）で、次のペアは候補にしない:
+    健全性規則（2026-08-05・まはーの設計決定）で、次のペアは候補にしない:
 
     - 消える側が実際のページを親か子に持つ（`_can_be_absorbed`）
     - どちらかが分割待ち（肥大候補）**またはその子**——分割はその晩に親を
@@ -404,7 +404,7 @@ def detect_curation_candidates(
     conn: sqlite3.Connection,
     persona_id: str,
 ) -> List[Dict[str, Any]]:
-    """編纂候補を検知して最大 MAX_CANDIDATES 件返す（決定論・ゼロ LLM コール）。
+    """curation 候補を検知して最大 MAX_CANDIDATES 件返す（決定論・ゼロ LLM コール）。
 
     対象: per-persona memory.db の memopedia ページで、カテゴリが
     ``category_keys("metabolizable")`` のみ。trunk・削除済みは除外。
@@ -420,9 +420,9 @@ def detect_curation_candidates(
     実装制約:
         - **LLM 呼び出しは一切しない**
         - **ページの書き換えは一切しない**
-        - 分割・統合の実処理は P4-a2 の ``sai_memory/curation_ops.py`` の領分
+        - 分割・統合の実処理は P4-a2 の ``sai_memory/curation_ops.py`` の責務
 
-    **候補どうしの整合はここで取る**（健全性規則 2026-08-05・まはー裁定
+    **候補どうしの整合はここで取る**（健全性規則 2026-08-05・まはーの設計決定
     「もっと前に見て候補から外せる」）: 分割待ちのページを統合に使わない、
     同じ残す側を二度使わない、といった規則は実行時ではなくこの関数の中で
     満たす——候補は晩の最初に一度だけ組まれ、実行はそれを順に適用するだけ
@@ -480,7 +480,7 @@ def _fetch_existing_theme_member_refs(conn: Any) -> set:
     """既存テーマページの member_refs に含まれる task ref を収集して返す。
 
     root_theme 配下のページの metadata.member_refs から task:N を取り出す。
-    冪等除外に使用する。
+    既登録分の除外（再実行しても安全な冪等処理）に使用する。
 
     ``conn`` は SQLAlchemy Session ではなく sqlite3.Connection として扱う試みは
     しない——persona DB (memory.db) は sqlite3.Connection。main DB (persona_task)
@@ -517,7 +517,7 @@ def detect_naming_candidates(
     対象: persona の main DB 上の persona_task で stage が 'completed' または
     'dormant' のノード。同一 desire_type を持つノードが NAMING_CLUSTER_MIN 件
     以上あればそれが 1 クラスタ（テーマ候補）。既にテーマページの member_refs に
-    含まれている task:N は除外する（冪等）。
+    含まれている task:N は除外する（再実行しても安全 / 冪等）。
 
     ``manager``: SAIVerseManager インスタンス（manager.SessionLocal と
     ``personas`` dict を持つことを前提とする）。memory.db への conn は
@@ -532,7 +532,7 @@ def detect_naming_candidates(
     実装制約:
         - **LLM 呼び出しは一切しない**
         - **ページの書き換えは一切しない**
-        - 命名の実行（create_theme_page 呼び出し）は judgment_finalize の領分
+        - 命名の実行（create_theme_page 呼び出し）は judgment_finalize の責務
     """
     from saiverse.persona_task_manager import (
         PersonaTaskManager,
@@ -563,7 +563,7 @@ def detect_naming_candidates(
 
     all_tasks = completed + dormant
 
-    # 既にテーマ化済みの task ref を取得（冪等除外）
+    # 既にテーマ化済みの task ref を取得（再実行時の重複除外 / 冪等処理）
     existing_refs: set = set()
     try:
         persona_obj = (getattr(manager, "personas", None) or {}).get(persona_id)

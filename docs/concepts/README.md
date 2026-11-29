@@ -13,13 +13,13 @@ SAIVerse の中核概念を「**何で・どう動き・どこに実装され・
 ## 世界の構成（landscape §2）
 
 - [Persona](persona.md) — 考え・選択し・行動する AI 主体
-- [Building / City](building-city.md) — 共有メッセージ場（チャットUI）と、それを束ねる世界
+- [Building / City](building-city.md) — 共有メッセージ場（チャットUI）と、それをまとめる世界
 - [Item](item.md) — 持ち運べる物 / 拡張中の存在論（Fixture・Observer・Vessel）
 
 ## 駆動（landscape §3）
 
 - [Pulse / PulseController](pulse.md) — 認知サイクルと、その起動制御・時間機構
-- [Track / Handler](track.md) — 進行中の作業文脈（行動の線）と種別ごとの振る舞い
+- [Track / Handler](track.md) — 進行中の作業コンテキスト（行動の線）と種別ごとの振る舞い
 - [Meta-Judgment](meta-judgment.md) — 🪦 旧 v1 判断機構（2026-08-14 退役、後継は判断点）。記録として残置
 - [line / aspect](line.md) — Track 内の処理レーンとキャッシュ制御
 
@@ -44,12 +44,12 @@ SAIVerse の中核概念を「**何で・どう動き・どこに実装され・
 
 ## 拡張（landscape §7）
 
-- [Addon](addon.md) — 拡張点を束ねる配布・導入単位
+- [Addon](addon.md) — 拡張点をまとめる配布・導入単位
 - [MCP / Elicitation](mcp.md) — 外部ツールサーバー接続
 
 ## 冬眠中・凍結（landscape §8）
 
-- [SDS](sds.md) — 複数 City を発見するレジストリ（inter-city travel の前提。multi-city 本体は 2026-07-16 裁定で凍結・入口封鎖済み）
+- [SDS](sds.md) — 複数 City を発見するレジストリ（inter-city travel の前提。multi-city 本体は 2026-07-16 の設計決定で凍結・入口封鎖済み）
 
 ---
 

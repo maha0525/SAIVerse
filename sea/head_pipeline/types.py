@@ -31,7 +31,7 @@ class HeadNotReadyError(RuntimeError):
     capture / render / persist が失敗したまま LLM を呼ぶと、人格に属さない発話が
     本人の履歴へ確定してしまう。この例外は prepare_context から LLM 呼び出し前に
     伝播し、Pulse を「正直な失敗」として中断する (会話は API エラー、判断点や
-    作業コマは実行台帳の failed 行になり再試行される)。
+    作業コマは実行記録テーブル (execution_ledger) の failed 行になり再試行される)。
 
     ``stage`` は破れた工程 ("capture" / "render" / "persist" / "pipeline")、
     ``sections`` は関与した Section 名 → 理由の対応。復旧後は次の Pulse の
@@ -70,7 +70,7 @@ class EventType(enum.Enum):
     MODEL_CHANGED = "model_changed"
     APPEARANCE_CHANGED = "appearance_changed"
     # スペル不使用モードの切り替え (AI.SPELL_ENABLED の保存で値が実際に変わった
-    # とき)。gate を持つ section を一斉に撮り直して、その場でプロンプトへ反映
+    # とき)。gate を持つ section を一斉に再取得して、その場でプロンプトへ反映
     # する (docs/intent/spell_disabled_mode.md §4-2)。
     SPELL_TOGGLED = "spell_toggled"
 
@@ -111,8 +111,8 @@ class NotificationLabel:
     media: list[MediaRef] = field(default_factory=list)  # 必要なら新コンテンツを tail に attach
     metadata: dict = field(default_factory=dict)  # Section 固有の付加情報 (occupant_id 等)
     # False = 検知はするが、ペルソナに文としては届けない。基準 (last_notified) を
-    # 前進させるためだけに存在するラベル。部屋を移ったときの同席者がこれ —
-    # 顔ぶれは「部屋の様子」が運ぶので文は要らないが、基準を新しい部屋まで
+    # 進めるためだけに存在するラベル。部屋を移ったときの同席者がこれ —
+    # 誰がいるかは「部屋の様子」が伝えるので文は要らないが、基準を新しい部屋まで
     # 進めないと以後の入退室の差分が出ない
     # (2026-09-07、docs/issues/perception_state_pushed_at_event_time.md)。
     deliver: bool = True
@@ -124,7 +124,7 @@ class LineHeadInput:
 
     head の同定キーは ``(persona_id, model_key)`` (beat_execution_context.md §3.1)。
     line はキーに含めない — line で分けると prefix cache の共用という head の
-    存在意義が死ぬため (まはー裁定 2026-07-16)。
+    存在意義が死ぬため (まはーの設計決定 2026-07-16)。
 
     Phase 1 段階では生の ``manager`` 参照を許容する (各 Section が必要とする
     accessor の最小集合は Phase 2 移植時に Section ごとに確定する)。
@@ -168,7 +168,7 @@ class LineHeadSnapshot:
     sections: dict[str, Any] = field(default_factory=dict)  # name -> SectionSnapshot
     # capture に失敗し既存値も無かった Section の name -> 失敗理由 (W6 fail-closed)。
     # sections には該当 key を置かない (None を snapshot 値として保存しない —
-    # 「None Section を欠損と認識しない」穴の根治)。永続化はしない: DB 上は
+    # 「None Section を欠損と認識しない」抜け漏れの根治)。永続化はしない: DB 上は
     # key 不在がそのまま欠損を表し、load 後の ensure_snapshot が再 capture する。
     capture_failures: dict[str, str] = field(default_factory=dict)
     # システム通知の合言葉 (docs/intent/system_notice_delivery.md 不変条件 3, 6)。
@@ -205,9 +205,9 @@ class HeadSection(Protocol):
     (Memopedia のページ別通知。Protocol の登録条件には含めない)。
 
     任意メソッド ``compact_notified_snapshot(old, new)``: since-aware な全差分走査が
-    未通知差分ゼロだった時に、既読記録を安全な基準へ圧縮する。通常の配送経路で
+    未通知差分ゼロだった時に、既読記録を安全な基準へ圧縮する。通常の通知送信経路で
     model ごとの未通知差分をそれぞれ確かめ、read-only preview は呼ばない。差分があった走査では
-    配送確定まで呼ばず、merge_notified_snapshot が配送後に同じ圧縮を使える。
+    通知の送信確定まで呼ばず、merge_notified_snapshot が送信後に同じ圧縮を使える。
 
     詳細: docs/intent/cached_head_architecture.md §3.1
     """
@@ -257,7 +257,7 @@ class HeadSection(Protocol):
         ...
 
     def serialize_snapshot(self, snapshot: Any) -> str:
-        """SectionSnapshot を JSON 文字列に直列化する (DB 永続化用)。"""
+        """SectionSnapshot を JSON 文字列へシリアライズする (DB 永続化用)。"""
         ...
 
     def deserialize_snapshot(self, data: str) -> Any:

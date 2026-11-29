@@ -188,9 +188,9 @@ def _init_schema(conn: sqlite3.Connection) -> None:
     _ensure_column(conn, "messages", "spell_seq", "INTEGER")
     # origin_episode: 層0タグ (metadata.origin_episode = メッセージ生成時に開いて
     # いた出来事の episode_ref) の専用列昇格 (W1 Chunk C / D10, 2026-07-19)。
-    # episode 読み口 (episode_read スペル / post_session の原本注入) が
+    # episode 読み取り経路 (episode_read スペル / post_session の原本注入) が
     # json_each スキャンなしで引けるようにする。書き込みは add_message が
-    # metadata dict から転記する (書き手 = sea/runtime.py は不変)。
+    # metadata dict から転記する (書き込み側 = sea/runtime.py は不変)。
     # 列を新規追加したときだけ一度、既存 metadata からバックフィルする。
     _origin_episode_added = _ensure_column(conn, "messages", "origin_episode", "TEXT")
     conn.execute(
@@ -245,8 +245,8 @@ def _init_schema(conn: sqlite3.Connection) -> None:
         """
     )
 
-    # スルースを通っていない範囲の記録 (docs/intent/sluice_coverage_gaps.md
-    # 第一段)。起動時 (eager) にここで用意する — 会話の頭が直接 SQL を投げる
+    # Sluice (記憶抽出) を通っていない範囲の記録 (docs/intent/sluice_coverage_gaps.md
+    # 第一段)。起動時 (eager) にここで用意する — 会話の開始時に直接 SQL を投げる
     # テーブルを遅延初期化にすると、v0.2 → v0.3 直行の DB で最初の会話が
     # 落ちる (2026-09-07 実害の教訓)。
     init_sluice_skipped_spans_table(conn)
@@ -298,10 +298,10 @@ def _init_schema(conn: sqlite3.Connection) -> None:
     for col in ("group_label", "action", "target_page_id", "suggested_title", "target_category"):
         _ensure_column(conn, "memory_notes", col, "TEXT")
 
-    # 自律行動 v3 形の層 (2026-08-19): 手帳 (activities / memos)、連続性グラフ
+    # 自律行動 v3 系の層 (2026-08-19): 手帳 (activities / memos)、連続性グラフ
     # (thread_edges)、想起用タグの辺 (chunk_page_edges)。定義と読み書き関数は
-    # 各モジュールが持ち、ここでは器の用意だけを相乗りさせる (冪等)。
-    # 正典: docs/intent/autonomous_behavior_v3.md §13.1/§13.6、
+    # 各モジュールが持ち、ここではテーブル初期化だけを同時に実行する (再実行しても安全 / 冪等)。
+    # 基準仕様: docs/intent/autonomous_behavior_v3.md §13.1/§13.6、
     # docs/issues/memory_continuity_graph.md 決着節。
     from sai_memory.memory.continuity import init_continuity_tables
     from sai_memory.memory.pocketbook import init_pocketbook_tables
@@ -373,8 +373,8 @@ def _backfill_messages_pulse_id(conn: sqlite3.Connection) -> None:
 def _backfill_messages_origin_episode(conn: sqlite3.Connection) -> None:
     """metadata JSON の ``origin_episode`` から専用列を埋める一回限りの移行。
 
-    列を新規追加した直後 (init_db) にのみ呼ばれる。LIKE で対象行を絞り、
-    既存 DB の全行 UPDATE は走らせない。べき等 (origin_episode IS NULL の
+    列を新規追加した直後 (init_db) にのみ呼ばれる。LIKE で対象行を絞り込み、
+    既存 DB の全行 UPDATE は走らせない。再実行しても安全 (冪等: origin_episode IS NULL の
     行のみ) — 失敗しても列は残り、以後の新規行は add_message が転記する。
     """
     try:
@@ -524,23 +524,23 @@ def _decode_metadata(raw: Any) -> Optional[Dict[str, Any]]:
 # v0.32 (2026-05-09): origin_track_id を末尾に追加。
 _LINE_METADATA_COLUMNS = "line_role, line_id, scope, pulse_id, origin_track_id, thought_signature, paired_action_text, spell_origin_id, spell_seq, origin_episode"
 
-# 正典順序キー (W8 / SEA 監査 S7): messages の時系列は ``(created_at, rowid)``
+# 基準順序キー (W8 / SEA 監査 S7): messages の時系列は ``(created_at, rowid)``
 # の辞書式順で決める。``created_at`` は秒精度の意味時刻 (インポート・移植で
-# 過去時刻の行が後から入っても歴史位置に並ぶ)、``rowid`` は同一秒内の挿入順
+# 過去時刻の行が後から入っても時系列位置に並ぶ)、``rowid`` は同一秒内の挿入順
 # tie-breaker。この total order を anchor 境界・履歴・pagination・Chronicle
-# 編纂の全クエリで共有する — created_at 単独の ORDER BY は同一秒群の順序が
+# 生成の全クエリで共有する — created_at 単独の ORDER BY は同一秒群の順序が
 # query plan 依存になり、ページ境界の重複/欠落や evicted prefix の再混入を
 # 起こす。境界 (anchor / 範囲端) は行の (created_at, rowid) キーセットで切る。
 #
 # NULL created_at (native import は欠落を許す) は「全ての実時刻より前」
 # (= SQLite の ORDER BY ASC の NULL 並びと同じ) と定義し、NULL 群の中は
-# rowid 順。境界句は下のヘルパーが NULL anchor も含めて一貫に扱う。
+# rowid 順。境界句は下のヘルパーが NULL anchor も含めて一貫して扱う。
 
 
 def _canonical_after_clause(
     anchor_ts: Optional[int], anchor_rowid: int, *, inclusive: bool
 ) -> Tuple[str, Tuple[Any, ...]]:
-    """正典順で anchor より後 (inclusive なら anchor 含む) の WHERE 句を返す。"""
+    """基準順で anchor より後 (inclusive なら anchor 含む) の WHERE 句を返す。"""
     cmp = ">=" if inclusive else ">"
     if anchor_ts is None:
         # NULL anchor: 実時刻を持つ行は全て後、NULL 群の中は rowid 順。
@@ -554,7 +554,7 @@ def _canonical_after_clause(
 def _canonical_before_clause(
     anchor_ts: Optional[int], anchor_rowid: int, *, inclusive: bool
 ) -> Tuple[str, Tuple[Any, ...]]:
-    """正典順で anchor より前 (inclusive なら anchor 含む) の WHERE 句を返す。"""
+    """基準順で anchor より前 (inclusive なら anchor 含む) の WHERE 句を返す。"""
     cmp = "<=" if inclusive else "<"
     if anchor_ts is None:
         return f"(created_at IS NULL AND rowid {cmp} ?)", (anchor_rowid,)
@@ -565,15 +565,15 @@ def _canonical_before_clause(
 
 
 def _canonical_key_of_row(ts: Any, rowid: Any) -> Tuple[Tuple[int, int], int]:
-    """(created_at, rowid) を Python 側で比較可能な正典キーに写す (NULL = 先頭側)。"""
+    """(created_at, rowid) を Python 側で比較可能な基準順序キーに写す (NULL = 先頭側)。"""
     if ts is None:
         return ((0, 0), int(rowid))
     return ((1, int(ts)), int(rowid))
 
 
 def _row_to_message(row: Tuple[Any, ...]) -> Message:
-    # created_at NULL (native import は欠落を許す) は 0 に写す — 正典順の
-    # 「全ての実時刻より前」の位置と整合し、datetime 変換する消費側も落ちない。
+    # created_at NULL (native import は欠落を許す) は 0 に写す — 基準順の
+    # 「全ての実時刻より前」の位置と整合し、datetime 変換する消費側もエラーにならない。
     return Message(
         id=row[0],
         thread_id=row[1],
@@ -598,29 +598,29 @@ def _row_to_message(row: Tuple[Any, ...]) -> Message:
 def spell_group_spans(
     rows: Sequence[Tuple[str, Optional[str]]],
 ) -> List[Tuple[int, int]]:
-    """スペルの群が占める添字の区間を返す (この列の規則の一点管理)。
+    """Spell のグループが占める添字の区間を返す (この列の規則の一点管理)。
 
-    スペルの群 = 「唱え (assistant 行) → 結果 (system 行 ``[Spell Result: ...]``)
+    Spell のグループ = 「実行 (assistant 行) → 結果 (system 行 ``[Spell Result: ...]``)
     → 結果を読んだ発話 (assistant 行) → …」のひとまとまり。``spell_origin_id``
-    列が群の印になる。
+    列がグループの印になる。
 
-    **非対称に注意**: 群の起点行 (最初の唱え) 自身の ``spell_origin_id`` は
+    **非対称に注意**: グループの起点行 (最初の実行) 自身の ``spell_origin_id`` は
     NULL である。起点は「自分の ``id`` が他の行の ``spell_origin_id`` として
-    現れる」ことでしか識別できない。だから群の鍵は次の規則で決める:
+    現れる」ことでしか識別できない。だからグループのキーは次の規則で決める:
 
     - ``spell_origin_id`` が入っていれば、その値。
     - 入っていなくても、自分の ``id`` が列内のどこかの ``spell_origin_id`` として
       現れるなら、自分の ``id``。
-    - どちらでもなければ群に属さない。
+    - どちらでもなければグループに属さない。
 
     Args:
-        rows: 正典順に並んだ ``(message_id, spell_origin_id)`` の列。
+        rows: 基準順に並んだ ``(message_id, spell_origin_id)`` の列。
 
     Returns:
-        各群が占める添字の閉区間 ``(最初, 最後)`` を、開始位置の昇順で並べたもの。
-        区間の内側には群に属さない行 (event_message やメタ判断の割り込み) が
-        混じりうる — 区間は「群の最初のメンバーから最後のメンバーまで」であって
-        メンバーの集合ではない。1 件しか無い群 (幅ゼロ) は境目を割りようが
+        各グループが占める添字の閉区間 ``(最初, 最後)`` を、開始位置の昇順で並べたもの。
+        区間の内側にはグループに属さない行 (event_message やメタ判断の割り込み) が
+        混じりうる — 区間は「グループの最初のメンバーから最後のメンバーまで」であって
+        メンバーの集合ではない。1 件しか無いグループ (幅ゼロ) は境目を分割しようが
         ないので返さない。
 
     純関数 — DB も I/O も触らない。
@@ -851,14 +851,14 @@ def get_messages_from_id(
 ) -> List[Message]:
     """Fetch messages from (including) the given message_id onwards.
 
-    W8 / SEA 監査 S7: 境界は正典順序キー ``(created_at, rowid)`` で切る。
+    W8 / SEA 監査 S7: 境界は基準順序キー ``(created_at, rowid)`` で切る。
     旧実装は anchor の ``created_at`` 「以上」だけで切っていたため、同一秒に
-    anchor より前へ書かれた evicted prefix が窓へ再混入していた (高速な
-    tool round / perception flush では同一秒衝突は通常運転で起きる)。
+    anchor より前へ書かれた evicted prefix がコンテキストへ再混入していた (高速な
+    tool round / perception flush では同一秒衝突は通常どおり起きる)。
     anchor 行自身は境界に含む (``>=``)。anchor 行が存在しない場合は空を返す
     (旧実装のサブクエリ NULL と同じ挙動)。anchor が別 thread の行でも、その
     ``(created_at, rowid)`` を境界として要求 thread の行を返す (旧実装の
-    timestamp 境界と同じ耐性)。created_at 欠落 (NULL) の anchor は正典順の
+    timestamp 境界と同じ耐性)。created_at 欠落 (NULL) の anchor は基準順の
     先頭側 (NULL 群) の位置として扱う。
     """
     anchor = conn.execute(
@@ -886,10 +886,11 @@ def get_messages_before_id(
     conn: sqlite3.Connection, thread_id: str, before_message_id: str,
     *, limit: int,
 ) -> List[Message]:
-    """境界メッセージより正典順で**前**の行を、新しい側から最大 ``limit`` 件返す。
+    """境界メッセージより基準順で**前**の行を、新しい側から最大 ``limit`` 件返す。
 
-    読み戻し (arasuji_levels.md §15) の anchor 引き戻しの材料読み。境界の規律は
-    :func:`get_messages_from_id` と同じ正典順序キー ``(created_at, rowid)``
+    履歴の復元 (window_refill、arasuji_levels.md §15) におけるアンカーの巻き戻し
+    (run_tail_rewind) 用のデータ読み取り。境界の規律は
+    :func:`get_messages_from_id` と同じ基準順序キー ``(created_at, rowid)``
     (W8 / SEA 監査 S7)。境界行自身は含まない (排他)。戻り値は時系列昇順。
     境界行が存在しない場合は空。呼び出し側は戻りの先頭 (最古) の id を次の
     境界にしてページングできる。
@@ -904,7 +905,7 @@ def get_messages_before_id(
     before_sql, before_params = _canonical_before_clause(
         anchor_ts, int(anchor[1]), inclusive=False
     )
-    # DESC は正典順のちょうど逆 — NULL created_at (正典順の先頭側) は SQLite の
+    # DESC は基準順のちょうど逆 — NULL created_at (基準順の先頭側) は SQLite の
     # DESC で末尾に並ぶので、逆順の契約と一致する。
     cur = conn.execute(
         f"SELECT id, thread_id, role, content, resource_id, created_at, metadata, "
@@ -923,15 +924,15 @@ def get_messages_before_id(
 def get_next_message_id(
     conn: sqlite3.Connection, message_id: str
 ) -> Optional[str]:
-    """正典順 ``(created_at, rowid)`` で ``message_id`` の**直後**にある行の id。
+    """基準順 ``(created_at, rowid)`` で ``message_id`` の**直後**にある行の id。
 
-    境界の規律は :func:`get_messages_from_id` と同じ正典順序キー (W8 / SEA 監査
+    境界の規律は :func:`get_messages_from_id` と同じ基準順序キー (W8 / SEA 監査
     S7) で、境界行自身は含まない (排他)。thread では絞らない — 「この位置より
     後ろのメッセージは 1 件も無い」と言い切れる最も手前の位置を返すため
     (絞ると別 thread の行を跨いでしまう)。
 
-    用途は起点 (session_anchor) の前進を「スルースが見た範囲の末尾の次」で
-    頭打ちにする判定 (:mod:`sea.session_lifecycle` の §14 機構 1)。起点は位置
+    用途はアンカー (session_anchor) の前進を「Sluice (記憶抽出) が処理した範囲の末尾の次」で
+    上限止めにする判定 (:mod:`sea.session_lifecycle` の §14 機構 1)。起点は位置
     としてだけ使われる (:func:`get_messages_from_id` は別 thread の行でも
     その ``(created_at, rowid)`` を境界として扱う) ので、返り値が要求 thread の
     行である必要はない。
@@ -1009,15 +1010,15 @@ def score_embeddings_for_scope(
 ) -> ScoredVectorRows:
     """意味検索の候補 (メッセージの ID と、クエリ ``query`` との類似度)。
 
-    書き手が決まっていない行 (:func:`author_settled_sql`) は候補に入れない —
-    順位付けの前に外す (semantic_recall / semantic_recall_groups の唯一の候補元)。
+    書き手が確定していない行 (:func:`author_settled_sql`) は候補に入れない —
+    順位付けの前に除外する (semantic_recall / semantic_recall_groups の唯一の候補元)。
 
     返り値の ``rows[i]`` は ``(message_id, chunk_index)`` で、``scores[i]`` が
-    そのチャンクのベクトルとクエリの cosine 類似度 (正典順 created_at, rowid,
+    そのチャンクのベクトルとクエリの cosine 類似度 (基準順 created_at, rowid,
     chunk_index)。メッセージの本文は読まない — 呼び出し側が、上位に残った
     メッセージだけを :func:`get_messages_by_ids` で読む。次元がクエリと違う
     バイト列形式の行は ``mismatched``、空のベクトル行は ``deferred``、JSON 形式の
-    行と読み解けない値は ``unreadable`` に数え、``scores`` には入れない
+    行と読み取れない値は ``unreadable`` に計上し、``scores`` には入れない
     (``sai_memory.vector_codec.score_vector_rows``)。
     """
     # Build tags filter clause
@@ -1075,21 +1076,21 @@ def get_messages_around(
     *,
     settled_only: bool = False,
 ) -> List[Message]:
-    """anchor メッセージの前後 ``before``/``after`` 件を正典順で返す (anchor 自身は含まない)。
+    """anchor メッセージの前後 ``before``/``after`` 件を基準順で返す (anchor 自身は含まない)。
 
-    W8 / SEA 監査 S7: 窓の前後判定も正典順序キー ``(created_at, rowid)`` で
+    W8 / SEA 監査 S7: 前後区間の判定も基準順序キー ``(created_at, rowid)`` で
     切る。旧実装は rowid 単独だったため、過去時刻で後から挿入された行
-    (インポート・移植) が「後」側に化けて履歴表示と食い違った。created_at
-    欠落 (NULL) の anchor も正典順の先頭側 (NULL 群) の位置として扱う。
+    (インポート・移植) が「後」側と判定されて履歴表示と食い違った。created_at
+    欠落 (NULL) の anchor も基準順の先頭側 (NULL 群) の位置として扱う。
 
-    ``settled_only=True`` は、前後それぞれ ``before``/``after`` 件を正典順で取って
-    から、その中の書き手が決まっていない行 (:func:`author_settled_sql`) を外す —
-    外した分をさらに遠くの行で埋めない (埋めると、当たりから離れた行が隣の文脈
-    としてモデルに渡る)。検索の当たりの周辺を広げてモデルに渡す想起の経路用
+    ``settled_only=True`` は、前後それぞれ ``before``/``after`` 件を基準順で取って
+    から、その中の書き手が確定していない行 (:func:`author_settled_sql`) を除外する —
+    除外した分をさらに遠くの行で埋めない (埋めると、ヒット箇所から離れた行が隣接する
+    コンテキストとしてモデルに渡る)。検索ヒットの周辺を広げてモデルに渡す想起経路用
     (semantic_recall・semantic_recall_groups・SAIMemoryAdapter.recall_hybrid・
-    ``saiverse://`` の本文検索)。返り値は前後を連結した一列なので、当たりを挟んで
+    ``saiverse://`` の本文検索)。返り値は前後を連結した一列なので、ヒット行を挟んで
     並べる呼び出し側は前と後を別々に呼ぶ (``before`` か ``after`` の片方を 0 に
-    する) — 外した結果の件数で切り分けると前後を取り違える。
+    する) — 除外した結果の件数で切り分けると前後を取り違える。
     """
     if before <= 0 and after <= 0:
         return []
@@ -1150,11 +1151,11 @@ def get_window_with_anchor(
     *,
     settled_only: bool = False,
 ) -> List[Message]:
-    """``anchor`` を挟んだ前後の窓 ``[前..., anchor, 後...]`` を正典順で返す。
+    """``anchor`` を挟んだ前後の区間 ``[前..., anchor, 後...]`` を基準順で返す。
 
-    前と後を :func:`get_messages_around` で別々に取って連結する — 一列で取った
+    前と後を :func:`get_messages_around` で別々に取得して連結する — 一列で取得した
     結果を件数や ``created_at`` で切り分けると、``settled_only`` で前の行が
-    減ったときや同じ秒の行で、後の行を当たりの前に置く。``anchor`` は
+    減ったときや同じ秒の行で、後の行をヒット行の前に置いてしまう。``anchor`` は
     ``anchor.thread_id`` の行として扱う。
     """
     before_rows = (
@@ -1189,7 +1190,7 @@ def get_messages_around_timestamp(
 
     # --- messages AT or BEFORE the timestamp (descending) ---
     # 境界は秒精度の timestamp 引数そのもの (行キーセットではない) なので
-    # <= / > の分割は従来どおり。同一秒群内の並びだけ正典 tie-breaker で固定。
+    # <= / > の分割は従来どおり。同一秒群内の並びだけ基準順序の tie-breaker で固定。
     if thread_id:
         cur = conn.execute(
             "SELECT id, thread_id, role, content, resource_id, created_at, metadata "
@@ -1353,10 +1354,10 @@ def sample_messages(conn: sqlite3.Connection, limit: int = 5) -> List[Message]:
     return [_row_to_message(row) for row in cur.fetchall()]
 
 
-#: システム通知の識別に使う metadata の鍵 (docs/intent/system_notice_delivery.md
+#: システム通知の識別に使う metadata のキー (docs/intent/system_notice_delivery.md
 #: 不変条件 1・4)。値はその通知を作った系統の ASCII snake_case 名 (例:
 #: ``"schedule"``, ``"building_event"``, ``"subline_report"``)。供給側は
-#: role=system・タグ無し本文と一緒にこの鍵を書く。``__`` で始まるので、送り手から
+#: role=system・タグ無し本文と一緒にこのキーを書く。``__`` で始まるので、送り手から
 #: 届く metadata からは api/routes/chat.py の ``_client_metadata`` が必ず取り除く
 #: (サーバーだけが書ける)。
 SYSTEM_NOTICE_KEY = "__system_notice__"
@@ -1367,15 +1368,15 @@ SYSTEM_NOTICE_KEY = "__system_notice__"
 #: この印を持つ行は「実会話」(``_conversation_exclusion``) から外れ、コア記憶の
 #: scene・自動想起・Chronicle の発話の判定に混ざらない。レポートを見て行を手で
 #: 直したら (発話なら発話のまま、通知なら role=system と ``SYSTEM_NOTICE_KEY`` に
-#: して)、この鍵を metadata から消せば普通の行の扱いに戻る。``__`` で始まるので
+#: して)、このキーを metadata から消せば普通の行の扱いに戻る。``__`` で始まるので
 #: ``SYSTEM_NOTICE_KEY`` と同じくサーバーだけが書ける。
 SYSTEM_NOTICE_REVIEW_KEY = "__system_notice_review__"
 
 #: 確認待ちの行を所有者が画面で確定した記録 (docs/intent/system_notice_delivery.md
 #: 「追補」の確認待ちの行の確定)。値は選んだ操作 (``"keep"`` / ``"system"`` /
 #: ``"user"``)。確定した行からは ``SYSTEM_NOTICE_REVIEW_KEY`` を消し、代わりに
-#: この鍵を書く。印を消すだけだと、完了の印の無い DB を移行が走査し直したときに
-#: また印が付いて所有者の判断が消えるので、移行はこの鍵を持つ行の印付けと変換を
+#: このキーを書く。印を消すだけだと、完了の印の無い DB を移行が走査し直したときに
+#: また印が付いて所有者の判断が消えるので、移行はこのキーを持つ行の印付けと変換を
 #: 両方とも飛ばす。``"keep"`` (そのままにする) の行は偽タグに見える本文のまま
 #: 残るので、「実会話」(``_conversation_exclusion``) から外したままにする。
 SYSTEM_NOTICE_REVIEWED_KEY = "__system_notice_reviewed__"
@@ -1464,11 +1465,11 @@ def filter_author_settled_ids(
 #: 冒頭の通知が人格指示と位置では区別できないため)。記録には保存されない。
 HEAD_MESSAGE_KEY = "__head__"
 
-#: head の system メッセージの metadata に載せる合言葉の実際の値の鍵 (不変条件 3)。
+#: head の system メッセージの metadata に載せる合言葉の実際の値のキー (不変条件 3)。
 #: 値は ``SessionHeadSnapshot.PASSPHRASE`` と同じ。組み上がった messages 列と
 #: 一緒にクライアント層まで運ばれ、llm_clients/system_notice.py の最終変換が読んで
 #: 剥がす。llm_io.log を書く saiverse/logging_config.py の
-#: ``_sanitize_messages_for_log`` もこの鍵を落とす。
+#: ``_sanitize_messages_for_log`` もこのキーを除外する。
 SYSTEM_NOTICE_PASSPHRASE_KEY = "__system_notice_passphrase__"
 
 #: head の本文に書く合言葉の仮置き文字列。実際の値への置換はクライアント層の
@@ -1482,9 +1483,9 @@ def presented_system_record_content(text: str) -> str:
     """これから system ロールで保存する ``text`` が、記録から復元されたときに出る本文。
 
     リンク付きスレッドの抜粋などを持たない素の記録の
-    :func:`compose_message_content` (前後の空白を落とす) と同じ結果。記録と
+    :func:`compose_message_content` (前後の空白を取り除く) と同じ結果。記録と
     同じものをその場で送る経路 (スペルの結果・事前スペルの結果・TOOL ノードの
-    結果・子ラインの結果報告) はこの一枚を通す — 送ったときの本文と、保存して
+    結果・子ラインの結果報告) はこの関数を通す — 送ったときの本文と、保存して
     次のターンに復元される本文 (saiverse_memory.adapter.
     _payload_from_message_locked) が一字でも違うと、前回の送信が今回の送信の
     先頭と一致しなくなる (docs/intent/persist_realtime_and_recall.md 不変条件 1)。
@@ -1501,7 +1502,7 @@ def system_notice_message(
     本文はタグで囲まない — 送り先のモデルに合わせた変換 (そのまま送るか、
     合言葉付きタグの user にするか) はクライアント層 (llm_clients/
     system_notice.py) だけが行う。``kind`` は :data:`SYSTEM_NOTICE_KEY` の値
-    (その通知を作った系統の ASCII snake_case 名)。``metadata`` に渡した鍵
+    (その通知を作った系統の ASCII snake_case 名)。``metadata`` に渡したキー
     (media・内部の印など) はそのまま写す。本文は加工しない — 記録から復元される
     本文と揃える必要がある呼び出し元は :func:`presented_system_record_content`
     を通してから渡す。
@@ -1790,10 +1791,10 @@ def count_messages(conn: sqlite3.Connection) -> int:
 def get_messages_by_ids(
     conn: sqlite3.Connection, message_ids: Sequence[str]
 ) -> List[Message]:
-    """id 指定でメッセージを取り出す (正典順 = created_at, rowid)。
+    """id 指定でメッセージを取り出す (基準順 = created_at, rowid)。
 
-    Chronicle entry の source_ids からの読み直し (Fragment 抽出の付箋の
-    拾い直しなど) 用。存在しない id は黙って落ちる。
+    Chronicle entry の source_ids からの再取得 (Fragment 抽出の再試行キュー
+    (backlog) からの再試行など) 用。存在しない id は結果から省かれる。
     """
     if not message_ids:
         return []
@@ -2069,22 +2070,22 @@ def get_embed_metadata(conn: sqlite3.Connection, key: str) -> str | None:
 def get_embed_metadata_strict(conn: sqlite3.Connection, key: str) -> str | None:
     """Return the value for *key*, distinguishing "absent" from "unreadable".
 
-    「無い」(旧 DB にテーブルがまだ無い) だけを ``None`` へ畳み、ロック競合や
+    「無い」(旧 DB にテーブルがまだ無い) だけを ``None`` として扱い、ロック競合や
     I/O 障害 (``database is locked`` / ``disk I/O error`` 等) はそのまま送出する。
 
     :func:`get_embed_metadata` との使い分け:
 
     - 既存の :func:`get_embed_metadata` — 「読めなければ無いのと同じでよい」
       読み手向け。値は補助情報で、読めない回は既定値で先へ進んでよい
-      (埋め込みモデル名の帳簿など)。
-    - この strict 版 — 「読めない」と「無い」を区別しないと安全側に倒せない
-      読み手向け。例えばスルースのパンマーカーは、読み取り障害を「マーカー
-      無し = 初回」へ丸めると担当範囲が窓全体に広がり、確定時にマーカーを
-      現在値より後ろへ書き戻す縁ができる (2026-09-09 Codex 第二巡 修正 A)。
+      (埋め込みモデル名の記録テーブルなど)。
+    - この strict 版 — 「読めない」と「無い」を区別しないと安全側にフォールバックできない
+      読み手向け。例えば Sluice (記憶抽出) の処理済み位置マーカーは、読み取り障害を
+      「マーカー無し = 初回」と同一視すると担当範囲がコンテキスト全体に広がり、確定時に
+      マーカーを現在値より後ろへ書き戻す恐れがある (2026-09-09 Codex 第二巡 修正 A)。
 
     テーブル不在の判定は例外の文言 (``no such table``) で行う — sqlite3 は
     テーブル不在も一時的な障害も同じ :class:`sqlite3.OperationalError` で
-    返すので、型では割れない。
+    返すので、型では判別できない。
     """
     try:
         row = conn.execute(
@@ -2120,16 +2121,16 @@ def set_embed_metadata(
 
 
 # ---------------------------------------------------------------------------
-# スルースを通っていない範囲の記録 (docs/intent/sluice_coverage_gaps.md 第一段)
+# Sluice (記憶抽出) を通っていない範囲の記録 (docs/intent/sluice_coverage_gaps.md 第一段)
 # ---------------------------------------------------------------------------
 
 def init_sluice_skipped_spans_table(conn: sqlite3.Connection) -> None:
-    """``sluice_skipped_spans`` テーブルを用意する (冪等)。
+    """``sluice_skipped_spans`` テーブルを用意する (再実行しても安全 / 冪等)。
 
-    冷たいときにスルースを飛ばして退場した範囲、および機構1 (冷えた起点の
-    前進) がパンマーカーを越えた範囲の記録。第二段の UI (期間選択 / 後から
-    通すジョブ) がこの記録を読む。初期化は adapter 起動時 (eager) — 遅延
-    初期化は v0.2 事故の温床 (docs/handoff/
+    キャッシュ期限切れ時に Sluice (記憶抽出) をスキップして古い会話を圧縮 (eviction) した
+    範囲、および機構1 (期限切れ時のアンカー前進) が処理済み位置マーカーを越えた範囲の記録。
+    第二段の UI (期間選択 / 後から通すジョブ) がこの記録を読む。初期化は adapter 起動時
+    (eager) — 遅延初期化は v0.2 障害の再現要因になる (docs/handoff/
     2026-09-07_window_floor_unmet_on_v02_memory_db.md)。
     """
     conn.execute(
@@ -2148,16 +2149,17 @@ def init_sluice_skipped_spans_table(conn: sqlite3.Connection) -> None:
 def record_sluice_skipped_span(
     conn: sqlite3.Connection, start_message_id: str, end_message_id: str,
 ) -> int:
-    """スルースを通っていない範囲を 1 行記録し、行 id を返す。
+    """Sluice (記憶抽出) を通っていない範囲を 1 行記録し、行 id を返す。
 
-    範囲は [start_message_id, end_message_id] のメッセージ id (正典順で
-    先頭〜末尾)。書き込みは「その範囲が実際に提示から出て行く回」だけに
+    範囲は [start_message_id, end_message_id] のメッセージ id (基準順で
+    先頭〜末尾)。書き込みは「その範囲が実際に提示コンテキストから外れる回」だけに
     呼ぶ — 呼び出し側 (sea/session_lifecycle.py) の責務。
 
     同じ範囲が既に記録されていれば挿入せず、既存行の id を返す (2026-09-09
-    Codex 指摘)。記録は退場の適用より先に確定するので、退場側 (anchor 前進) が
-    落ちた回は記録だけが残り、次回の再試行が同じ範囲をもう一度持ってくる —
-    素の INSERT だと同じ範囲が二行に増え、後から通す採取が同じ会話を二度読む。
+    Codex 指摘)。記録は古い会話の圧縮 (eviction) の適用より先に確定するため、
+    eviction 側 (anchor 前進) が失敗した回は記録だけが残り、次回の再試行が同じ範囲を
+    もう一度渡してくる — 単純な INSERT だと同じ範囲が二行に増え、後から実行する抽出が
+    同じ会話を二度読むことになる。
     """
     existing = conn.execute(
         "SELECT id FROM sluice_skipped_spans "
@@ -2177,7 +2179,7 @@ def record_sluice_skipped_span(
 
 
 def list_sluice_skipped_spans(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
-    """記録済みの「スルースを通っていない範囲」を古い順に返す (読み口)。"""
+    """記録済みの「Sluice (記憶抽出) を通っていない範囲」を古い順に返す (読み取り口)。"""
     rows = conn.execute(
         "SELECT id, start_message_id, end_message_id, created_at "
         "FROM sluice_skipped_spans ORDER BY id ASC"
@@ -2221,15 +2223,15 @@ def delete_sluice_skipped_span(conn: sqlite3.Connection, span_id: int) -> bool:
 
 
 def init_sluice_candidate_memos_table(conn: sqlite3.Connection) -> None:
-    """``sluice_candidate_memos`` テーブルを用意する (冪等)。
+    """``sluice_candidate_memos`` テーブルを用意する (再実行しても安全 / 冪等)。
 
-    後から通す採取の**機構モード** (docs/intent/sluice_coverage_gaps.md B 節
-    候補 1) が置く「機構が拾った候補」の器。機構はコア記憶・手帳へ代筆できない
-    (本人の言葉の器) ので、出力はここに候補として置くだけ — 本人かユーザーが
+    後から実行する記憶抽出 (Sluice) の**機構モード** (docs/intent/sluice_coverage_gaps.md B 節
+    候補 1) が保存する「機構が拾った候補」のテーブル。機構はコア記憶・手帳へ代筆できない
+    (本人の言葉の領域) ため、出力はここに候補として保存するだけ — 本人かユーザーが
     第二段の UI で採用・却下する。``event_date`` はできごとの日 (日粒度) で、
-    候補の材料になったメッセージの時刻から**機械が刻印**する (LLM に申告
-    させない)。``status`` は 'open' (未裁定) から始まる。初期化は adapter
-    起動時 (eager) — 遅延初期化は v0.2 事故の温床 (skipped spans と同じ理由)。
+    候補の元になったメッセージの時刻から**システム側で記録**する (LLM に指定
+    させない)。``status`` は 'open' (未判定) から始まる。初期化は adapter
+    起動時 (eager) — 遅延初期化は v0.2 障害の再現要因になる (skipped spans と同じ理由)。
     """
     conn.execute(
         """
@@ -2259,11 +2261,11 @@ def add_sluice_candidate_memo(
     text: str,
     event_date: Optional[str],
 ) -> Optional[int]:
-    """機構が拾った候補を 1 件置く。行 id を返す (重複スキップ時は None)。
+    """機構が拾った候補を 1 件保存する。行 id を返す (重複スキップ時は None)。
 
-    重複の判定は「同じ範囲・同じ種類・同じ本文」の内容一致 — 台帳の再適用
-    (途中失敗 → 同じチャンクの再実行) で同じ候補が二重に並ばないための保険。
-    status は見ない (却下済みの候補も再挿入しない — 裁定を機械が蒸し返さない)。
+    重複の判定は「同じ範囲・同じ種類・同じ本文」の内容一致 — DB 記録の再適用
+    (途中失敗 → 同じチャンクの再実行) で同じ候補が二重に登録されないためのガード。
+    status は見ない (却下済みの候補も再挿入しない — 一度確定した判断を機構側で蒸し返さない)。
     """
     row = conn.execute(
         "SELECT id FROM sluice_candidate_memos "
@@ -2650,11 +2652,11 @@ def count_planned_groups(conn: sqlite3.Connection) -> int:
     return cur.fetchone()[0]
 
 
-# 機構名義の行の印 (handy_tool = ツール実行結果 / spell = スペル結果 /
+# 機構名義の行のタグ (handy_tool = ツール実行結果 / spell = Spell 結果 /
 # event_message = システム通知)。
-# - Chronicle 編纂では**除外しない** (2026-08-29 まはー裁定): 本人の提示に
-#   立った行はすべて編纂の材料に入る。長い機構名義の行は材料を組む時だけ
-#   決定論の一行に縮む (sai_memory/arasuji/generator.py の長さ規則)。DB の
+# - Chronicle 生成では**除外しない** (2026-08-29 まはーの設計決定): 本人に提示
+#   された行はすべて生成の入力に入る。長い機構名義の行は入力を組み立てる時だけ
+#   決定論的に 1 行へ短縮する (sai_memory/arasuji/generator.py の長さ規則)。DB の
 #   行 (保存) は全文のまま。
 # - 実会話フィルタ (_conversation_exclusion: scene 切り出し・会話検索・想起)
 #   では従来どおり除外する — 口調のアンカーに機構の定型文を混ぜないため。
@@ -2668,7 +2670,7 @@ CHRONICLE_EXCLUDED_LINE_ROLES = ('sub_line', 'meta_judgment', 'nested')
 
 
 def chronicle_eligibility_filter() -> Tuple[str, Tuple[str, ...]]:
-    """Chronicle 編纂対象の共有 SQL 断片 ``(clause, params)`` を返す。
+    """Chronicle 生成対象の共有 SQL 断片 ``(clause, params)`` を返す。
 
     「どのメッセージが Chronicle に入るか」の除外規則の一点管理:
     - Stelis スレッド (サブエージェント作業ログ) の除外
@@ -2677,21 +2679,21 @@ def chronicle_eligibility_filter() -> Tuple[str, Tuple[str, ...]]:
     - 非 committed scope の除外 (NULL scope は旧世代メッセージの救済)
 
     scope の条件は提示と同じ規則 (required_scopes=['committed'] + NULL 救済)
-    — 提示に立たない行は材料にならない。scope='discardable' はスルースの
+    — 提示されない行は入力にならない。scope='discardable' は Sluice (記憶抽出) の
     適用ゼロ記録やメタ判断の破棄分、scope='volatile' は作業セッションの
-    生ログで、どちらも本人の提示コンテキストに乗らないため、2026-08-29 裁定
-    「提示に立った行はすべて材料」の対象外。
+    生ログで、どちらも本人の提示コンテキストに乗らないため、2026-08-29 設計決定
+    「提示された行はすべて入力にする」の対象外。
 
-    タグでは除外しない (2026-08-29 まはー裁定): 機構名義の行
-    (``MECHANISM_TAGS`` = handy_tool / spell / event_message) も、本人の
-    提示に立った行として編纂の材料と被覆 (source_ids) に入る。長い機構名義の
-    行は材料を組む時だけ決定論の一行に縮む (sai_memory/arasuji/generator.py)。
-    'session_digest' (作業ダイジェスト行) も同様に材料に入る — 作業セッション
-    の体験が長期記憶へ入る唯一の道は「ダイジェスト行が提示の並びに立ち、他の
-    メッセージと同じに畳まれる」こと (arasuji_levels.md §4-2 入口は一本)。
+    タグでは除外しない (2026-08-29 まはーの設計決定): 機構名義の行
+    (``MECHANISM_TAGS`` = handy_tool / spell / event_message) も、本人に
+    提示された行として生成の入力と要約対象 (source_ids) に入る。長い機構名義の
+    行は入力を組み立てる時だけ決定論的に 1 行へ短縮する (sai_memory/arasuji/generator.py)。
+    'session_digest' (作業ダイジェスト行) も同様に入力に入る — 作業セッション
+    の体験が長期記憶へ入る唯一の経路は「ダイジェスト行が提示列に入り、他の
+    メッセージと同様に圧縮される」こと (arasuji_levels.md §4-2 入口は一本)。
 
-    ``get_messages_for_chronicle`` (編纂の入力) と
-    ``filter_chronicle_eligible_ids`` (退場適用側の編纂可能性判定) が共用する。
+    ``get_messages_for_chronicle`` (生成の入力) と
+    ``filter_chronicle_eligible_ids`` (古い会話の圧縮 (eviction) 適用側の生成可能性判定) が共用する。
     """
     role_placeholders = ",".join("?" for _ in CHRONICLE_EXCLUDED_LINE_ROLES)
     clause = f"""
@@ -2720,7 +2722,7 @@ def get_messages_for_chronicle(
       NULL scope is allowed for pre-v0.11 rows)
 
     機構名義の行 (handy_tool / spell / event_message タグ) は除外しない
-    (2026-08-29 まはー裁定 — 詳細は ``chronicle_eligibility_filter``)。
+    (2026-08-29 まはーの設計決定 — 詳細は ``chronicle_eligibility_filter``)。
 
     This is the single source of truth for "which messages go into Chronicle."
     Both runtime.py (Metabolism) and build_arasuji_core.py (CLI/UI) should
@@ -2751,14 +2753,14 @@ def get_messages_for_chronicle(
 def filter_chronicle_eligible_ids(
     conn: sqlite3.Connection, message_ids: Iterable[str],
 ) -> set:
-    """``message_ids`` のうち Chronicle 編纂の対象になれるものの id 集合。
+    """``message_ids`` のうち Chronicle 生成の対象になれるものの id 集合。
 
     除外規則は ``chronicle_eligibility_filter`` (= ``get_messages_for_chronicle``
-    と同一の WHERE 句) を共用する — 編纂側と判定側で規則の二枚目を作らない。
+    と同一の WHERE 句) を共用する — 生成側と判定側で規則を二重管理しない。
 
-    退場の適用側 (sea/session_lifecycle.py の ``_apply_eviction_plan``) が
-    「この fold にあらすじが生まれる可能性はあるか」を判定するために使う。
-    空集合 = fold 全体が編纂対象外で、あらすじは永久に生まれない。
+    古い会話の圧縮 (eviction) 適用側 (sea/session_lifecycle.py の ``_apply_eviction_plan``) が
+    「この fold に対して要約 (あらすじ) が生成される可能性はあるか」を判定するために使う。
+    空集合 = fold 全体が生成対象外で、要約は永久に生成されない。
     """
     ids = [str(m) for m in message_ids]
     if not ids:
@@ -2780,7 +2782,7 @@ def filter_chronicle_eligible_ids(
 def get_message_position(
     conn: sqlite3.Connection, message_id: str,
 ) -> Optional[Tuple[Optional[int], int]]:
-    """メッセージの正典順序キーの素材 ``(created_at, rowid)`` (W8 S7)。無ければ None。
+    """メッセージの基準順序キーの要素 ``(created_at, rowid)`` (W8 S7)。無ければ None。
 
     created_at は NULL のまま返す — 意味論は :func:`get_messages_before_id` と
     同じで、「NULL は全ての実時刻より前・NULL 同士は rowid 順」。SQL の比較は
@@ -2824,11 +2826,11 @@ def get_existing_message_ids(
 def canonical_position_key(
     created_at: Optional[int], rowid: int,
 ) -> Tuple[Tuple[int, int], int]:
-    """``(created_at, rowid)`` を Python 側で比較可能な正典キーに写す公開口。
+    """``(created_at, rowid)`` を Python 側で比較可能な基準順序キーに写す公開関数。
 
     実体は ``_canonical_key_of_row`` (NULL = 先頭側)。SQL 側の
     ``_canonical_before_clause`` / ``_canonical_after_clause`` と同じ順序を
-    Python 比較で再現する消費者 (被覆補修の止め線など) 用。
+    Python 比較で再現する呼び出し元 (要約漏れの修復 (coverage_repair) の上限位置など) 用。
     """
     return _canonical_key_of_row(created_at, rowid)
 
@@ -2836,10 +2838,10 @@ def canonical_position_key(
 def canonical_position_keys(
     conn: sqlite3.Connection, message_ids: Iterable[str],
 ) -> Dict[str, Tuple[Tuple[int, int], int]]:
-    """``message_ids`` の各行の正典キー (:func:`canonical_position_key`)。
+    """``message_ids`` の各行の基準順序キー (:func:`canonical_position_key`)。
 
-    ``Message`` は rowid を持たないので、別々に取った行の列 (想起の当たりごとの束
-    など) を正典順に並べ直す呼び出し側が使う。``created_at`` だけで並べると、
+    ``Message`` は rowid を持たないので、別々に取得した行の列 (想起のヒットごとのグループ
+    など) を基準順に並べ直す呼び出し側が使う。``created_at`` だけで並べると、
     同じ秒の行の順が崩れる。存在しない id は含めない。
     """
     ids = sorted({str(mid) for mid in message_ids if mid})
@@ -2863,23 +2865,23 @@ def clip_messages_before_position(
     created_at: Optional[int],
     rowid: int,
 ) -> List[Message]:
-    """正典順の messages 列を、``(created_at, rowid)`` より厳密に古い先頭部分に切り詰める。
+    """基準順の messages 列を、``(created_at, rowid)`` より厳密に古い先頭部分に切り詰める。
 
-    被覆補修の止め線 (arasuji_levels.md §16-2): 全量の編纂計画は温かい提示窓の
-    下を掘らない。見積もり (sai_memory/arasuji/estimate.py) と生成
-    (sea/session_lifecycle.generate_chronicle) が**この同じ関数**で絞る —
-    表示と実走が違う数を言ってはならない。
+    要約漏れの修復 (coverage_repair) の上限位置 (arasuji_levels.md §16-2): 全量の
+    Chronicle 生成計画はキャッシュ有効期限内の提示ウィンドウの範囲に踏み込まない。見積もり
+    (sai_memory/arasuji/estimate.py) と生成 (sea/session_lifecycle.generate_chronicle) が
+    **この同じ関数**で絞り込む — 表示と実走で異なる件数を算出してはならない。
 
     「前」の判定は共有述語 ``_canonical_before_clause`` (NULL created_at は
     全ての実時刻より前) — ``get_messages_before_id`` と同じ意味論。
 
-    切り位置がスペルの群 (``spell_group_spans``) の内側に落ちる場合は、群の
-    先頭まで下げる — 群の途中で編纂対象を切ると「唱え」だけが要約され、
-    「結果」が出自を失う (§4-3 チャンクの切れ目は群を割らない、の同族)。
+    切り位置が Spell のグループ (``spell_group_spans``) の内側に入る場合は、グループの
+    先頭まで下げる — グループの途中で Chronicle 生成対象を切ると「呼び出し」だけが要約され、
+    「結果」が元の文脈を失う (§4-3 チャンクの切れ目はグループを分割しない、と同様の規則)。
 
     Args:
-        messages: 正典順 (created_at ASC, rowid ASC) のメッセージ列。
-        created_at / rowid: 上端の正典順序キーの素材 (created_at は NULL 可)。
+        messages: 基準順 (created_at ASC, rowid ASC) のメッセージ列。
+        created_at / rowid: 上端の基準順序キーの要素 (created_at は NULL 可)。
     """
     if not messages:
         return []
@@ -2926,11 +2928,11 @@ def _conversation_exclusion() -> Tuple[str, Tuple[str, ...]]:
     (同じ「実会話」定義を一点管理)。
 
     機構名義の行 (``MECHANISM_TAGS``) はここでは**除外し続ける** — Chronicle
-    編纂 (``chronicle_eligibility_filter``) が 2026-08-29 裁定でタグ除外を
+    生成 (``chronicle_eligibility_filter``) が 2026-08-29 の設計決定でタグ除外を
     やめたのとは独立の境界で、口調のアンカー (scene) に機構の定型文を
     混ぜない目的は変わらないため。
 
-    移行が確認待ちとしてレポート送りにした行 (``SYSTEM_NOTICE_REVIEW_KEY`` の印を
+    移行が確認待ちとしてレポート送りにした行 (``SYSTEM_NOTICE_REVIEW_KEY`` のフラグを
     持つ行) も除外する — role=user のまま残るので role の条件では外れないが、
     中身は機構の文でありうるため。所有者が「そのままにする」で確定した行
     (``SYSTEM_NOTICE_REVIEWED_KEY`` が ``"keep"``) も、偽タグに見える本文のまま
@@ -2956,15 +2958,15 @@ def filter_real_conversation_ids(
 ) -> set:
     """``message_ids`` のうち「実会話」(発話) と数えられる id の集合。
 
-    定義は ``_conversation_exclusion`` を名指しで再利用する — role が
+    定義は ``_conversation_exclusion`` を明示的に再利用する — role が
     user/model/assistant で、機構タグ (handy_tool / spell / event_message) も
     line_role 除外も持たない行だけが「発話」。
 
-    吸収の機構 E (docs/intent/chronicle_coverage_gaps.md) が「吸収先の無い
-    run を単独編纂してよいか」の線引きに使う。機構の記録 (入室通知等) が
-    「発話あり」に化けると捏造あらすじの温床に戻る。システム通知は role=system
-    で保存する決まり (docs/intent/system_notice_delivery.md 不変条件 1) なので
-    role の条件で外れ、機構タグの条件がその二重の柵になる。
+    短チャンクの統合 (absorption) の機構 E (docs/intent/chronicle_coverage_gaps.md) が
+    「統合先の無い run を単独で Chronicle 生成してよいか」の線引きに使う。機構の記録
+    (入室通知等) が「発話あり」と誤認されると捏造要約の原因に戻る。システム通知は
+    role=system で保存する決まり (docs/intent/system_notice_delivery.md 不変条件 1) なので
+    role の条件で外れ、機構タグの条件がその二重のガードになる。
     """
     ids = [str(m) for m in message_ids]
     if not ids:
@@ -3020,7 +3022,7 @@ def get_conversation_messages_between(
 
     Memory Atlas の ``memory_read p:N`` (範囲クリップの全文読み出し) が使う。区間の
     中身には ``get_conversation_window_around`` と同一の「実会話」フィルタを適用
-    する — SCENE 由来の範囲クリップは clip 時と同じ窓が再現され、区間内に後から
+    する — SCENE 由来の範囲クリップは clip 時と同じ範囲が再現され、区間内に後から
     混ざったツール実行ログ等は範囲クリップの読み出しにも混入しない。
 
     thread 境界 (2026-07-12 監査 P1): 区間の中身は両端と同一 thread の行に限定
@@ -3028,11 +3030,11 @@ def get_conversation_messages_between(
     別 thread の会話が「過去の実際のやり取り」として混入していた。両端が異なる
     thread を指す場合、その範囲は文脈として不正なので ``None`` を返す (呼び出し
     元 ``saiverse/memory_atlas.py`` は None を「区間は現在読み出せません」表示に
-    落とす — 端メッセージ欠落と同じ扱い)。
+    フォールバックする — 端メッセージ欠落と同じ扱い)。
 
-    どちらかの端メッセージが存在しなければ ``None``。端の順序は正典順序キー
+    どちらかの端メッセージが存在しなければ ``None``。端の順序は基準順序キー
     ``(created_at, rowid)`` で正規化する (逆順で渡されても動く)。戻り値は
-    時系列 (正典順昇順)。W8 / SEA 監査 S7: 区間判定を rowid 単独から正典順に
+    時系列 (基準順昇順)。W8 / SEA 監査 S7: 区間判定を rowid 単独から基準順に
     揃えた — 過去時刻で後から挿入された行 (インポート・移植) が区間の内外で
     履歴表示と食い違わないように。
     """
@@ -3084,28 +3086,28 @@ def get_conversation_window_around(
     *,
     rounds: int = 3,
 ) -> Optional[List[Message]]:
-    """アンカーメッセージを中心とした「実会話」の窓を切り出す (コア記憶 scene 用)。
+    """アンカーメッセージを中心とした「実会話」のコンテキスト範囲を切り出す (コア記憶 scene 用)。
 
     「実会話」の定義は ``_conversation_exclusion``: Stelis サブエージェントの
     スレッド除外・handy_tool/spell/event_message (機構名義) タグ除外・
     sub_line/meta_judgment/nested line_role 除外。加えてここでは role を
     user/model (表示名 assistant) に限定する (ツール応答や内部ロールを
-    切り抜きに混ぜない)。Chronicle 編纂のフィルタとは 2026-08-29 裁定で
-    分岐した — 編纂は機構名義の行も材料に入れるが、scene は入れない。
+    切り抜きに混ぜない)。Chronicle 生成のフィルタとは 2026-08-29 の設計決定で
+    分岐した — Chronicle 生成は機構名義の行も入力に入れるが、scene は入れない。
 
-    窓の大きさは前後 ``rounds`` 往復 ≒ ``rounds * 2`` 件ずつ (アンカー自身は含めた
+    切り出す大きさは前後 ``rounds`` 往復 ≒ ``rounds * 2`` 件ずつ (アンカー自身は含めた
     上で前後に最大 rounds*2 件)。会話の端では自然に短くなる (それ以上前/後が
     存在しないだけで、エラーにはしない)。
 
-    thread 境界 (2026-07-12 監査 P1): 窓はアンカーと同一 thread の行だけで作る。
+    thread 境界 (2026-07-12 監査 P1): 範囲はアンカーと同一 thread の行だけで作る。
     rowid は thread を跨いで単調なので、rowid 前後だけだと交互挿入された別 thread
     の会話が SCENE (人格の口調・関係性アンカー) に混入していた。
 
     アンカーが見つからない、またはアンカー自体が除外対象 (ツール実行ログ等) の
     場合は ``None`` を返す。
 
-    戻り値は正典順 ``(created_at, rowid)`` 昇順 (時系列) のメッセージ一覧。
-    W8 / SEA 監査 S7: 窓の前後判定を rowid 単独から正典順に揃えた。
+    戻り値は基準順 ``(created_at, rowid)`` 昇順 (時系列) のメッセージ一覧。
+    W8 / SEA 監査 S7: 前後判定を rowid 単独から基準順に揃えた。
     """
     anchor_row = conn.execute(
         "SELECT created_at, rowid, thread_id FROM messages WHERE id=?", (message_id,)
@@ -3185,7 +3187,7 @@ def search_conversation_messages(
     「実会話」の定義は ``get_conversation_window_around`` と同一の除外条件を流用する
     (Stelis スレッド除外・handy_tool/spell/event_message タグ除外・sub_line/
     meta_judgment/nested line_role 除外・role は user/model/assistant のみ)。scene は
-    この検索結果からアンカーを選んで刻むため、検索対象と切り抜き対象が一致している
+    この検索結果からアンカーを選んで区切るため、検索対象と切り抜き対象が一致している
     ことが重要 (検索でヒットしたのに切り抜けない、という齟齬を防ぐ)。
 
     - ``keywords``: 空要素は無視し、全キーワードを含む (AND) メッセージのみ返す。

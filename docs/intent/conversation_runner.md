@@ -32,7 +32,7 @@
    `RealConversationUserEventDriver` の正規経路をそのまま使う。ショートカット
    (LLM 直叩き等) は再現性を壊すので作らない。
 3. **transcript は実在記録から組む**。ペルソナ応答は building_messages の増分
-   (連番高水位比較) から抽出する。応答ゼロは「(応答なし)」と正直に出す。
+   (連番の基準値 (high-water mark) との比較) から抽出する。応答ゼロは「(応答なし)」と正直に出す。
 4. **環境切替の既定はテスト環境**。SAIVERSE_HOME / SAIVERSE_USER_DATA_DIR が
    未設定なら `test_data/` を指すよう起動時に自前で設定する (saiverse モジュール
    import 前)。呼び出し側の env 切替忘れ = 本番向け事故、を構造的に防ぐ。
@@ -54,7 +54,7 @@
 - `messages`: ユーザー発話の列。各発話ごとに Pulse が同期実行され、応答を待って
   次へ進む
 - `leave`: true なら最後に退室 (user_conversation Track を pending へ)。
-  会話終了判断 (post_conversation) は撃たない — それは一日シムの領分
+  会話終了判断 (post_conversation) は実行しない — それは一日シムの担当範囲
 
 CLI から `--message` の繰り返しでも台本なしで実行できる。
 
@@ -63,7 +63,7 @@ CLI から `--message` の繰り返しでも台本なしで実行できる。
 - 会話終了判断・欲求の植え付け等の認知モデル操作 (一日シムを使う)
 - 応答品質の自動採点 (transcript を出すまで。評価はエージェント/まはーが読む)
 - HTTP (API サーバー) 経由の実行 — API 層のテストは `test_fixtures/test_api.py` の
-  領分。本ランナーは in-process で回す (サーバー起動不要・同期・低摩擦)
+  担当範囲。本ランナーは in-process で回す (サーバー起動不要・同期・低摩擦)
 
 ## 5. 経緯
 

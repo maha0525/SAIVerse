@@ -32,7 +32,7 @@ _IDLE_CHECK_INTERVAL = 30
 #: サーバーが無言にならないよう、警告をこの間隔で繰り返す
 _WARN_REPEAT_INTERVAL = 1800.0
 #: 外部管理サーバー (管理外プロセス) の /health 再確認間隔。毎リクエスト
-#: 確認するとグローバルロック越しに全リクエストが直列化するため間引く
+#: 確認するとグローバルロック越しに全リクエストが排他制御（直列実行）になるため間引く
 _EXTERNAL_RECHECK_INTERVAL = 30.0
 
 #: 世代番号の発番。プロセス内で単調増加させ、一度使った番号は二度使わない
@@ -61,8 +61,8 @@ class ManagedServer:
     #: idle 観測・リクエスト完了 (lease 返却) でクリアされる
     busy_since: Optional[float] = None
     #: このサーバー個体を指す番号。オブジェクトより長生きする記録 (警告の
-    #: 抑止表) の鍵に使う。id() は回収されたオブジェクトのアドレスを次の
-    #: オブジェクトへ再利用するため、旧世代の記録が新世代の鍵に化ける
+    #: 抑止表) のキーに使う。id() は回収されたオブジェクトのアドレスを次の
+    #: オブジェクトへ再利用するため、旧世代の記録が新世代のキーに化ける
     generation: int = field(default_factory=_next_generation)
 
 
@@ -96,7 +96,7 @@ class LlamaServerManager:
         self._inflight: Dict[_Endpoint, int] = {}
 
     def ensure_running(self, base_url: str, config: Dict[str, Any]) -> None:
-        """サーバーの存在を保証し、使用中であることを申告する。
+        """サーバーの存在を保証し、使用中であることを記録する。
 
         毎リクエスト前に呼ばれる (OpenAIClient._create_completion) ため、
         高速経路と低速経路を分ける:
@@ -209,7 +209,7 @@ class LlamaServerManager:
         """リクエストの貸出札。札が出ている間、idle checker はこのサーバーを
         停止できない。
 
-        /slots の「暇」観測だけでは、応答受信直後 (完了申告前) や KV slot
+        /slots の「暇」観測だけでは、応答受信直後 (完了記録前) や KV slot
         save (数 GB のディスク書き込みで数秒かかる) の最中と区別できない。
         リクエスト送信〜後処理完了までを札で覆い、停止判定と原子的に排他する。
         返却は try/finally なので、例外・ストリーム中断でも漏れない。
@@ -296,7 +296,7 @@ class LlamaServerManager:
             busy_deadline = _DEFAULT_BUSY_DEADLINE
         if 0 < idle_timeout and busy_deadline < idle_timeout:
             # 停止候補になるのは idle_timeout 経過後なので、それより短い
-            # busy_deadline は効かない。黙って遅延させず、丸めて知らせる
+            # busy_deadline は効かない。警告なしで遅延させず、値を調整して知らせる
             logger.warning(
                 "[llama_server] Endpoint %s:%d: busy_deadline (%.0fs) < idle_timeout (%.0fs) は"
                 "実現できないため idle_timeout に丸める",
@@ -457,7 +457,7 @@ class LlamaServerManager:
                 # 貸出中のリクエストがある。/slots が暇に見えても応答直後や
                 # KV save 中でありうる — idle 停止はしない。busy_deadline の
                 # 強制停止 (上の busy 分岐) には札は効かない: ハング回収の
-                # 非常弁を札で塞がないため
+                # 強制停止機構を貸出札で塞がないため
                 return
             # state == "idle": kill 直前にロック内でもう一度 /slots を確認し、
             # 「idle 観測 → 停止」の間に始まった推論を撃つ窓を最小化する。
@@ -567,14 +567,14 @@ class LlamaServerManager:
     ) -> None:
         """busy 判定不能 = idle 自動停止が事実上無効になることを知らせる。
 
-        毎チェック (30秒間隔) で吠えるとログが埋まるが、一度きりだと
-        リソースを握ったままの管理下サーバーが無言になる。間を取って
+        毎チェック (30秒間隔) で警告を出すとログが埋まるが、一度きりだと
+        リソースを握ったままの管理下サーバーの異常が報告されなくなる。間を取って
         _WARN_REPEAT_INTERVAL ごとに繰り返す。キーにサーバーの世代番号を
         含め、旧世代の probe が新世代の警告を抑止しない。
 
         世代番号は単調増加の発番で、id() は使わない: この表はサーバー
         オブジェクトより長生きするため、回収されたアドレスが次の世代へ
-        再利用されると旧世代の記録が新世代の鍵に化ける。
+        再利用されると旧世代の記録が新世代のキーに化ける。
         """
         now = time.monotonic()
         key = (self._endpoint_key(managed.host, port), managed.generation)

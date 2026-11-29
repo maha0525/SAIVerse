@@ -746,8 +746,8 @@ def _keyword_excerpt(content: str, keywords: List[str]) -> str:
 # - chronicle: medium-length summaries, moderate count → decent allocation
 # - memopedia: few pages, broader summaries → minimal to avoid irrelevant fills
 # - message: variable length, already covered by Chronicle → minimal
-# - perception: 消費バッチの確定文面 (W14 §10.5 の読み口)。退場付記で digest 側は
-#   集約に落ちても、ここから全文へ到達できる → minimal
+# - perception: 消費バッチの確定文面 (W14 §10.5 の取得経路)。古い会話の圧縮 (eviction) 時の付記で digest 側で
+#   集約されても、ここから全文へ到達できる → minimal
 SOURCE_ALLOCATIONS = {
     "chronicle": 3,
     "memopedia": 1,
@@ -832,7 +832,7 @@ def unified_recall(
         search_fragments: Include Memopedia fragments in search.
         search_messages: Include raw chat messages in search (default: off).
         search_perceptions: Include consumed perception batches (W14 §10.5 の
-            読み口 — 消費済みの知覚の確定文面。キーワード検索のみ・未消費は
+            取得経路 — 消費済みの知覚の確定文面。キーワード検索のみ・未消費は
             含めない)。**既定 False (opt-in)** — 表示分岐 (source_type
             "perception"・空 URI) と枠課金を扱える経路 (Memory タブ検索 API)
             だけが明示 ON にする。付記済みバッチが転写先 Chronicle と両方
@@ -849,13 +849,13 @@ def unified_recall(
         exclude_message_ids: message ソースの**収集段階**で除外する message_id の
             集合。``None`` (既定) なら何も除外しない。選抜前に外すので、除外した
             分だけ message 枠が空き、別のメッセージで埋まる (後段で捨てると枠を
-            食い潰したまま件数だけ減る)。
+            浪費したまま件数だけ減る)。
         source_allocations: ソース種別ごとの枠の上書き。``None`` (既定) なら
             ``SOURCE_ALLOCATIONS``。キーが無いソースはグローバルへフォールバック
             する。``focus`` の倍率はこの値に対して掛かる。
         exclude_keys: ``(source_type, source_id)`` の集合。どのソースでも
             **収集段階**で除外する (``exclude_message_ids`` と同じ理由 — 選抜後に
-            捨てると枠を食い潰したまま件数だけ減る)。``None`` / 空 (既定) なら
+            捨てると枠を浪費したまま件数だけ減る)。``None`` / 空 (既定) なら
             何も除外せず、従来の呼び出しと 1 ビットも変わらない。使い手は
             リアルタイム情報と自動想起を残すモデルの自動想起 (送る列に既に出て
             いる記憶を外す — docs/intent/persist_realtime_and_recall.md §4.4)。
@@ -1083,7 +1083,7 @@ def unified_recall(
                 (pattern, *msg_params),
             )
             ids = {row[0] for row in cur.fetchall()}
-            # 収集段階で除外する (選抜前に外さないと message 枠を食い潰す)。
+            # 収集段階で除外する (選抜前に外さないと message 枠を浪費してしまう)。
             if excluded_msg_ids:
                 ids = {i for i in ids if str(i) not in excluded_msg_ids}
             kw_id_sets.append(_not_excluded("message", ids))
@@ -1119,12 +1119,12 @@ def unified_recall(
                 )
 
     if search_perceptions:
-        # 消費バッチの確定文面 (W14 §10.5 の読み口)。キーワード検索のみ —
-        # バッチは埋め込みを持たない (低頻度・短文の通知が主で、退場付記後の
-        # 全文到達手段を保証するのが目的)。未消費 (perception_buffer の pending)
-        # は含めない — まだペルソナが知覚していないものを想起で先に見せない。
-        # 付記済みバッチも含める: 付記は digest への転写 (集約されうる) で、
-        # ここが全文への到達路になる。
+        # 消費バッチの確定文面 (W14 §10.5 の取得経路)。キーワード検索のみ —
+        # バッチは埋め込みを持たない (低頻度・短文の通知が主で、古い会話の圧縮
+        # (eviction) による付記後の全文到達手段を保証するのが目的)。未消費
+        # (perception_buffer の pending) は含めない — まだペルソナが知覚していない
+        # ものを想起で先に見せない。付記済みバッチも含める: 付記は digest への
+        # 転写 (集約されうる) で、ここが全文への到達路になる。
         # ソース id は "perception:{id}" に接頭辞化する (バッチ id は小さい整数
         # で、素のままだと参照として紛らわしい)。map キーの衝突自体は
         # (source_type, source_id) の名前空間化が防ぐ。
@@ -1134,8 +1134,8 @@ def unified_recall(
         # (docs/intent/persist_realtime_and_recall.md §4.3)。
         kw_id_sets = []
         try:
-            # 旧 DB (kind 列なし) をここで読むと「台帳なし」と同じ顔で検索が
-            # 空になる — 列の移行の一枚を先に通す。
+            # 旧 DB (kind 列なし) をここで読むと「記録テーブルなし」と同じ扱いで検索が
+            # 空になる — 列の移行処理を先に通す。
             from sai_memory.perception_buffer import ensure_perception_batch_columns
             ensure_perception_batch_columns(conn)
             for pattern in like_patterns:

@@ -57,7 +57,7 @@ class CodexLoginCancelRequest(BaseModel):
     """cancel の対象。両方とも start が返した値で、省略不可。
 
     attempt_id だけでは足りない — 進行中の試行への start は同じ attempt_id に
-    相乗りする (同じコード / 同じ auth_url を表示する) ため、閉じたモーダルの
+    便乗する (同じコード / 同じ auth_url を表示する) ため、閉じたモーダルの
     遅延 cancel が開き直したモーダルの試行を殺してしまう。lease_id がどの
     クライアントの取り下げかを識別し、全クライアントが取り下げたときだけ
     試行が止まる。省略経路は世代ガードの迂回路になるので設けない (欠落は 422)。
@@ -111,7 +111,7 @@ def codex_siwc_start():
     """Sign in with ChatGPT の試行を開き、{state, attempt_id, lease_id, auth_url,
     redirect_uri} を返す。
 
-    進行中の試行があればそれに相乗りし (同じ attempt_id / auth_url)、新しい
+    進行中の試行があればそれに便乗し (同じ attempt_id / auth_url)、新しい
     lease_id だけを発行する。ブラウザはバックエンドでは開かない。
     """
     try:
@@ -162,11 +162,11 @@ def codex_logout():
     ロックの外で SIWC の refresh_token を OpenAI で失効させる (失敗しても警告を
     残すだけで、revoked=false で返す)。順序と理由は
     `logout_all_and_delete_store` の docstring にある。
-    鍵の更新 (refresh) がストアのロックを握ったまま 30 秒以上終わらないときは
+    認証トークンの更新 (refresh) がストアのロックを握ったまま 30 秒以上終わらないときは
     ロックを取れずに 503 を返す。このとき進行中の試行は既に無効になっているが、
     ストアは消えていないので、少し待ってもう一度ログアウトしてもらう。
     Codex CLI の ~/.codex/auth.json には決して触れない。自前ストアが無い
-    (CLI 相乗り中 or 未ログイン) 場合は removed=false。
+    (CLI 認証に便乗中 or 未ログイン) 場合は removed=false。
     """
     try:
         result = logout_all_and_delete_store()

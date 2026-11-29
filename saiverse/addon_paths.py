@@ -139,7 +139,7 @@ def get_addon_env_python(addon_name: str, env_name: str) -> Path:
     解析できないとき、記録された Python の major.minor (``3.13``) が本体の Python の
     major.minor と食い違うときは ``AddonEnvError`` を投げる。パッチ番号だけの違い
     (記録 ``3.13.2``、本体 ``3.13.17``) は同じ環境として使う
-    (``addon_env_matches_current_python``)。古い環境の場所を黙って返さない —
+    (``addon_env_matches_current_python``)。古い環境の場所をエラーを出さずに返すことはしない —
     作り直しは setup のやり直しで行う。
     """
     env_dir = get_addon_env_dir(addon_name, env_name)

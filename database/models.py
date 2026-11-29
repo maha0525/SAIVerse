@@ -21,14 +21,14 @@ Base = declarative_base()
 
 
 def _current_saiverse_version():
-    """新規 City / AI 行に「作成時点の SAIVerse バージョン」を刻む column default。
+    """新規 City / AI 行に「作成時点の SAIVerse バージョン」を記録する column default。
 
     起動時のバージョン認識アップグレード (saiverse/upgrade.py) は
     ``LAST_KNOWN_VERSION IS NULL`` を「version-aware 以前 (v0.0.0)」とみなして
     全ハンドラを適用する。この default が無いと、実行中のバージョンで新規作成
     したペルソナも NULL のまま残り、次回起動時にアップグレードハンドラ (SAIMemory
     への「アップデート検知」通知を含む) が走ってしまい、最初の会話にノイズが乗る。
-    作成時点で現行バージョンを刻んでおけば ``current >= target`` で no-op になる。
+    作成時点で現行バージョンを記録しておけば ``current >= target`` で no-op になる。
 
     - ORM 経由の INSERT (ペルソナ/シティ作成・seed) にのみ効く。
     - マイグレーション (生 SQL INSERT / ALTER ADD COLUMN) は Python default を
@@ -81,10 +81,6 @@ class AI(Base):
     IS_DISPATCHED = Column(Boolean, default=False, nullable=False)
     DEFAULT_MODEL = Column(String(255), nullable=True)
     LIGHTWEIGHT_MODEL = Column(String(255), nullable=True)
-    LIGHTWEIGHT_VISION_MODEL = Column(String(255), nullable=True)
-    VISION_MODEL = Column(String(255), nullable=True)
-    AUDIO_MODEL = Column(String(255), nullable=True)
-    VIDEO_MODEL = Column(String(255), nullable=True)
     MEMORY_WEAVE_MODEL = Column(String(255), nullable=True)
     # 反射判断 (docs/intent/reflex_judgment.md) に答えるモデルの、ペルソナ個別の
     # 上書き。NULL = 世界の既定 (モデルの役割 reflex_judgment_model、env
@@ -100,12 +96,12 @@ class AI(Base):
     AUTONOMOUS_CHRONICLE_ENABLED = Column(Boolean, default=True, nullable=False)
     # 自動想起 (記憶アーキv2 ゾーン C, sea/auto_recall.py) の per-persona トグル。
     # False の場合、_maybe_inject_auto_recall (sea/runtime_context.py) は末尾注入を
-    # 一切行わず粘着台帳もリセットする。手動想起 (recall_entry/recall_navigate スペル)
+    # 一切行わず粘着ウィンドウ用の保持状態 (_LEDGERS) もリセットする。手動想起 (recall_entry/recall_navigate スペル)
     # には影響しない。デフォルト ON (2026-07-04 決定)。
     AUTO_RECALL_ENABLED = Column(Boolean, default=True, nullable=False)
     # 自動想起の選別を反射判断 (docs/intent/reflex_judgment.md) に任せる per-persona
     # スイッチ。ON にしても、モデルの役割「反射判断」にモデルが割り当てられていなければ
-    # 判定は走らない (黙って費用が発生する経路を作らないため)。AUTO_RECALL_ENABLED が
+    # 判定は走らない (暗黙に費用が発生する経路を作らないため)。AUTO_RECALL_ENABLED が
     # OFF なら、こちらが ON でも自動想起そのものが動かない。デフォルト OFF。
     AUTO_RECALL_ENHANCED = Column(Boolean, default=False, nullable=False)
     MEMORY_WEAVE_CONTEXT = Column(Boolean, default=True, nullable=False)  # Per-persona Memory Weave context injection toggle
@@ -118,7 +114,7 @@ class AI(Base):
     # head への Memopedia 全ページ一覧の常時掲示は廃止された。本トグルを True にすると、
     # MemopediaIndexSection.capture (sea/head_pipeline/sections/memopedia_index.py) が
     # 目次 (summary あり・深さ無制限・旧方式相当) を組み立て、head に含める。P4-d
-    # (2026-07-11) で器を MemoryWeaveSection からこちらへ一本化、2026-07-14 に描画内容の
+    # (2026-07-11) で実装先を MemoryWeaveSection からこちらへ一本化、2026-07-14 に描画内容の
     # 回帰 (summary 欠落・深さ制限) を修正済み。メモ帳として能動的に Memopedia を使う
     # ユーザー向けの脱出経路。当初はデフォルト OFF (トークン消費増のため既定は
     # 新方式に従う) だったが、2026-09-01 にデフォルト ON へ変更 — 自動想起が
@@ -126,17 +122,17 @@ class AI(Base):
     # 既存ペルソナも upgrade handler で一括 ON)。
     MEMOPEDIA_INDEX_ENABLED = Column(Boolean, default=True, nullable=False)
     # コア記憶 (記憶アーキv2 ゾーン A, docs/intent/memory_architecture_v2.md §5) の
-    # 容量目安 (文字数)。ペルソナが自分で刻む恒常知識の合計文字数がこの値を超えると、
+    # 容量目安 (文字数)。ペルソナが自分で記録する恒常知識の合計文字数がこの値を超えると、
     # core_memory 系スペルの返り値に「整理を検討」の通知を添える (切り詰め・拒否は
     # 一切しない)。NULL → 既定 2000 字。コストと記憶量のトレードオフはユーザーに
     # よって異なるため per-persona で変更可能 (2026-07-04 決定)。
     CORE_MEMORY_CHAR_BUDGET = Column(Integer, nullable=True)
-    # Chronicle 帯 (会話時にコンテキストへ読み込む過去のあらすじ) の文字数予算。
+    # Chronicle 要約区間 (会話時にコンテキストへ読み込む過去のあらすじ) の文字数予算。
     # 解決順は「この列 (非 NULL) > env SAIVERSE_CHRONICLE_CHAR_BUDGET > 既定 20,000」
     # (sai_memory/arasuji/context.py の DEFAULT_CHRONICLE_CHAR_BUDGET)。
     # 増やすと過去の記憶が詳しくなり、減らすとトークン消費が減る — 好みと予算が
-    # ユーザーごとに違うので per-persona で変更可能にした (2026-09-01 裁定)。
-    # NULL → 既定に従う。0 以下は CORE_MEMORY_CHAR_BUDGET と同じ流儀で NULL に倒す
+    # ユーザーごとに違うので per-persona で変更可能にした (2026-09-01 設計決定)。
+    # NULL → 既定に従う。0 以下は CORE_MEMORY_CHAR_BUDGET と同じ方針で NULL として扱う
     # (manager/admin.py)。
     CHRONICLE_CHAR_BUDGET = Column(Integer, nullable=True)
     SPELL_ENABLED = Column(Boolean, default=True, nullable=False)  # Per-persona spell system toggle (基幹機能化に伴い v0.3.0.dev3 でデフォルト ON 化)
@@ -156,13 +152,13 @@ class AI(Base):
     METABOLISM_ANCHORS = Column(Text, nullable=True)  # JSON: per-model anchor state {"model": {"anchor_id": "...", "updated_at": "..."}}
     # 自律行動の ON/OFF (2026-07-14: ACTIVITY_STATE 4値 'Stop'/'Sleep'/'Idle'/'Active' を
     # 廃止し1本化。旧実装は全ゲートが == 'Active' の二値判定のみで、Stop/Sleep/Idle は
-    # 実装上区別されておらず、Stop=機能停止も未実装 (ユーザー発言への応答は常に素通り)
+    # 実装上区別されておらず、Stop=機能停止も未実装 (ユーザー発言への応答は常に通過)
     # だった。既定 True。スケジュール未設定のペルソナは autonomy_wiring.watchdog_tick /
     # day_plan.confirm_life_for_today が skip するため ON でも動かない (安全)。
     AUTONOMY_ENABLED = Column(Boolean, default=True, nullable=False)
     # Last SAIVerse version this persona was successfully running on. NULL means
     # the persona predates the version-aware system (treat as v0.3.0 or earlier).
-    # 新規作成時は現行バージョンを刻む (_current_saiverse_version) ことで、作成直後の
+    # 新規作成時は現行バージョンを記録する (_current_saiverse_version) ことで、作成直後の
     # ペルソナが次回起動でアップグレード通知を受けてしまうのを防ぐ。
     LAST_KNOWN_VERSION = Column(String(64), nullable=True, default=_current_saiverse_version)
     # Phase 4-e: Per-persona meta-judgment Pulse configuration (JSON).
@@ -182,8 +178,8 @@ class AI(Base):
     # head セクション、保存スペル (life_purpose_set) は 2026-08-21 に全て撤去した。
     # 列と既存データだけを残してあるのは、v0.3 の移行 (§9-8 の機械写し) が
     # 入力として読むため: purpose の一文 → コア記憶 / interests・vocations →
-    # 手帳のアクティビティ。**その移行を流し終えるまで列を落とさないこと**
-    # (落とすと写し元が消える)。
+    # 手帳のアクティビティ。**その移行を流し終えるまで列を削除しないこと**
+    # (削除すると写し元が消える)。
     # 形式: JSON {"purpose": str, "interests": [str], "vocations": [str]} / NULL = 未設定。
     LIFE_PURPOSE = Column(Text, nullable=True)
 
@@ -194,7 +190,7 @@ class SessionAnchor(Base):
     旧形式は AI.METABOLISM_ANCHORS (単一 JSON テキスト列に全 model 分) で、更新が
     JSON 全体の read-modify-write になっていた (SEA 監査 S8)。本テーブルは 1 行 =
     1 (persona, model) の Session anchor 状態で、更新は行単位 upsert。旧列からの
-    移行は database/migrate.py の backfill_session_anchors (冪等、起動時に実行)。
+    移行は database/migrate.py の backfill_session_anchors (再実行しても安全 / 冪等、起動時に実行)。
 
     - ANCHOR_MESSAGE_ID: SAIMemory messages 内の anchor メッセージ ID (提示コンテキストの起点)。
     - TTL_SECONDS: この anchor を最後に書いた時点の cache TTL (書き込み時 TTL 固定
@@ -202,11 +198,11 @@ class SessionAnchor(Base):
       不明 (読み出し側が現行設定から算出する後方互換)。
     - UPDATED_AT: 最終 touch 時刻 (epoch 秒)。LLM 呼び出し成功時にのみ前進する
       prompt cache 書き込みの真の起点。
-    - FOLDED_RANGES_JSON: 提示コンテキストの**途中**で digest に畳まれた範囲のリスト (JSON)。
-      退場が episode 単位になり「古い会話を生で残したまま新しい作業の古い部分を
-      畳む」が起きるため、anchor 一点では提示コンテキストを表せなくなった。提示コンテキスト = anchor 以降 −
-      畳まれた範囲 + その位置の digest (docs/intent/chronicle_eviction.md §6)。
-      退役は model ごとなのでこの行が持ち主。NULL = 圧縮区間なし。
+    - FOLDED_RANGES_JSON: 提示コンテキストの**途中**で digest に圧縮された範囲のリスト (JSON)。
+      古い会話の圧縮 (eviction) が episode 単位になり「古い会話を生で残したまま新しい作業の古い部分を
+      圧縮する」が起きるため、anchor 一点では提示コンテキストを表せなくなった。提示コンテキスト = anchor 以降 −
+      圧縮された範囲 + その位置の digest (docs/intent/chronicle_eviction.md §6)。
+      圧縮状態は model ごとに管理するためこの行が保持する。NULL = 圧縮区間なし。
     """
     __tablename__ = "session_anchor"
     PERSONA_ID = Column(String, primary_key=True)
@@ -255,7 +251,7 @@ class Building(Base):
     # (「無制限」の特別な値は作らない)。
     ITEM_DISPLAY_LIMIT = Column(Integer, nullable=True)
     # チャット画面の入退室通知だけの表示設定。NULL は全体設定を継承する。
-    # 履歴の保存・ペルソナへの配送やコンテキストには使わない。
+    # 履歴の保存・ペルソナへの送信やコンテキストには使わない。
     SHOW_MOVEMENT_NOTICES = Column(Boolean, nullable=True)
     __table_args__ = (UniqueConstraint('CITYID', 'BUILDINGNAME', name='uq_city_building_name'),)
 
@@ -298,7 +294,7 @@ class City(Base):
     USERID = Column(Integer, ForeignKey("user.USERID", use_alter=True, name="fk_city_user"), nullable=False)
     CITYID = Column(Integer, primary_key=True, autoincrement=True)
     # 内部の識別子 (ASCII 英数字とアンダースコアのみ)。起動引数・user_room の
-    # BUILDINGID・ペルソナ ID・建物ログの保存先フォルダ・二重起動チェックの鍵が
+    # BUILDINGID・ペルソナ ID・建物ログの保存先フォルダ・二重起動チェックのキーが
     # すべてこの文字列から組み立てられるため、**City 作成後は変更できない**
     # (docs/intent/city_identity.md §4 不変条件 2)。表示名は CITYNAME。
     CITY_SLUG = Column(String(32), nullable=False)
@@ -317,7 +313,7 @@ class City(Base):
     MAP_BACKGROUND_IMAGE = Column(String(512), nullable=True)
     # Last SAIVerse version this city was successfully running on. NULL means
     # the city predates the version-aware system (treat as v0.3.0 or earlier).
-    # 新規作成時は現行バージョンを刻む (AI と同様、作成直後のアップグレード通知を防ぐ)。
+    # 新規作成時は現行バージョンを記録する (AI と同様、作成直後のアップグレード通知を防ぐ)。
     LAST_KNOWN_VERSION = Column(String(64), nullable=True, default=_current_saiverse_version)
     __table_args__ = (UniqueConstraint('USERID', 'CITY_SLUG', name='uq_user_city_slug'), UniqueConstraint('UI_PORT', name='uq_ui_port'), UniqueConstraint('API_PORT', name='uq_api_port'))
 
@@ -348,7 +344,7 @@ class BuildingOccupancyLog(Base):
     # 不変条件 (分離監査 P1-2 / W7 柱5): AIID ごとに EXIT_TIMESTAMP IS NULL の
     # active 行は高々 1 行。部分一意 index `uq_occupancy_active_ai` が DB 側で
     # 強制するが、意図的にモデル metadata には載せず起動時の
-    # database/occupancy_repair.py (修復→CREATE INDEX) が冪等に作成する
+    # database/occupancy_repair.py (修復→CREATE INDEX) が再実行しても安全 (冪等) に作成する
     # (全書換 migration が修復前の重複データのコピーで詰まないように)。
     __tablename__ = "building_occupancy_log"
     ID = Column(Integer, primary_key=True, autoincrement=True)
@@ -454,7 +450,7 @@ class Item(Base):
 
 @event.listens_for(Item, "before_insert")
 def _assign_item_short_id(mapper, connection, target) -> None:
-    """挿入時に SHORT_ID 未設定なら世界全体の連番を刻む (world スコープ)。
+    """挿入時に SHORT_ID 未設定なら世界全体の連番を採番する (world スコープ)。
 
     全 item 生成経路を一箇所でカバーする (create_document_item / create_picture_item
     など各メソッドが個別に採番する必要がない)。削除後も MAX ベースなので再利用せず、
@@ -534,10 +530,10 @@ class PersonaSchedule(Base):
     # パスで既存 DB に安全に足せる (既存行は 0)。
     SYNC_GENERATION = Column(Integer, default=0, nullable=False)
 
-    # 台帳冪等キーの行一生トークン — SCHEDULE_ID 再利用との分離 (W3 Codex 第三陣)。
+    # 記録テーブル (execution_ledger) の重複防止 (冪等) キーに使う行固有トークン — SCHEDULE_ID 再利用との分離 (W3 Codex 第三陣)。
     # SQLite は AUTOINCREMENT 無しの INTEGER PK で削除済み最大 ID を再利用しうる
-    # ため、台帳キーが {schedule_id}:{occurrence} だけだと「実行済み行を削除 →
-    # 新規作成」で旧行の completed 台帳行が新行の claim を永久ブロックする。
+    # ため、記録キーが {schedule_id}:{occurrence} だけだと「実行済み行を削除 →
+    # 新規作成」で旧行の completed 記録行が新行の claim を永久ブロックする。
     # 行作成時に一度だけ採番し、更新では変えない (世代 SYNC_GENERATION=設定の版、
     # トークン=行の同一性)。nullable — 既存行は migrate.py の backfill が埋め、
     # 読み手は NULL を "legacy" として扱う。
@@ -607,15 +603,15 @@ class UserSettings(Base):
     # 入退室通知の画面表示の全体既定。ORM / 生 SQL / 既存 DB の列追加で
     # いずれも表示を既定にし、設定を知らない INSERT でも従来の表示を保つ。
     SHOW_MOVEMENT_NOTICES = Column(Boolean, default=True, server_default=true(), nullable=False)
-    # Metabolism 二水位 (文字数) の全体既定 (2026-09-03)。NULL = 未設定 (組み込み既定に
+    # Metabolism の 2 段階しきい値 (target / high、文字数) の全体既定 (2026-09-03)。NULL = 未設定 (組み込み既定に
     # 従う)。優先順位は 組み込み既定 < この全体設定 < モデル定義 (metabolism_*_chars)。
     # 起動時と PUT /api/config/metabolism-defaults 成功時に
     # saiverse.model_configs.set_global_watermark_defaults へ写される。
-    # 旧 METABOLISM_LOW_CHARS 列は低水位の廃止 (2026-09-04) で削除。
+    # 旧 METABOLISM_LOW_CHARS 列は下限しきい値 (low) の廃止 (2026-09-04) で削除。
     # 旧 PERCEPTION_TARGET_CHARS / PERCEPTION_HIGH_CHARS 列 (2026-09-05 追加) も
-    # 知覚の二水位の廃止 (2026-09-09、docs/intent/presented_context_reduction.md
+    # 知覚の 2 段階しきい値の廃止 (2026-09-09、docs/intent/presented_context_reduction.md
     # 設計 3) で削除 — しきい値は「残す量 / 上限」の一系統だけになった。既存 DB の
-    # 列は migrate.py の KNOWN_COLUMN_DROPS が落とす (落とせない環境では全書換が
+    # 列は migrate.py の KNOWN_COLUMN_DROPS が削除する (削除できない環境では全書換が
     # extra 列を運ばないので、どちらの経路でも消える)。
     METABOLISM_TARGET_CHARS = Column(Integer, nullable=True)
     METABOLISM_HIGH_CHARS = Column(Integer, nullable=True)
@@ -669,7 +665,7 @@ class LineHeadSnapshot(Base):
     MODEL_KEY)) へ移行済み (beat_execution_context.md §3.1、2026-07-17)。
 
     このテーブルは backfill_session_head_snapshots (database/migrate.py) の
-    変換元としてのみ残存し、読み書きの現役経路はない (store の読み口は
+    変換元としてのみ残存し、読み書きの現役経路はない (store の読み取り経路は
     SessionHeadSnapshot へ切り替え済み)。テーブル DROP は後続の掃除 wave
     (drop_empty_legacy_note_tables の先例に倣う)。
 
@@ -693,10 +689,10 @@ class SessionHeadSnapshot(Base):
     """Cached Head Architecture: Session (persona, model) 単位の head snapshot 永続化。
 
     beat_execution_context.md §3.1: head は (persona_id, model_key) に一つ。
-    line はキーに含めない (まはー裁定 2026-07-16 — line で分けると prefix cache の
+    line はキーに含めない (まはーによる設計決定 2026-07-16 — line で分けると prefix cache の
     共用という head の存在意義が死ぬ。サブラインも同じ model なら同じ head を共有)。
     旧 line_head_snapshot (キー=(PERSONA_ID, LINE_ID)) からの移行は
-    database/migrate.py の backfill_session_head_snapshots (冪等、起動時に実行)。
+    database/migrate.py の backfill_session_head_snapshots (再実行しても安全 / 冪等、起動時に実行)。
 
     - SECTIONS_JSON: A 相当。全 Section の snapshot を section.name ->
       serialized JSON の dict として保持 (Section ごとの serialize_snapshot 出力)。
@@ -990,11 +986,11 @@ class ObserverMetric(Base):
 # --- Feed intake (RSS/Atom) — docs/intent/rss_feed_intake.md ---
 
 class FeedSubscription(Base):
-    """フィード購読 1 本。持ち主は Fixture (intent §10-1 裁定: Building 直でなく Fixture)。
+    """フィード購読 1 本。持ち主は Fixture (intent §10-1 の設計決定: Building 直でなく Fixture)。
 
-    ETAG / LAST_MODIFIED は条件付き GET (304) 用のキャッシュ帳簿。
+    ETAG / LAST_MODIFIED は条件付き GET (304) 用のキャッシュ記録。
     CONSECUTIVE_FAILURES / LAST_ERROR は健康チェック (連続失敗フィードの検出) 用。
-    これらは内部帳簿であり、ペルソナに見える Fixture.STATE_JSON へは書かない。
+    これらは内部の DB 記録であり、ペルソナに見える Fixture.STATE_JSON へは書かない。
     """
     __tablename__ = "feed_subscription"
     SUBSCRIPTION_ID = Column(String(36), primary_key=True)
@@ -1034,7 +1030,7 @@ class FeedItem(Base):
     再利用されない」単調性を前提にするため、SQLite の AUTOINCREMENT を明示する
     (sqlite_autoincrement) — 素の INTEGER PRIMARY KEY は最大 id の行を削除
     (published 順の剪定・購読削除) すると次の INSERT が同じ id を再利用し、
-    カーソルより小さい id の新着が永久に配送から漏れる (二十巡目 V1)。
+    カーソルより小さい id の新着が永久に配信から漏れる (二十巡目 V1)。
     既存 DB のテーブルへは migrate.py の _rebuild_feed_item_with_autoincrement
     が再構築で適用する。
     """
@@ -1171,19 +1167,19 @@ class PersonaTask(Base):
     completed_at = Column(DateTime, nullable=True)
     version = Column(Integer, nullable=False, default=0)
     last_actor = Column(String(255), nullable=True)
-    # --- 欲求の帳簿 (desire ledger; 自律行動 v2 §5「意志 — 六型欲求」) ---
+    # --- 欲求の DB 記録 (desire ledger; 自律行動 v2 §5「意志 — 六型欲求」) ---
     # parent_kind='note' の候補 (desire) 行でのみ使う。運用 (減衰・再訪・昇格候補) は
     # saiverse/desire_engine.py の決定論関数群が担う。全て nullable = 追加系
     # migration (try_additive_migration の自動 ADD COLUMN) で安全に足せる。
     desire_type = Column(String(32), nullable=True)    # 六型 (話す/聞く/作る/知る/経験する/自分を更新する)。NULL=未分類
-    desire_source = Column(Text, nullable=True)        # この欲求を生んだ実経験への参照/引用 (接地の証跡)
+    desire_source = Column(Text, nullable=True)        # この欲求を生んだ実経験への参照/引用 (実経験に基づく裏付けの記録)
     desire_state = Column(String(16), nullable=True)   # 'fresh' | 'fading' | 'expired' (NULL は fresh 扱い)
     last_touched_at = Column(DateTime, nullable=True)  # 最終再訪時刻 (鮮度の基準。無ければ created_at)
     touch_count = Column(Integer, nullable=True)       # 再訪回数 (NULL は 0 扱い)
-    # --- 成果物参照 (JSON 配列; judgment_points.md §6 の接地の証跡) ---
-    # セッション終了判断の done 裁定で「このセッションが実際に作った成果物」の
-    # ref (Item ID 等) を刻む。notes (自由記述) と分けるのは、起床判断のバックログ
-    # 提示 (§4「成果物参照の有無つき」) や接地監査が機械可読に読むため。
+    # --- 成果物参照 (JSON 配列; judgment_points.md §6 の実データに基づく裏付け記録) ---
+    # セッション終了判断の done 判定で「このセッションが実際に作った成果物」の
+    # ref (Item ID 等) を記録する。notes (自由記述) と分けるのは、起床判断のバックログ
+    # 提示 (§4「成果物参照の有無つき」) や実体裏付けの監査 (接地監査) が機械可読に読むため。
     # nullable = 追加系 migration (try_additive_migration) で安全に足せる。
     artifact_refs = Column(Text, nullable=True)
     # --- 目的ノードの段階 (stage; life_concept_map.md §3.1「種・段階・位置」) ---
@@ -1198,13 +1194,13 @@ class PersonaTask(Base):
     # 'practice' (営み: 細分化した先がいくら完了しても終わらない) |
     # 'venture' (企て: 細分化した全ての完了で自動的に終わる)。
     # 語の選定理由: practice は「日々続ける営み」(a daily practice) の英語慣用で
-    # 無限継続の含意があり、venture は「結末のある企て」(undertaking) の含意が強い。
+    # 無限継続の意味合いがあり、venture は「結末のある企て」(undertaking) の意味合いが強い。
     # project (Note の note_type と衝突) / activity (ACTIVITY_STATE と衝突) を避けた。
     # NULL = 未指定 (葉ノードや未分類)。
     nature = Column(String(16), nullable=True)
     # 昇格・命名の来歴 (JSON 配列の ref 群; artifact_refs と同形式)。
     # 収穫 (mark → candidate) や命名 (テーマノード ← 航跡クラスタのメンバー) の
-    # 由来ノード参照を刻む (§3.1「昇格の来歴リンクを残せば意志がクエリ可能な実体になる」)。
+    # 由来ノード参照を記録する (§3.1「昇格の来歴リンクを残せば意志がクエリ可能な実体になる」)。
     # NULL = 来歴なし。
     promoted_from = Column(Text, nullable=True)
     __table_args__ = (
@@ -1259,7 +1255,7 @@ class PersonaDayPlan(Base):
       ref: "task:N"|"desire:N"|"none",
       facility: building_id|"own_room", budget_rounds: int, note: str,
       status: "pending"|"fired"|"deferred"|"skipped"|"done", defer_count: int}, ...]
-    旧語彙 (六型/暮らし/休む) は封印済みだが、既存行の帳簿としては残りうる。
+    旧語彙 (六型/暮らし/休む) は封印済みだが、既存行の DB 記録としては残りうる。
 
     コマ開始の駆動は saiverse/day_plan.py が EventScheduler へ push する決定論
     処理であり、コマ開始は判断点ではない = LLM を呼ばない
@@ -1291,7 +1287,7 @@ class PersonaTimetableTemplate(Base):
       title: str | 省略/null, facility: building_id|"own_room" | 省略/null,
       note: str | 省略/null, budget_rounds: int | 省略/null,
       ref: "task:N"|"desire:N"|"track:N"|"none" | 省略/null}, ...]
-    null / 欠落 = **穴** (朝、起床判断でペルソナが埋める。intent §5.3)。
+    null / 欠落 = **空き枠** (朝、起床判断でペルソナが埋める。intent §5.3)。
 
     不変条件 (intent §9-1): このテーブルを書き換える唯一の経路は
     ``saiverse.timetable_template.save_template`` / ``delete_template`` で、
@@ -1318,9 +1314,9 @@ class Episode(Base):
     ライフビューの一次データ源 (一覧は SELECT のみで LLM 不要)。
 
     - 行はペルソナ単位 (複数主観: 境界と意味は参加者ごとに引かれる §9)。
-      同一の世界的出来事は OCCURRENCE_ID で束ねる。
+      同一の世界的出来事は OCCURRENCE_ID で紐づける。
     - 無計画の出来事は ORIGIN_REF が NULL (= 自発)。予定に偽のコマを起こさない (§6)。
-    - 閉じ処理は意味を書かず再訪の鍵 (DIGEST_REF) だけ書く (§9)。
+    - 閉じ処理は意味を書かず再訪用の参照キー (DIGEST_REF) だけ書く (§9)。
     - 時刻は epoch 秒 int。刻印は必ず ``saiverse.clock.now()`` 経由
       (一日シミュレータの仮想クロック尊重、autonomous_behavior_v2.md §12)。
       そのため server_default は使わない (PersonaDayPlan と同じ判断)。
@@ -1336,7 +1332,7 @@ class Episode(Base):
     SHORT_ID = Column(Integer, nullable=True)
     # 'conversation' | 'work_session' | 'slot' | 'presence' | 'stroll' | 'other'
     KIND = Column(String(32), nullable=False)
-    # 同一の世界的出来事を複数ペルソナ行で束ねる相関 ID (§8.1 複数主観)。NULL = 単独。
+    # 同一の世界的出来事を複数ペルソナ行で紐づける相関 ID (§8.1 複数主観)。NULL = 単独。
     OCCURRENCE_ID = Column(String(64), nullable=True)
     STARTED_AT = Column(Integer, nullable=False)  # epoch 秒
     ENDED_AT = Column(Integer, nullable=True)     # epoch 秒。open の間は NULL
@@ -1345,7 +1341,7 @@ class Episode(Base):
     # 出自参照 (コマ・呼びかけ等)。NULL = 自発 (無計画の出来事は出自なしが合法)。
     ORIGIN_REF = Column(String(255), nullable=True)
     STATUS = Column(String(16), nullable=False, default="open")  # 'open' | 'closed'
-    # 閉じダイジェスト参照 (再訪の鍵。意味は書かない §9)。NULL = 未発行。
+    # 閉じダイジェスト参照 (再訪用の参照キー。意味は書かない §9)。NULL = 未発行。
     DIGEST_REF = Column(String(255), nullable=True)
     META_JSON = Column(Text, nullable=True)
     __table_args__ = (
@@ -1358,13 +1354,13 @@ class Episode(Base):
 class EpisodeInheritance(Base):
     """継承エッジ (継承 DAG): 範囲ノード (出来事) 間の認識の連続性を表す第二の関係。
 
-    experience_structure.md §3.3 の「継承 DAG」の器。包含の木 (episodes の
+    experience_structure.md §3.3 の「継承 DAG」を格納するテーブル。包含の木 (episodes の
     kind + occurrence による親子) とは**独立**な、体験の連続性 (どの範囲を
     直接の元として続きを始めたか / どの範囲をメモリ・digest 経由で知っているか)
     を張る有向エッジ。1 つの子範囲ノードは 0..n 親を持てる (DAG)。
 
     - **継承 ≠ 時刻**。従来 created_at を継承の代用にしていたことが時系列の嘘の
-      根本原因 (§3.3)。時刻は Episode の属性に降り、語り (咀嚼) の文脈は
+      根本原因 (§3.3)。時刻は Episode の属性に降り、語り (咀嚼) のコンテキストは
       このエッジに従う。
     - エッジには**層の型** (:data:`LAYER`) がある: ``fact`` (事実層の継承 —
       スレッド継続・リプランティング・分岐再生成の直接の元) / ``digest``
@@ -1375,7 +1371,7 @@ class EpisodeInheritance(Base):
       ③SAIVerse Lite への一時引っ越しと帰還マージ ④メティス取り込み
       (transcript の parentUuid がエッジ原料) を表現する。
     - **ネイティブ構造** — 取り込み用の特例にせず、範囲が開いた瞬間に (選択が
-      あれば) 機械的に記帳する (§11-4)。エッジが無い既存データは「直列」の
+      あれば) 機械的に記録する (§11-4)。エッジが無い既存データは「直列」の
       縮退で無害。
 
     行はペルソナ単位 (Episode と同じ)。範囲ノードは
@@ -1403,7 +1399,7 @@ class EpisodeInheritance(Base):
     CREATED_AT = Column(Integer, nullable=False)  # epoch 秒 (clock.now() 経由)
     META_JSON = Column(Text, nullable=True)
     __table_args__ = (
-        # 同一 (子, 親, 層) の重複エッジを禁止 (記帳を冪等に倒す土台)。
+        # 同一 (子, 親, 層) の重複エッジを禁止 (記録を再実行しても安全 (冪等) にする土台)。
         UniqueConstraint(
             "CHILD_EPISODE_ID", "PARENT_EPISODE_ID", "LAYER",
             name="uq_episode_inheritance_edge",
@@ -1416,12 +1412,12 @@ class EpisodeInheritance(Base):
 
 
 # ============================================================================
-# 実行台帳 (Execution Ledger) — 不可逆な実行と記録の分裂を防ぐ共通基盤
+# 実行記録テーブル (execution_ledger / Execution Ledger) — 不可逆な実行と記録の分裂を防ぐ共通基盤
 # docs/intent/execution_ledger.md (v0.3, Phase 0)
 # ============================================================================
 
 class ExecutionLedgerEntry(Base):
-    """実行台帳: 一回の不可逆な実行 (LLM 実行・世界状態の変更) の identity と状態。
+    """実行記録テーブル (execution_ledger): 一回の不可逆な実行 (LLM 実行・世界状態の変更) の identity と状態。
 
     状態機械 (intent §2.1):
     ``prepared → running → applied → completed`` / ``failed`` / ``unknown``。
@@ -1431,10 +1427,10 @@ class ExecutionLedgerEntry(Base):
     - ``(KIND, IDEMPOTENCY_KEY)`` の UNIQUE 制約が境界イベントの二重発火を
       一意に収束させる (§2.1 冪等キー)。IDEMPOTENCY_KEY は NULL 可 —
       SQLite は UNIQUE 制約で NULL 同士を衝突させないため、一意性不要な
-      実行は素通りする (意図どおり)。
+      実行はそのまま通過する (意図どおり)。
     - PERSONA_ID に FK は張らない (intent §4 スキーマ案どおり。世界横断の
       実行は NULL、LLMUsageLog と同じ判断)。
-    - 時刻は epoch 秒 int。刻印は必ず ``saiverse.clock.now()`` 経由
+    - 時刻は epoch 秒 int。時刻の記録は必ず ``saiverse.clock.now()`` 経由
       (仮想クロック尊重、Episode / PersonaDayPlan と同じ判断で
       server_default は使わない)。
     """
@@ -1447,7 +1443,7 @@ class ExecutionLedgerEntry(Base):
     PERSONA_ID = Column(String(255), nullable=True)  # 対象ペルソナ (世界横断は NULL)
     # prepared / running / applied / completed / failed / unknown
     STATUS = Column(String(16), nullable=False)
-    PAYLOAD_JSON = Column(Text, nullable=True)  # 実行の入力文脈 (再開・照合に必要な最小限)
+    PAYLOAD_JSON = Column(Text, nullable=True)  # 実行の入力コンテキスト (再開・照合に必要な最小限)
     RESULT_JSON = Column(Text, nullable=True)   # 実行結果の要約 (精算ラウンド数、生成物 ref 等)
     ERROR = Column(Text, nullable=True)         # 最後の失敗理由 / unknown 化の理由
     CREATED_AT = Column(Integer, nullable=False)  # epoch 秒
@@ -1461,17 +1457,17 @@ class ExecutionLedgerEntry(Base):
 
 
 class ExecutionOutboxItem(Base):
-    """送信トレイ: world DB と memory.db を跨ぐ書き込みの配達保証 (intent §2.2)。
+    """送信トレイ: world DB と memory.db を跨ぐ書き込みの反映保証 (intent §2.2)。
 
     「memory.db にこれを書く」というやること自体を、世界側の適用 (applied) と
-    **同一トランザクション**で world DB に書く。配送は persona 単位 FIFO
+    **同一トランザクション**で world DB に書く。反映は persona 単位の FIFO
     (OUTBOX_ID 昇順) — 先頭が失敗している間、後続は試行しない (記憶の順序
-    一貫性、不変条件 8)。dead (再試行上限超過) は人裁定に回す終端で、
-    黙って捨てない。FIFO 上は「先頭」とみなさず飛ばす (後続をブロックしない)。
+    一貫性、不変条件 8)。dead (再試行上限超過) は人による判断に回す終端で、
+    エラーを出さずに破棄しない。FIFO 上は「先頭」とみなさず飛ばす (後続をブロックしない)。
 
-    PAYLOAD_JSON は配送内容 (本文・タグ・名義・実行時刻) を**実行時点で凍結**
-    したもの。配送遅延があっても変形しない (不変条件 6)。例外は部屋 ID の付け替え
-    (saiverse/building_id_repair.py) で、未配達の行の中の同じ部屋を指す識別子だけを
+    PAYLOAD_JSON は反映内容 (本文・タグ・名義・実行時刻) を**実行時点で凍結**
+    したもの。反映の遅延があっても変形しない (不変条件 6)。例外は部屋 ID の付け替え
+    (saiverse/building_id_repair.py) で、未反映の行の中の同じ部屋を指す識別子だけを
     新しい ID に置き換える (表す事実は変わらない)。
     """
     __tablename__ = "execution_outbox"
@@ -1479,23 +1475,23 @@ class ExecutionOutboxItem(Base):
     EXECUTION_ID = Column(String(36), ForeignKey("execution_ledger.EXECUTION_ID"), nullable=False)
     # 'saimemory.append' / 'perception.push' / 'building.ingest_mark' 等
     TARGET = Column(String(255), nullable=False)
-    PERSONA_ID = Column(String(255), nullable=True)  # 配送先 persona (FIFO 順序の単位)
-    PAYLOAD_JSON = Column(Text, nullable=False)      # 配送内容 (実行時点で凍結)
+    PERSONA_ID = Column(String(255), nullable=True)  # 反映先の persona (FIFO 順序の単位)
+    PAYLOAD_JSON = Column(Text, nullable=False)      # 反映内容 (実行時点で凍結)
     STATUS = Column(String(16), nullable=False)      # pending / delivered / dead
     ATTEMPTS = Column(Integer, nullable=False, default=0)
     LAST_ERROR = Column(Text, nullable=True)
     CREATED_AT = Column(Integer, nullable=False)     # epoch 秒
     DELIVERED_AT = Column(Integer, nullable=True)    # epoch 秒
     __table_args__ = (
-        # persona 単位 FIFO の pending 走査 (関所 flush) 用
+        # persona 単位 FIFO の pending 走査 (チェックポイントでの flush) 用
         Index("idx_execution_outbox_persona_status", "PERSONA_ID", "STATUS"),
-        # execution 単位の全配送確認 (applied → completed の証跡) 用
+        # execution 単位の全件反映確認 (applied → completed の記録) 用
         Index("idx_execution_outbox_execution", "EXECUTION_ID", "STATUS"),
     )
 
 
 # ============================================================================
-# タスク帳 (Task Book) — 相手のある一件の台帳
+# タスク帳 (Task Book) — 相手のある一件の記録テーブル
 # docs/intent/autonomous_behavior_v3.md §4.1-2 / §4.2 / §9-5
 # ============================================================================
 
@@ -1503,9 +1499,9 @@ class TaskBookEntry(Base):
     """タスク帳: 相手のある約束・依頼の一件 (autonomous_behavior_v3.md §4.1-2)。
 
     現行の統合タスクテーブル (persona_task) を痩せた形に作り直したもの。
-    UI にも「タスク帳」の名で出る。設計の軸は二本 (2026-08-19 裁定):
+    UI にも「タスク帳」の名で出る。設計の軸は二本 (2026-08-19 設計決定):
 
-    - **器を決めるのは相手の有無**。相手のいる約束・依頼は、期限が無くても
+    - **このテーブルに入れるかを決めるのは相手の有無**。相手のいる約束・依頼は、期限が無くても
       タスク帳に入る (失くすことが許されないから機械が持つ)。
     - **機械の引き当て (締め切り優先の決定論) に乗るのは期限のある行だけ**。
       ``DUE_AT`` は省略可で、**NULL = 期限なし** — 「ずっと一緒にいようね」型の
@@ -1516,18 +1512,18 @@ class TaskBookEntry(Base):
     この軸から、受け入れられる行は三形: **相手のある一件** (期限任意) /
     **期限つきの自分だけの一件** (「帰宅前に仕上げたいもの」型) /
     **システムタスク** (ORIGIN='system'、期限も相手も任意)。期限も相手も
-    無い行はタスク帳ではなく手帳 (やりたいメモ) の領分で、受け入れない。
+    無い行はタスク帳ではなく手帳 (やりたいメモ) の担当範囲であり、受け入れない。
 
     状態は §4.2 の三値 (ある / やり終えた / 取り下げた) = 'open' / 'done' /
-    'withdrawn'。完遂の接地 (§9-5): 相手のある一件の完遂には成果物参照
+    'withdrawn'。実データに基づく完遂の確認 (§9-5): 相手のある一件の完遂には成果物参照
     (``ARTIFACT_REF``) か顛末一行 (``OUTCOME``) が要る — v2 の空洞完了
-    (やった風の独白で done) を防ぐ証跡。自分だけの一件は任意。
+    (やった風の独白で done) を防ぐ記録。自分だけの一件は任意。
 
     システムタスク (§9-5) もこの行の亜種 (``ORIGIN`` = 'system'): 機械が
     ペルソナに差し込む急ぎでない依頼。引き当て順は 締め切り → システムタスク
     → プール。
 
-    - 時刻は epoch 秒 int。刻印は必ず ``saiverse.clock.now()`` 経由
+    - 時刻は epoch 秒 int。時刻の記録は必ず ``saiverse.clock.now()`` 経由
       (仮想クロック尊重 — ExecutionLedgerEntry と同じ判断で server_default は
       使わない)。
     - 操作は saiverse/task_book.py に集約する — 生 SQL で書かないこと。
@@ -1548,18 +1544,18 @@ class TaskBookEntry(Base):
     ORIGIN_REF = Column(String(255), nullable=True)
     # 'open' (ある) | 'done' (やり終えた) | 'withdrawn' (取り下げた)。
     STATUS = Column(String(16), nullable=False, default="open")
-    # 成果物参照 — 相手のある完遂の証跡。
+    # 成果物参照 — 相手のある完遂を示す記録。
     ARTIFACT_REF = Column(String(255), nullable=True)
     # 顛末一行 — 参照できる物が無い行為系の完遂の代替。
     OUTCOME = Column(Text, nullable=True)
     CREATED_AT = Column(Integer, nullable=False)  # epoch 秒 (clock.now() 経由)
     CLOSED_AT = Column(Integer, nullable=True)    # done / withdrawn になった時刻
     META_JSON = Column(Text, nullable=True)
-    # 冪等キー — 同じ書き込み試行の再実行 (スルースの再試行等) で同じ約束が
+    # 冪等キー — 同じ書き込み試行の再実行 (Sluice (記憶抽出) の再試行等) で同じ約束が
     # 別 TASK_ID として増えるのを防ぐ。キーは呼び手が採番する
-    # (例: スルース実行 ID + 操作番号)。NULL の行は一意制約にかからない。
+    # (例: Sluice 実行 ID + 操作番号)。NULL の行は一意制約にかからない。
     IDEM_KEY = Column(String(255), nullable=True)
-    # 楽観ロックの版数 — update/update の並行競合 (後書きが先書きを黙って
+    # 楽観ロックの版数 — update/update の並行競合 (後書きが先書きをエラーを出さずに
     # 上書きする消失) を検出する。遷移 UPDATE の WHERE に「読んだ時点の値」を
     # 含め、SET で +1 する (saiverse/task_book.py の _guarded_transition)。
     # add_entry は 0 で作る。軽量シンク (schema_sync) の後付け列は NULL で
@@ -1608,7 +1604,7 @@ class PersonaPackImport(Base):
     IMPORT_ID があれば世界側の工程をやり直さずに印だけ消す (整数の主キーを
     振り直す表は INSERT OR IGNORE で二重登録を防げないため)。
 
-    正典はこのモデル。importer.py は古い DB に備えて同じ形の
+    基準仕様 (正) はこのモデル。importer.py は古い DB に備えて同じ形の
     CREATE TABLE IF NOT EXISTS を持つ (列を変えるときは両方を揃える)。
     """
     __tablename__ = "persona_pack_imports"
@@ -1639,7 +1635,7 @@ class RuntimeAlert(Base):
     届かない。
 
     時刻は epoch 秒 int。ユーザーが現実に読む「最後に起きた時刻」なので
-    ``time.time()`` (実時刻) で刻む。
+    ``time.time()`` (実時刻) で記録する。
     """
     __tablename__ = "runtime_alerts"
     ALERT_ID = Column(Integer, primary_key=True, autoincrement=True)

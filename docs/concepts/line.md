@@ -8,7 +8,7 @@
 
 ## 役割
 
-同じペルソナの思考でも「重量級モデルで Track 横断のメインキャッシュに載せる会話」と「軽量モデルでこのターン限りの下調べ」では、モデル・キャッシュ寿命・記録の残り方が違う。line/aspect は、この違いを毎回の呼び出しで宣言し、**プロンプトキャッシュの効き方を制御する**ための仕組み。
+同じペルソナの思考でも「重量級モデルで Track 横断のメインキャッシュに載せる会話」と「軽量モデルでこのターン限りの下調べ」では、モデル・キャッシュの有効期限 (TTL)・記録の残り方が違う。line/aspect は、この違いを毎回の呼び出しで宣言し、**プロンプトキャッシュの効き方を制御する**ための仕組み。
 
 ## 仕組み
 
@@ -43,7 +43,7 @@ Track 内の処理は複数の **line** に分かれ、3つの独立した軸で
 
 - [Track](track.md) — line はこの中で分岐する
 - [Pulse](pulse.md) — line は Pulse 階層を表現する
-- [Session](session.md) / [Metabolism](metabolism.md) — scope はキャッシュ寿命に効く
+- [Session](session.md) / [Metabolism](metabolism.md) — scope はキャッシュの有効期限 (TTL) に効く
 - [Spell](spell.md) — `run_playbook` Spell がサブライン（WORKER）を起動する
 
 ## 参照

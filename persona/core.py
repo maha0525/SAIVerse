@@ -12,22 +12,16 @@ from saiverse_memory import SAIMemoryAdapter
 from llm_clients import get_llm_client
 from saiverse.model_configs import model_supports_images
 from persona.history_manager import HistoryManager
-from persona.emotion_module import EmotionControlModule
 from database.models import AI as AIModel
 from persona.bootstrap import (
     initialise_memory_adapter,
     load_session_data,
-)
-from persona.constants import (
-    RECALL_SNIPPET_PULSE_MAX_CHARS,
 )
 from persona.history import initialise_pulse_state
 from persona.tasks import PersonaTaskStore
 from persona.mixins import (
     PersonaGenerationMixin,
     PersonaHistoryMixin,
-    PersonaMovementMixin,
-    PersonaEmotionMixin,
 )
 
 load_dotenv()
@@ -36,8 +30,6 @@ load_dotenv()
 class PersonaCore(
     PersonaGenerationMixin,
     PersonaHistoryMixin,
-    PersonaMovementMixin,
-    PersonaEmotionMixin,
 ):
     # 特殊ペルソナの役割 (AI.PERSONA_ROLE 由来)。None=通常ペルソナ、'ruler'=Region RPG の GM。
     # 構築後に manager 側 (manager/persona.py) が設定する。設計: temp/region_rpg_intent.md §B
@@ -63,9 +55,6 @@ class PersonaCore(
         start_building_id: str = "air_room",
         model: str = "gpt-4o",
         lightweight_model: Optional[str] = None,
-        vision_model: Optional[str] = None,
-        audio_model: Optional[str] = None,
-        video_model: Optional[str] = None,
         memory_weave_model: Optional[str] = None,
         context_length: int = 120000,
         user_room_id: str = "user_room",
@@ -145,9 +134,6 @@ class PersonaCore(
         # Initialize remaining attributes
         self.model = model
         self.lightweight_model = lightweight_model
-        self.vision_model = vision_model
-        self.audio_model = audio_model
-        self.video_model = video_model
         self.memory_weave_model = memory_weave_model
         self.provider = provider
         self.context_length = context_length
@@ -164,7 +150,6 @@ class PersonaCore(
         # head_pipeline 側 (LineHeadSnapshot + VisualContextSection) に統合済み。
         # persona 属性としては保持しない。詳細: docs/intent/cached_head_architecture.md
 
-        self.emotion_module = EmotionControlModule()
         tz_label = (timezone_name or "UTC").strip() or "UTC"
         if isinstance(timezone_info, str):
             candidate = timezone_info.strip() or tz_label

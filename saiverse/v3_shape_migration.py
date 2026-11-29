@@ -1,6 +1,6 @@
-"""v0.3「形の層」への機械写し — 旧データを新しい器へ、解釈なしで移す。
+"""v0.3「形の層」への機械写し — 旧データを新しいデータ構造へ、解釈なしで移す。
 
-autonomous_behavior_v3.md §9-8 の裁定の実装。芯は一行:
+autonomous_behavior_v3.md §9-8 の設計決定の実装。要点は一行:
 
     **意味の解釈が要る移行はやらない。機械的に写せるものだけ写す。**
 
@@ -24,13 +24,13 @@ autonomous_behavior_v3.md §9-8 の裁定の実装。芯は一行:
 呼び出し元は ``SAIVerseManager._on_persona_registered`` — 起動時ロード・動的作成・
 Blueprint spawn の全経路が通る統一フック (``note_theme_migration`` と同じ扇形移行)。
 
-**冪等の設計は二段**:
+**再実行しても安全 (冪等) にする設計は二段**:
 
 - **一回きりのマーカー** (``memory.db`` の ``embed_metadata`` KV、キーは
-  :data:`MARKER_KEY`)。スルースの旧パンマーカー移行 (``sea/sluice.py``) と同じ
+  :data:`MARKER_KEY`)。Sluice (記憶抽出) の旧処理済み位置マーカー移行 (``sea/sluice.py``) と同じ
   置き場・同じ「新キーが無いときだけ走る」判定。書き込み先と同じ DB に置くので、
   memory.db を差し替え・復元しても「写したか」と「写した中身」がずれない。
-- **個々の書き込み自身の冪等**。アクティビティは名前で get-or-create
+- **個々の書き込み自体の冪等性**。アクティビティは名前で get-or-create
   (open な名前の部分ユニーク索引)、メモは ``idem_key``、コア記憶は
   ``metadata.idem_key`` (:data:`CORE_IDEM_KEY_PREFIX`) の照会。マーカーが
   何らかの理由で失われても、二周目が同じものを二重に作らない。
@@ -66,8 +66,8 @@ MARKER_KEY = "v3_shape_migration_done"
 #: 手帳の ``origin`` 語彙のうち、本移行が使うもの (pocketbook.ACTIVITY_ORIGINS)。
 ORIGIN_MIGRATION = "migration"
 
-#: コア記憶の冪等キーの前置き (後ろに persona_id が付く)。
-#: ``add_core_memory`` の ``metadata`` へ刻み、二周目は照会して書かない。
+#: コア記憶の冪等キー (重複防止用キー) の接頭辞 (後ろに persona_id が付く)。
+#: ``add_core_memory`` の ``metadata`` へ記録し、二周目は照会して書かない。
 CORE_IDEM_KEY_PREFIX = "migration:life_purpose:"
 
 #: 完了・中止した Track は「生きた関心」ではないので写さない
@@ -140,8 +140,8 @@ def _existing_columns(db: Any, table: str) -> set:
 
     途中バージョンからの移行では、参照したい列がまだ / もう無いことがある。
     これは「正常にデータなし」であって読み取り失敗ではない — だが判別は
-    **例外の丸呑みではなく明示の列検査**で行う。例外で判別すると、ロックや
-    破損のような直すべき失敗まで「列が無いだけ」として飲み込んでしまう。
+    **例外を一括で無視するのではなく明示の列検査**で行う。例外で判別すると、ロックや
+    破損のような直すべき失敗まで「列が無いだけ」として無視してしまう。
     """
     rows = db.execute(text(f"PRAGMA table_info({table})")).fetchall()
     return {str(r[1]).lower() for r in rows}
@@ -187,10 +187,10 @@ def _read_sources(manager: Any, persona_id: str) -> Optional[Dict[str, Any]]:
                     text(
                         # status IS NULL を明示的に拾う: SQL の NOT IN は
                         # NULL に対して NULL (= 偽) を返すため、条件を書かないと
-                        # 「完了でも中止でもない生きた関心」が黙って落ちる。
+                        # 「完了でも中止でもない生きた関心」がエラーを出さずに除外される。
                         # 列は NOT NULL だが、この移行が読むのは**既に配布済みの
                         # 世界の DB** で、古いスキーマの残骸が入りうる
-                        # (2026-08-22 掃討フェーズ 束 6c 指摘 3a)。
+                        # (2026-08-22 一掃フェーズ 束 6c 指摘 3a)。
                         "SELECT title FROM action_track "
                         "WHERE persona_id = :pid AND ("
                         "  status NOT IN ('completed', 'aborted') "
@@ -259,7 +259,7 @@ def _read_sources(manager: Any, persona_id: str) -> Optional[Dict[str, Any]]:
 
 
 def migrate_persona_to_v3_shape(manager: Any, persona_id: str) -> Dict[str, int]:
-    """persona_id の旧データを v0.3 の器へ機械写しする (一回きり・冪等)。
+    """persona_id の旧データを v0.3 のデータ構造へ機械写しする (1 回限り・再実行しても安全 (冪等))。
 
     完了マーカーが立つのは「写し切った」ときと「**正常に**写すものが無かった」
     ときだけ。写し元を読めなかった場合はマーカーを立てずに降りるので、次回の
@@ -267,7 +267,7 @@ def migrate_persona_to_v3_shape(manager: Any, persona_id: str) -> Dict[str, int]
 
     Returns:
         ``{"core_memories", "activities", "memos"}`` の書き込み件数。
-        既に済んでいる / 写すものが無い / 器が使えない / 写し元を読めなかった
+        既に済んでいる / 写すものが無い / 保存先が使えない / 写し元を読めなかった
         場合は全部 0。
     """
     empty = {"core_memories": 0, "activities": 0, "memos": 0}
@@ -334,7 +334,7 @@ def migrate_persona_to_v3_shape(manager: Any, persona_id: str) -> Dict[str, int]
             # --- 巻き戻せる書き込み (commit=False で 1 トランザクション) ---
             try:
                 # 1) interests / vocations / Track の関心 → アクティビティ。
-                #    どれも「できる・好きな活動」の名前で、器は同じ (§13.1 の
+                #    どれも「できる・好きな活動」の名前で、データ構造は同じ (§13.1 の
                 #    レパートリー = アクティビティ名の一覧の眺め)。
                 activity_names: List[str] = []
                 if life_purpose:
@@ -350,11 +350,11 @@ def migrate_persona_to_v3_shape(manager: Any, persona_id: str) -> Dict[str, int]
 
                 # 2) desire 候補 → やりたいメモ。
                 #    メモは activity_id 必須 (§13.6 に「どこにも属さない」メモの
-                #    席は無い) なので、一件ごとに同名のアクティビティを立てて
+                #    配置場所はない) なので、一件ごとに同名のアクティビティを立てて
                 #    そこへ吊る。粒度が細かすぎるものが混ざる実害は一覧の一行で、
-                #    掃除は本人かユーザー (§9-8 ② の明示裁定)。
-                #    受け皿を 1 本にまとめる案は採らない — 「どのアクティビティに
-                #    属するか」を機械が決めるのは意味の解釈で、§9-8 の芯に反する。
+                #    掃除は本人かユーザー (§9-8 ② の明示的な設計決定)。
+                #    フォールバック先を 1 本にまとめる案は採らない — 「どのアクティビティに
+                #    属するか」を機械が決めるのは意味の解釈で、§9-8 の核心に反する。
                 for desire in sources["desires"]:
                     activity = get_or_create_activity(
                         conn, desire["title"], ORIGIN_MIGRATION, commit=False,
@@ -381,7 +381,7 @@ def migrate_persona_to_v3_shape(manager: Any, persona_id: str) -> Dict[str, int]
             # --- 巻き戻せない書き込み (add_core_memory は自分で commit する) ---
             # 3) purpose の一文 → コア記憶 (§9-5: 在り方であって活動ではないので
             #    手帳には入れない。常駐注入で全 Pulse から見える)。
-            #    ここより前の書き込みは確定済みで、どれも自前の冪等を持つ。
+            #    ここより前の書き込みは確定済みで、どれも自前の冪等性を持つ。
             #    コア記憶自身も idem_key で get-or-create にしてあるので、
             #    この後 (マーカーを含む) で転んでも再実行で二重にならない。
             if life_purpose and life_purpose["purpose"]:

@@ -125,13 +125,13 @@ def ai_stem_taken(
     building_ids: BuildingIdAvailability,
     saiverse_home: Path,
 ) -> bool:
-    """``stem`` が AIID・記憶フォルダ・私室 Building のどれかの席を埋めているか。
+    """``stem`` が AIID・記憶フォルダ・私室 Building のどれかですでに使用されているか。
 
     自動生成の連番 (persona_N / ruler_N) を選ぶ側が、AIID と私室の両方の空きを
-    まとめて予約するための検査。AIID の比較は大文字小文字を畳む — ID はフォルダ名
+    まとめて予約するための検査。AIID の比較は大文字小文字を区別しない — ID はフォルダ名
     (``~/.saiverse/personas/<id>/``) になり、Windows のファイルシステムは大文字
     小文字を区別しないため、DB 上は別行でも保存先が同じになる。削除したペルソナの
-    ID も、記憶フォルダが残っていれば埋まっているとみなす (:func:`find_persona_folder`)
+    ID も、記憶フォルダが残っていれば使用済みとみなす (:func:`find_persona_folder`)
     — 同じ ID の新しいペルソナが前のペルソナの memory.db を開かないため。私室の ID は
     新しい建物に付けてよい ID かの規則 (``building_ids``。既存の建物・``deleted_`` の
     形・消した建物の付け替えが済んでいない元の ID を避ける) で見る — 私室の ID だけ
@@ -148,10 +148,10 @@ def ai_stem_taken(
 
 
 def purge_persona_state_rows(db, ai_id: str) -> Dict[str, int]:
-    """ペルソナ削除の後始末: 現在の状態として読まれる行を消す (``delete_ai`` の双子が共有)。
+    """ペルソナ削除の後始末: 現在の状態として読まれる行を消す (対になる 2 つの ``delete_ai`` が共有)。
 
     FK (ai.AIID) は宣言のみで DB は強制しないので、消さないと孤児行が残り、主キーや
-    UNIQUE に AIID を含む表 (user_ai_link など) は同じ ID での作成を落とす。過去の
+    UNIQUE に AIID を含む表 (user_ai_link など) は同じ ID での作成をエラーにする。過去の
     記録 (使用量・入退室・会話・出来事・タスク・メタ判断など) は残す。どの表を消し、
     どれを残すかの仕分けと根拠は
     docs/issues/persona_delete_leaves_orphans_and_reuses_ids.md の「仕分け表」。
@@ -382,9 +382,6 @@ class PersonaMixin:
                 pid, persona_model, choice.source,
             )
         persona_lightweight_model = db_ai.LIGHTWEIGHT_MODEL
-        persona_vision_model = db_ai.VISION_MODEL
-        persona_audio_model = db_ai.AUDIO_MODEL
-        persona_video_model = db_ai.VIDEO_MODEL
         persona_memory_weave_model = getattr(db_ai, "MEMORY_WEAVE_MODEL", None)
 
         from saiverse.data_paths import find_file, PROMPTS_DIR
@@ -416,9 +413,6 @@ class PersonaMixin:
             start_building_id=private_room_id,
             model=persona_model,
             lightweight_model=persona_lightweight_model,
-            vision_model=persona_vision_model,
-            audio_model=persona_audio_model,
-            video_model=persona_video_model,
             memory_weave_model=persona_memory_weave_model,
             context_length=persona_context_length,
             user_room_id=self.user_room_id,
@@ -701,14 +695,14 @@ class PersonaMixin:
                     )
                 ai_stem = custom_ai_id
             else:
-                # 日本語名など slug が残らない名前は persona_<連番> へ落ちる。
+                # 日本語名など slug が残らない名前は persona_<連番> へフォールバックする。
                 # 連番を選ぶときは私室 Building の空きも一緒に予約する — 契約より
                 # 前に作られた「AIID は日本語のまま・私室だけ persona_N」という
                 # 既存ペルソナがいるため、AIID だけ見て選ぶと既存の私室と番号が
                 # 食い違う (entrance_id_for と同じ、選ぶ側が予約する形)。
                 # ensure_unique は付けない: slug が立つ名前の ID 衝突は下の
-                # 「already exists」で音を立てて返す (Building と同じ裁定 —
-                # 連番で黙って避けると、名前と違う ID が無言で生まれる)。
+                # 「already exists」エラーを明示的に返す (Building と同じ設計決定 —
+                # 連番でサイレントに回避すると、名前と違う ID が通知なしに生まれる)。
                 ai_stem = build_identifier(
                     name,
                     stem="persona",
@@ -776,7 +770,7 @@ class PersonaMixin:
                 SYSTEMPROMPT=system_prompt,
                 DESCRIPTION=f"A new persona named {name}.",
                 AUTO_COUNT=0,
-                # 既定 ON (owner 裁定 2026-07-14)。旧 ACTIVITY_STATE 時代の既定は
+                # 既定 ON (owner の設計決定 2026-07-14)。旧 ACTIVITY_STATE 時代の既定は
                 # "Idle" (自律 OFF) だったが、ライフ (PersonaSchedule の起床・就寝) が
                 # 未設定なら自律 ON でも発火しない (watchdog が "no day_open schedule"
                 # で skip) ため暴走しない。「止めたいものをピンポイントで止める」
@@ -787,10 +781,10 @@ class PersonaMixin:
                 # 保存しないもので、ここで写すと解除しても上書きのモデルが残る
                 # (docs/intent/persona_model_selection.md 決まったこと 1)。
                 DEFAULT_MODEL=None,
-                # 既定 ON (まはー裁定 2026-09-01)。旧 False は「ログインポート直後に
-                # 全量が自動編纂される事故」の防止だったが、その経路は §13 (編纂は
+                # 既定 ON (まはーの設計決定 2026-09-01)。旧 False は「ログインポート直後に
+                # 全量が自動で Chronicle 生成される事故」の防止だったが、その経路は §13 (Chronicle 生成は
                 # 提示窓の中だけ) と §16 (窓の外の過去は明示ボタン + 費用確認のみ) で
-                # 構造的に消滅した。ON で起きるのは会話の営みに伴う窓の畳みだけ。
+                # 構造的に消滅した。ON で起きるのは会話の営みに伴う窓の圧縮だけ。
                 CHRONICLE_ENABLED=True,
                 PRIVATE_ROOM_ID=new_building_id,
                 PERSONA_ROLE=persona_role,

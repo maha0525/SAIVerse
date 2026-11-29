@@ -8,10 +8,10 @@
 
 ## 土台 3 ブロック
 
-ユースケースを機構に畳むと、Phase 5 の土台は 3 ブロックに集約される:
+ユースケースを機構別にまとめると、Phase 5 の土台は 3 ブロックに集約される:
 
 - **ブロック A**: Handler `tick()` + Track パラメータ機構 + 内部 alert (`SAIVERSE_HANDLER_TICK_INTERVAL_SECONDS`)
-- **ブロック B**: 時間差ツール基盤 (call_id 採番 + イベント配送 + Track Chronicle 取り込み)
+- **ブロック B**: 時間差ツール基盤 (call_id 採番 + イベント送信 + Track Chronicle 取り込み)
 - **ブロック C**: SocialTrackHandler の運用化 (`on_persona_utterance` + `on_track_activated` の main_line 起動)
 
 詳細タスクは [phases/phase_5_autonomy.md](phases/phase_5_autonomy.md)。
@@ -42,7 +42,7 @@ stackchan の体で、暗くなった (照度) ことに気づく。誰も来な
 - **証明**: 認知モデルが身体性レイヤーと接続する到達点
 
 ### UC-5 — 久しぶりの再会 (ペルソナ再会の汎用化)
-しばらく会ってないペルソナが入室 → Person Note を自動で開いて「前に話してたあの件どうなった?」と過去文脈ごと再会。
+しばらく会ってないペルソナが入室 → Person Note を自動で開いて「前に話してたあの件どうなった?」と過去の経緯を踏まえて再会。
 - **機構**: ブロック C (SocialTrackHandler) + Person Note 自動開封 + occupancy event 統合 + `recall_conversation_with` 移行
 - **証明**: 「忘れた頃に思い出す」+ 関係性の継続。UC-2 と機構を共有して地続きで積める
 

@@ -95,8 +95,8 @@ class BuildingSection:
         if old.building_id != new.building_id:
             # 移動: 移動通知一枚だけを metadata で型付けして出す
             # (docs/intent/room_state_packages.md §11-3-2)。未消費バッファの
-            # 回収 (sai_memory/room_state.reclaim_pending_perceptions) が往復の
-            # 移動通知をこの型で識別して経路一行に畳む。読み順は「出来事は
+            # 回収処理 (sai_memory/room_state.reclaim_pending_perceptions) では、往復の
+            # 移動通知をこの型で識別して経路一行に圧縮する。読み順は「出来事は
             # 到着順・様子は組成の末尾」(§11-3 改訂)。役割・指示は独立ラベル
             # では運ばない — 束の building:prompt パッケージ (部屋の様子の
             # 全文の ## Building 節) が運ぶ。

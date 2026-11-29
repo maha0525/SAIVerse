@@ -13,9 +13,9 @@ Metabolism のみで更新される**目次スナップショット**を head �
 このトグルは「Memopedia 全ページ一覧の常時表示（旧方式）」への後方互換として
 2026-07-04 に作られたもの (旧実装: ``builtin_data/tools/get_memory_weave_context.py``
 の ``_get_memopedia_context``、summary あり・深さ制限なし)。P4-d (2026-07-11) は
-器をこの Section に一本化する際に描画内容を「summary なし・深さ2階層まで」に
+実装をこの Section に一本化する際に描画内容を「summary なし・深さ2階層まで」に
 すり替えてしまい、トグルの意味（旧方式復元）が失われる回帰を生んでいた。
-2026-07-14 の裁定でこれを修正し、summary 表示・深さ無制限の旧方式相当に戻した
+2026-07-14 の設計決定でこれを修正し、summary 表示・深さ無制限の旧方式相当に戻した
 （[OPEN]（机基準）・★（is_important）・件数は P4-d の改善なので残す）。
 旧実装 ``_get_memopedia_context`` / ``include_memopedia`` 引数は本 Section への
 一本化に伴い削除済み（本番から呼ばれない死にコードだったため）。
@@ -26,7 +26,7 @@ Metabolism のみで更新される**目次スナップショット**を head �
 - ON の場合のみ toc_markdown を snapshot に保持し、render がテキストを返す。
 - OFF の場合は toc_markdown=None で render が None を返す。
 - 更新は Metabolism と、スペル不使用モードの切り替え (SPELL_TOGGLED) だけ——
-  それ以外では撮り直さず、キャッシュ整合を守る。
+  それ以外では再取得せず、キャッシュ整合を守る。
 
 詳細: docs/intent/concept_consolidation.md §P4-d
 旧詳細: docs/intent/cached_head_architecture.md §5.1 / dynamic_state_sync.md
@@ -81,7 +81,7 @@ class MemopediaIndexSnapshot:
     index_enabled: bool = False
     toc_markdown: Optional[str] = None
     # 目次そのものは自動想起の手掛かりとして残すが、「memory_read で読んで」の
-    # 一文はスペルが使えないと空振りの指示になる。既定 True = この欄を持たない
+    # 一文はスペルが使えないと対象なし (no-op) の指示になる。既定 True = この欄を持たない
     # 旧 payload は「有効」(docs/intent/spell_disabled_mode.md §4-5)。
     spell_enabled: bool = True
     # 部分通知は全体の時刻基準を進めず、実際に届けたページの状態だけを記録する。
@@ -297,7 +297,7 @@ class MemopediaIndexSection:
     def compact_notified_snapshot(
         self, old: Optional[MemopediaIndexSnapshot], new: MemopediaIndexSnapshot,
     ) -> MemopediaIndexSnapshot:
-        """全差分の配送後、または未通知差分ゼロの走査後にだけ既読を圧縮する。
+        """全差分の通知送信後、または未通知差分ゼロの走査後にだけ既読を圧縮する。
 
         秒精度の更新時刻を使うので、走査開始の一秒前まで基準を進める。
         境界以降の版は保持し、同秒の本文編集と通知済みの版を区別する。
@@ -339,7 +339,7 @@ class MemopediaIndexSection:
         if old is None or new is None:
             return []
         cutoff = old.captured_at
-        # 一度の差分検知で出た同種の変化は一つの出来事として 1 ラベルに束ねる
+        # 一度の差分検知で出た同種の変化は一つの出来事として 1 ラベルにまとめる
         # (2026-09-07、docs/issues/perception_state_pushed_at_event_time.md)。
         # ラベルごとに [システム通知] の見出しが付くので、ページ 1 件ごとに
         # 分けると 3 ページ作っただけで見出しが 3 個並ぶ。最大 3 ラベル

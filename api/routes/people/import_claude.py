@@ -112,7 +112,7 @@ def _notify_core_memory_import(adapter, added: list[tuple[int, str]]) -> None:
     """コア記憶を追加した事実を知覚バッファ経由でペルソナへ知らせる。
 
     reduce_key は付けない: 各通知はその回に追加した内容しか持たないので、
-    同じキーで畳むと、消費前に重なった先の回の追加がペルソナに届かない。
+    同じキーで集約 (reduce) すると、消費前に重なった先の回の追加がペルソナに届かない。
     """
     from .core_memory import _notify_persona_correction
 
@@ -481,7 +481,7 @@ def import_claude_memories(
     """memories カテゴリの選択アイテムを転記する (同期)。
 
     - 全体記憶の見出し (kind=core_memory) → コア記憶。追加した事実はユーザーの
-      訂正と同じく知覚バッファ経由でペルソナへ通知する (本人の記憶を黙って
+      訂正と同じく知覚バッファ経由でペルソナへ通知する (本人の記憶を通知せずに
       書き足さない — memory_architecture_v2.md §5.1)。
     - それ以外 → Memopedia「Claude引っ越し」幹 (root_terms の下、無ければ作る)。
       同名ページが既にその幹の下にある場合は二重転記を避けてスキップする。

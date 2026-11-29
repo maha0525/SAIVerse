@@ -5,7 +5,7 @@ in-memory state と DB を同期する。
 
 永続化先は ``session_head_snapshot`` テーブル (PK=(PERSONA_ID, MODEL_KEY)、
 beat_execution_context.md §3.1)。旧 ``line_head_snapshot`` (キー=(persona, line))
-の読み口は廃止済み — 旧データは起動時の backfill
+の読み取り経路は廃止済み — 旧データは起動時の backfill
 (database/migrate.py: backfill_session_head_snapshots) が新テーブルへ移行する。
 
 詳細: docs/intent/cached_head_architecture.md §3.3
@@ -64,7 +64,7 @@ class LineHeadSnapshotStore:
         """snapshot (A) + last_notified (B) を upsert で保存し、commit 成否を返す。
 
         Section ごとに serialize_snapshot を呼んで JSON 文字列化し、
-        ``section.name -> string`` の dict を最終的に JSON で包んで 1 カラムに入れる。
+        ``section.name -> string`` の dict を最終的に JSON 文字列にまとめて 1 カラムに入れる。
 
         戻り値 False (W6 fail-closed) = DB commit 失敗、または required Section
         (``section.required = True``) の serialize 失敗 / snapshot からの欠損。
@@ -77,7 +77,7 @@ class LineHeadSnapshotStore:
 
         既存行の SNAPSHOT_VERSION が incoming より新しい場合も書き込まずに
         False — 並行 capture の遅延保存 (旧版の commit が新版の commit の後に
-        届く) が DB を旧 head に巻き戻す競合の封鎖 (Codex 二巡 P1)。判定は
+        届く) が DB を旧 head に巻き戻す競合を防ぐ (Codex 二巡 P1)。判定は
         **版条件付き UPDATE 一文**で行う (SELECT→UPDATE の check-then-act は
         並行 session の間で原子でない — Codex 三巡 P1)。
         """
@@ -137,7 +137,7 @@ class LineHeadSnapshotStore:
                 "SECTIONS_JSON": sections_json,
                 "LAST_NOTIFIED_JSON": notified_json,
                 "SNAPSHOT_VERSION": snapshot.snapshot_version,
-                # システム通知の合言葉 (snapshot と同じ寿命。空は NULL で保存し、
+                # システム通知の合言葉 (snapshot と同じ有効期間。空は NULL で保存し、
                 # 読み込み後に ensure_snapshot が head を作り直す)
                 "PASSPHRASE": snapshot.passphrase or None,
                 "CAPTURED_AT": now,
@@ -252,11 +252,11 @@ class LineHeadSnapshotStore:
         """同じペルソナの**メモリに読み込まれていない**モデルの行の B を、
         ``notified_values`` (Section 名 → 新しい B の値) の Section だけ進める。
 
-        知らせの配送が確定したとき、pipeline はメモリ上の (persona, model) の組の
+        通知の送信が確定したとき、pipeline はメモリ上の (persona, model) の組の
         B を進めて :meth:`save_last_notified` で保存する。再起動後はそのとき使う
         モデルの組しかメモリに無いので、DB にだけある別モデルの行はここで進める
         — 進めないと、後でそのモデルの組が読み込まれたときに古い B から同じ変化を
-        再検出して再配送する
+        再検出して再通知する
         (docs/issues/head_diff_notification_duplicate_delivery.md ケース 4)。
 
         対象は ``PERSONA_ID == persona_id`` かつ ``MODEL_KEY`` が
@@ -266,7 +266,7 @@ class LineHeadSnapshotStore:
         Section のキーだけを ``section.serialize_snapshot(value)`` で置き換え、
         他の Section の値は保つ。``SNAPSHOT_VERSION`` と ``SECTIONS_JSON`` (A) には
         触らない。全 Section・全行を一つのトランザクションで commit する
-        (一回の配送で Section が幾つあっても DB の往復は一回)。
+        (一回の通知送信で Section が幾つあっても DB の往復は一回)。
 
         失敗は例外にせず False + ログ (:meth:`save_last_notified` と同じ —
         B の保存失敗は止めない、cached_head_architecture.md C8)。
@@ -280,7 +280,7 @@ class LineHeadSnapshotStore:
 
         ``merge_snapshot`` を渡す圧縮では、呼び出し側が各モデルの未通知差分を
         確認してから既読を返す (引数は Section 名・model key・旧 B・走査結果)。
-        同じ値を返した行は書き換えず、配送時の合成メソッドは使わない。
+        同じ値を返した行は書き換えず、通常通知時の合成メソッドは使わない。
 
         - 対象の行が 0 件なら commit せずに閉じる (書くものが無い)。戻り値は
           Section の飛ばしが無ければ True。

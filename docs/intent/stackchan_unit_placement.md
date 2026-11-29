@@ -132,7 +132,7 @@ PaHub に channel 選択を追加する (`stackchan_extension_modules.md` §D �
 - スペル: `get_tof_distance(target?: string)`。
   - `target` = 読みたいセンサーの **label** (「前方左」等)。
   - ラベルは vessel ごとに違う (ユーザー定義) ため、**スペル schema には静的 enum を
-    焼かない**。`target` は自由文字列とし、**実行時**に現在 vessel の `units[]` の
+    固定で埋め込まない**。`target` は自由文字列とし、**実行時**に現在 vessel の `units[]` の
     tof ラベル集合に照合して解決する (spell は元々実行時に vessel を解決するので同じ
     タイミング)。
   - `target` 省略時 / 未一致時の挙動は §11-b で確定 (案: 省略時は利用可能なラベル
@@ -191,7 +191,7 @@ PaHub に channel 選択を追加する (`stackchan_extension_modules.md` §D �
 - vessels.db: 現行 `capabilities` TEXT(JSON、`{T: bool}`) から、`{version, hub, units}`
   を持つ新形へ。**新カラム `unit_config` を追加** (JSON) し、light migration で既存
   `capabilities` の true な type を `units: [{type, channel: null, label: ""}]` に展開し
-  `version: 1` を刻む。hub は旧グローバル params があれば `hub` に移す (channel は不明
+  `version: 1` を設定する。hub は旧グローバル params があれば `hub` に移す (channel は不明
   なので null、ユーザーが UI で埋める)。`capabilities` カラムは移行期の読み取り互換の
   ため即削除しない。今後スキーマが進化したら `version` を上げ、読み取り側でバージョン
   分岐して再 migration する (§13)。
@@ -211,7 +211,7 @@ PaHub に channel 選択を追加する (`stackchan_extension_modules.md` §D �
 6. capability 変更は再起動不要で反映 (既存 `reregister_unit_tools`)。
 7. **配置はペルソナから発見可能** (§6.1) — `body_status` にラベルを出す。ペルソナが
    知り得ない情報で addressable スペルを撃たせない。
-8. **ハブの「channel 選択 + 測定」は vessel ごとに直列化する** (`pahub.get_hub_lock`)。
+8. **ハブの「channel 選択 + 測定」は vessel ごとに排他制御（直列実行）する** (`pahub.get_hub_lock`)。
    channel 選択はバス全体の状態 (現在 open は 1 つ) なので、複数ユニットの測定が
    並列に走ると select が互い違いになり、両方が最後に選ばれた channel を読む
    (= 2 つの ToF が同じ値・同じエラー)。実機で発覚 (2026-07-04)。select から測定
@@ -219,7 +219,7 @@ PaHub に channel 選択を追加する (`stackchan_extension_modules.md` §D �
 
 > **既知のハード制約 (ソフト対応不要)**: 複数 VL53L1X を PaHub で使うと、片方の至近
 > 検出時にもう片方が巻き込まれる電気的結合 (共有 VCC/GND) が起きうる。SAIVerse の
-> channel 分離・直列化は正しく、これはハード側 (デカップリング/給電分離) の対策事項。
+> channel 分離・排他制御（直列実行）は正しく、これはハード側 (デカップリング/給電分離) の対策事項。
 > 切り分けの経緯と対策: `docs/issues/stackchan_multi_tof_power_coupling.md`。
 
 ## 11. 確定事項 (2026-07-03 インタビューで確定)

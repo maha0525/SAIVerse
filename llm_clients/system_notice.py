@@ -63,7 +63,7 @@ _DIRECT_PROTOCOLS = frozenset({"xai_native"})
 _FLAG_PROTOCOLS = frozenset({"openai_compat", "nvidia_nim"})
 # それ以外 (anthropic_native / gemini_native / openai_codex は API の仕様上、途中に
 # system を置けない。ollama_compat はチャットテンプレート次第で途中の system が
-# 落ちうる。未知の protocol も含む) は受け取れない側 = タグで囲む側に倒す。
+# 落ちうる。未知の protocol も含む) は受け取れない側 = タグで囲む方式へフォールバックする。
 
 _SYSTEM_TAG_RE = re.compile(r"<(/?)(system)", re.IGNORECASE)
 
@@ -164,11 +164,11 @@ def redact_passphrase(text: str, passphrase: str) -> str:
 
 
 def redact_passphrase_in_value(value: Any, passphrase: str) -> Any:
-    """JSON にできる値 (辞書・並び・文字列) の、すべての文字列 (辞書の鍵も) から合言葉を伏せた写し。
+    """JSON にできる値 (辞書・並び・文字列) の、すべての文字列 (辞書のキーも) から合言葉を伏せた写し。
 
     構造のまま送られる値 (Gemini の FunctionCall の引数・FunctionResponse の
     結果) に使う。送るときに JSON の文字列になり、その中に合言葉が現れうるのは
-    一つの文字列 (鍵か値) の中だけなので、全部の文字列を伏せれば足りる。
+    一つの文字列 (キーか値) の中だけなので、全部の文字列を伏せれば足りる。
     """
     if not passphrase:
         return value
@@ -266,7 +266,7 @@ def _map_joined_text(content: Any, fn) -> Any:
     ``fn`` は文字数を変えない置換 (伏せ字・``<`` の全角化) に限る。本文が部品の
     並びのとき、各クライアントは文字の部品を連結して送る (content_to_text は
     画像などをまたいでも連結する)。部品ごとに置換すると、合言葉や ``<system`` を
-    二つの部品に割った本文が素通りし、連結で元に戻る。連結した文字列で置換し、
+    二つの部品に割った本文がそのまま通過し、連結で元に戻る。連結した文字列で置換し、
     同じ長さで元の部品へ切り戻すので、部品の数・順序と文字以外の部品は変わらない。
     """
     if not isinstance(content, list):
@@ -408,7 +408,7 @@ def system_notice_media_entries(metadata: Any, kind: str) -> List[Dict[str, Any]
 
     ``kind`` は ``"image"`` / ``"audio"`` / ``"video"``。読み方は saiverse/media_utils の
     iter_image_media / iter_audio_media / iter_video_media と同じ (``media`` は種類で
-    絞り、画像だけは ``images`` も全部画像とみなして読む) だが、ファイルを探さない。
+    絞り込み、画像だけは ``images`` も全部画像とみなして読む) だが、ファイルを探さない。
     iter_*_media は読めないファイルの項目を返さないので、それだけを頼ると画像・
     音声・動画だけの通知が本文の空な通知として消える。``images`` の項目が
     ``media`` の項目と同じ URI・パスなら重ねて返さない。
@@ -522,7 +522,7 @@ def is_presented_system_notice(msg: Any) -> bool:
 
     タグ化した通知は role=user になるので、role ではなく metadata の
     ``SYSTEM_NOTICE_KEY`` で見分ける (:func:`present_system_notices` が通知の
-    写しに必ず付ける)。画像を文字に落とす分岐で、通知には生成した要約ではなく
+    写しに必ず付ける)。画像をテキストに変換する分岐で、通知には生成した要約ではなく
     :func:`system_notice_image_note` を使うための判定。
     """
     if not isinstance(msg, dict):
@@ -560,7 +560,7 @@ def tag_presented_system_notice(metadata: Any, notes: List[str], passphrase: str
     証明されたタグの中身が空で、説明は合言葉の外の普通の user の文章になる。
     ``notes`` が空なら :func:`present_system_notices` が組んだ本文と一字一致する。
     写しは :func:`present_system_notices` でタグ化した通知でなければならない
-    (本文の写しが無ければ例外 — タグの外へ説明を足す形へ黙って戻らない)。
+    (本文の写しが無ければ例外 — タグの外へ説明を足す形へサイレントにフォールバックしない)。
     """
     meta = metadata if isinstance(metadata, dict) else {}
     if _NOTICE_BODY_KEY not in meta:

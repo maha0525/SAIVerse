@@ -1,12 +1,12 @@
 """purpose_tags ストア — 目的タグ (多対多・後付け) のペルソナ別永続化。
 
 life_concept_map.md §9「タグは多対多・後付け」/ §9.1「目的タグの付与 — 五層方式」
-の受け皿。タグは「target (メッセージ・出来事・アイテム等) がこの目的に属する」
-という後付けの所属宣言で、想起 (§9.2 随意側) が目的を鍵に過去を引き戻す橋になる。
+の格納先。タグは「target (メッセージ・出来事・アイテム等) がこの目的に属する」
+という後付けの所属宣言で、想起 (§9.2 随意側) が目的をキーにして過去を呼び戻す橋になる。
 
-保存先は clips (sai_memory/clips.py) と同じく **memory.db 相乗り**:
+保存先は clips (sai_memory/clips.py) と同じく **memory.db への同居 (既存 DB との共有)**:
 タグの target の主流はSAIMemory メッセージであり、注釈は注釈対象と同じファイルに
-置く (アクセス・バックアップ・整合)。``init_purpose_tags_tables(conn)`` 冪等 +
+置く (アクセス・バックアップ・整合)。再実行しても安全 (冪等) な ``init_purpose_tags_tables(conn)`` +
 memopedia 流儀の migration スタイルに倣う。adapter への組み込みは P4 時点では
 行わない (ストア単体・休眠。呼び出し元は連想歩行 saiverse/recall_walk.py)。
 
@@ -24,7 +24,7 @@ memopedia 流儀の migration スタイルに倣う。adapter への組み込み
   (「タグ密度は使用頻度に比例して濃くなる」の濃さは行数でなく revisit_count に
   積む)。``created_at`` は初回付与の時刻を保持する (来歴)。
 
-時刻は epoch 秒 int で、必ず ``saiverse.clock.now()`` 経由で刻む (一日シミュ
+時刻は epoch 秒 int で、必ず ``saiverse.clock.now()`` 経由で記録する (一日シミュ
 レータの仮想クロック尊重。autonomous_behavior_v2.md §12)。
 """
 from __future__ import annotations
@@ -175,7 +175,7 @@ def add_tag(
 def list_by_purpose(
     conn: sqlite3.Connection, purpose_ref: str
 ) -> List[PurposeTag]:
-    """目的を鍵に target 群を引く (想起の主方向 §9「想起は目的を鍵に…引き戻す橋」)。
+    """目的をキーに target 群を取得する (想起の主方向 §9「想起は目的を鍵に…引き戻す橋」)。
 
     新しさ降順 (created_at DESC)。連想歩行が予算内で消費する順に合わせる。
     """
@@ -200,9 +200,9 @@ def list_by_target(
 
 
 def touch_revisit(conn: sqlite3.Connection, tag_id: str) -> Optional[PurposeTag]:
-    """再訪を刻む (revisit_count+1。層は変えない)。
+    """再訪を記録する (revisit_count+1。層は変えない)。
 
-    層 3 の再訪 (§9.1) で「既に付いているタグを想起がなぞった」ときの刻印。
+    層 3 の再訪 (§9.1) で「既に付いているタグを想起がなぞった」ときの記録。
     再訪の深化が重み (連想歩行のスコア) に効く。無ければ None。
     """
     cur = conn.execute(

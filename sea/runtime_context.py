@@ -32,7 +32,7 @@ LOGGER = logging.getLogger(__name__)
 
 
 #: 添付アイテム作成の注記のシステム通知の系統名 (``SYSTEM_NOTICE_KEY`` の値)。
-#: 注記は記録に無く、文脈を組むたびに発言の metadata から組み直される
+#: 注記は記録に無く、コンテキストを組み立てるたびに発言の metadata から組み直される
 #: (sea/runtime.py の ``_enrich_history_with_attachments``) — 送る列を記録に
 #: 揃えるとき (:func:`_align_with_record`) は、履歴の組み立てだけが作る形として
 #: 読み直した並びの側を使う。
@@ -176,7 +176,7 @@ PLACE_BEFORE_SAME_SECOND_KEY = "__place_before_same_second__"
 #: ``[[source_type, source_id], ...]`` (次のターンの候補から外すのに使う)。
 REALTIME_AND_RECALL_RECALLED_KEY = "__realtime_and_recall_recalled__"
 #: 送る列に出す「残した行」のブロックが持つ、その行を残した Pulse の id。
-#: 同じ Pulse の中で文脈を組み直す子の Playbook が、親の残した行 (リアルタイム
+#: 同じ Pulse の中でコンテキストを組み直す子 Playbook が、親の残した行 (リアルタイム
 #: スペルの結果を含む) を既に見ているかを判定する
 #: (sea/runtime_llm._deliver_realtime_spell_result — 結果を二度並べない)。
 REALTIME_AND_RECALL_PULSE_ID_KEY = "__realtime_and_recall_pulse_id__"
@@ -203,7 +203,7 @@ class FirstSendRecordSource:
     - ``reread``: 次のターンの ``prepare_context`` が履歴を復元するのと同じ
       取り出し・同じ変換 (:func:`_append_history`) で、いまの記録から履歴の
       部分を組み直す (:func:`reread_recorded_history` を、組んだときの
-      建物・指定・モデルで束ねたもの)。失敗したら None。
+      建物・指定・モデルでまとめたもの)。失敗したら None。
     - ``boundary_id``: ``prepare_context`` が組んだ履歴の部分で、最後に id を
       持つ発言 (境界)。履歴に id を持つ発言が無ければ None。
     - ``history_len``: ``prepare_context`` が組んだ履歴の部分の件数 (時刻の目安・
@@ -225,7 +225,7 @@ def reread_recorded_history(
     通す。次のターンと揃える点:
 
     - ``pulse_id=None`` — 次のターンは別の Pulse なので、このパルスの行が
-      「同じ Pulse の行は線・範囲の篩を素通りする」上書き
+      「同じ Pulse の行は線・範囲の篩を通過する」上書き
       (``_payload_passes_context_filter``) で入ることはない。
     - ``pulse_type=None`` — 継続キャッシュの境目の内部印 (``mark_cache_boundary``)
       を付けない。印は metadata だけで送る中身を変えず、次のターンに付くのは
@@ -273,7 +273,7 @@ def _is_head_message(msg: Any) -> bool:
 
 
 def _record_key(msg: Any) -> Optional[tuple]:
-    """記録の同じ行を指す鍵 (発言の id / 知覚のまとめ・残した行の台帳 id)。"""
+    """記録の同じ行を指すキー (発言の id / 知覚のまとめ・残した行の DB 記録 id)。"""
     if not isinstance(msg, dict):
         return None
     if msg.get("id"):
@@ -308,7 +308,7 @@ def _recorded_region_start(
 
     境界 (``prepare_context`` が組んだ履歴の最後の id を持つ発言) が列に無ければ
     None。履歴の部分が空だった列は、head の直後から揃える。履歴の部分はあるのに
-    id を持つ発言が一つも無い列 (畳みの跡地だけ等) は、どこまでが組み直される
+    id を持つ発言が一つも無い列 (圧縮された跡だけ等) は、どこまでが組み直される
     部分か決められないので None。
     """
     if source.boundary_id:
@@ -345,7 +345,7 @@ def _align_with_record(
 ) -> None:
     """``messages[start:]`` の記録済みの行を、読み直した並び ``tail`` に置き換える。
 
-    置き換えるのは、``tail`` に同じ行 (同じ発言の id・同じ台帳 id) があるものと、
+    置き換えるのは、``tail`` に同じ行 (同じ発言の id・同じ DB 記録 id) があるものと、
     履歴の組み立てだけが作る形 (知覚のまとめ・省略の印・時刻の目安 — 読み直しで
     同じものが組み直される)。それ以外 (そのターンのまとまり、記録に残らない
     差し込み、記録に書いたのに読み直しに出ない行) は、元の順のまま ``tail`` の
@@ -517,8 +517,8 @@ def persists_realtime_and_recall(persona: Any, model_key: Optional[str]) -> bool
 
     モデルは ``model_key`` (送る列を組むときのモデル)。無ければ head と同じ
     解決 (:func:`sea.head_pipeline.integration.resolve_default_model_key` —
-    ペルソナの標準モデル) に落ちる。組んだ後で別のモデルへ切り替わる経路は、
-    組んだときのこの判定に従う。設定が読めないときは OFF (今までどおり) に倒す。
+    ペルソナの標準モデル) にフォールバックする。組んだ後で別のモデルへ切り替わる経路は、
+    組んだときのこの判定に従う。設定が読めないときは OFF (従来どおり) にフォールバックする。
     """
     try:
         from saiverse.model_configs import get_cache_config
@@ -678,12 +678,12 @@ def realtime_spell_handover(caller_state: Any) -> Dict[str, Any]:
       自動想起を残すモデルの列か。親の列を写す子 (line='sub') は、写した列の
       作られ方 (並び・まとまり) をそのまま引き継ぐ。
     - ``_realtime_spells_executed``: 呼び出し元の列が、リアルタイムスペルの結果を
-      もう持っているか (実行したか届けを受けた後か)。親の列を写す子は、ON の
-      ときだけこれを引き継いで二度届けない。
+      もう持っているか (実行済みか結果を受け取った後か)。親の列を写す子は、ON の
+      ときだけこれを引き継いで二重に反映しない。
 
-    器 (実行済みの状態と結果) はここでは渡さない — PulseContext に一つだけ置き、
-    どの入口からも同じ Pulse の器に届く (sea/pulse_context.PulseContext の
-    ``realtime_spells_once``)。OFF のモデルの列では両方 False 相当で、子は今までと
+    格納先 (実行済みの状態と結果) はここでは渡さない — PulseContext に一つだけ置き、
+    どの入口からも同じ Pulse の格納先 (sea/pulse_context.PulseContext の
+    ``realtime_spells_once``) を参照する。OFF のモデルの列では両方 False 相当で、子は今までと
     同じく自分で実行する。
     """
     if not isinstance(caller_state, dict):
@@ -752,7 +752,7 @@ def add_realtime_spell_lines_to_turn_message(
     return True
 
 
-#: head (前置き) に必ず並べる Section。**用途やラインで出し分けない。**
+#: プロンプト先頭 (head) に必ず並べる Section。**用途やラインで出し分けない。**
 #: head は (persona, model) の Session ごとに一つで固定するのが prefix キャッシュ
 #: 共有の土台で、章を出し入れすると同一モデルで head が変わってキャッシュが壊れる。
 #: 2026-07-23 以前は ContextRequirements のフラグ 4 つ (system_prompt /
@@ -764,7 +764,7 @@ def add_realtime_spell_lines_to_turn_message(
 #: (building_occupants / chronicle_index。building_items は 2026-09-06 に退役)。これらは以前から
 #: 一度も render されていない (capture だけされている)。本定数は「今 render されて
 #: いるものを固定する」のが目的なので、有効化は別途判断する
-#: (docs/issues/llm_call_entry_point_standardization.md の確認事項)。
+#: (docs/intent/llm_call_entry_point_standardization.md の確認事項)。
 PERSONA_HEAD_SECTIONS: frozenset[str] = frozenset({
     "common_prompt", "persona_self", "core_memory", "building", "spell_list",
     "autonomy_modes", "self_image", "desk", "memopedia_index",
@@ -797,9 +797,9 @@ def _minimal_load_chars(runtime, persona: Any, model_key: Optional[str]) -> int:
 
     残す量 (``metabolism_target_chars``、docs/intent/chronicle_eviction.md §4)
     を流用する — 会話窓が常に目指す量なので、初期読み込みも同じ量から始めれば
-    提示コンテキストの大きさが飛ばない。旧三水位の低水位が担っていた役割だが、
-    低水位は 2026-09-04 に廃止した (docs/issues/
-    watermarks_unsatisfiable_when_perception_is_large.md 裁定 5)。
+    提示コンテキストのサイズが急変しない。旧 3 段階の閾値 (watermarks) のうち下限値が担っていた役割だが、
+    下限値は 2026-09-04 に廃止した (docs/issues/
+    watermarks_unsatisfiable_when_perception_is_large.md 設計決定 5)。
     """
     lifecycle = getattr(runtime, "session_lifecycle", None)
     if lifecycle is not None:
@@ -859,12 +859,12 @@ class PinnedAnchorUnavailableError(RuntimeError):
     """起点を凍結した組成 (``pinned_anchor_id``) で、その起点から履歴を組めなかった。
 
     起点の凍結は「一回の整理 (Metabolism) は一つの一貫した窓で最後まで走る」
-    (2026-08-24 まはー裁定) のための機構で、使うのは Metabolism 実行内の
-    スルース経路だけ。凍結が効かないときに通常の起点解決へ黙って落とすと、
-    凍結で塞いだ競合 (実行中の §14-2 起点前進で、退場計画の土台とスルース
-    入力が別々の窓になる) が静かに再導入される — だからフォールバックせず
-    送出する (fail-closed)。呼び出し元 (run_sluice → run_metabolism) は
-    スルース失敗 = 退場停止に写像し、次回の Metabolism が再試行する。
+    (2026-08-24 まはーの設計決定) のための機構で、使うのは Metabolism 実行内の
+    Sluice (記憶抽出) 経路だけ。凍結が効かないときにエラーを出さず通常の起点解決へフォールバックすると、
+    凍結によって防いだ競合 (実行中の §14-2 起点前進で、古い会話の圧縮 (eviction) 計画の土台と Sluice
+    入力が別々の窓になる) が気づかれないまま再発する — だからフォールバックせず
+    例外を送出する (fail-closed)。呼び出し元 (run_sluice → run_metabolism) は
+    Sluice 失敗 = 古い会話の圧縮 (eviction) 停止として扱い、次回の Metabolism が再試行する。
     """
 
 
@@ -909,7 +909,7 @@ class WindowFloorUnmetError(RuntimeError):
 
     :meth:`~sea.session_lifecycle.SessionLifecycle.ensure_window_floor` が
     "unmet" を返した回に ``run_meta_user`` が送出する — Playbook は走っておらず
-    副作用ゼロ。``[]`` を返すと PulseController が "completed" と記帳し、
+    副作用ゼロ。``[]`` を返すと PulseController が "completed" と DB へ書き込み、
     schedule の occurrence が実行なしで消費されるため、型付き例外で失敗として
     伝える (PulseController は ``runtime_outcome="floor_unmet"``、ScheduleManager
     は failed = 再試行安全に分類する。Codex 二巡目 #2)。ユーザーへの通知は
@@ -921,7 +921,7 @@ class PersonaVoiceWithoutHistoryError(RuntimeError):
     """ペルソナ名義の稼働なのに会話履歴が無い状態で LLM を走らせようとした。
 
     記憶の連続性が無い存在は別の人格であり、その出力を本人名義で記録することは
-    ペルソナ倫理に反する (2026-07-23 まはー裁定)。実際に 2026-07-16〜23 の 3 日間、
+    ペルソナ倫理に反する (2026-07-23 まはーの設計決定)。実際に 2026-07-16〜23 の 3 日間、
     ``work_session`` が ``history_depth=0`` で走り、エアは毎回同じ壁に初見でぶつかり、
     そのたび「システムへの理解が足りていない」という自責を committed に残した。
 
@@ -952,7 +952,7 @@ def _append_history(
     prepare_context が履歴を復元するのと同じ取り出し・同じ変換で読むため。
 
     組み立てた (失敗しなかった) ら True。履歴を使わない指定 (``history_depth``
-    が 0 / ``"none"``)・履歴の器が無い・組み立ての途中の失敗 (ログに残して
+    が 0 / ``"none"``)・履歴の保持先が無い・組み立ての途中の失敗 (ログに残して
     続ける — それまでに足した分は残る) は False。
     """
     history_depth = reqs.history_depth
@@ -973,7 +973,7 @@ def _append_history(
         #   - committed なメタ判断 (line_role='meta_judgment') も
         #     「メインキャッシュに乗った確定来歴」として含まれる
         #     (_payload_passes_context_filter が committed_to_main_cache
-        #     = TRUE を main_line 文脈へ通す。03_data_model.md §176)。
+        #     = TRUE を main_line コンテキストへ通す。03_data_model.md §176)。
         #     Track 切替の確定独白・生きる目的の初回設定がこれに該当する。
         #   - meta_judgment Pulse の discardable メッセージは含めない。
         #     judge プロンプトへは別経路
@@ -993,15 +993,15 @@ def _append_history(
         limit_value = 2000  # fallback
         used_anchor = False
         recent = []
-        # 提示窓の境界 (anchor)。Chronicle 無効ペルソナのバッチ絞り
+        # 提示窓の境界 (anchor)。Chronicle 無効ペルソナのバッチの絞り込み
         # (下のマージ) が「履歴が空でも窓より古いものは忘れる」を
         # 判定するのに使う (2026-08-19 Codex 第二巡 #3)。
         history_anchor_id: Optional[str] = None
 
-        # 実行 model が水位を持つか。モデル定義で水位を null にした model は
+        # 実行 model が閾値 (watermarks) を持つか。モデル定義で閾値 (watermarks) を null にした model は
         # Metabolism を持たない = anchor を使わない (これが唯一のオプトアウト、
-        # 2026-07-30 OFF トグル撤去)。退場が無いのに anchor 起点で読むと
-        # 提示が際限なく伸びるため、水位なし model は従来のスライディング
+        # 2026-07-30 OFF トグル撤去)。古い会話の圧縮 (eviction) が無いのに anchor 起点で読むと
+        # 提示が際限なく伸びるため、閾値なし model は従来のスライディング
         # ウィンドウで読む (Codex 指摘 2026-07-30)。
         #
         # 解決の失敗はここで受けて anchor 無効へ退避する — 外側の広い
@@ -1024,10 +1024,10 @@ def _append_history(
 
         if history_depth == "full":
             if pinned_anchor_id is not None:
-                # 起点の凍結 (2026-08-24 まはー裁定「一回の整理は一つの
+                # 起点の凍結 (2026-08-24 まはーの設計決定「一回の整理は一つの
                 # 一貫した窓で最後まで走る」): resolve_metabolism_anchor
                 # を呼ばず、呼び出し元 (run_metabolism) が実行頭に撮った
-                # 窓の起点から組む。実行中に Chronicle が確定して最前線
+                # 窓の起点から組む。実行中に Chronicle が確定して未要約の先頭位置 (frontier)
                 # が動いても、この組成は動かない — §14-2 (機構1) の前進
                 # 判定ごと走らせない。組めなければ送出 (fail-closed、
                 # ヘルパーの docstring 参照)。
@@ -1060,7 +1060,7 @@ def _append_history(
                 # 外で組む keepalive 専用 (ロック外の行書き込みは並走
                 # Beat の前進・fold 更新と競合する。Codex 6巡目
                 # 2026-07-30)。preview_only との違いは自動想起の注入等が
-                # 通常どおり走ること (温め直す prefix は本物と一致が命)。
+                # 通常どおり走ること (有効期限を延長する prefix は本物と一致が命)。
                 anchor_id, resolution = runtime.session_lifecycle.resolve_metabolism_anchor(
                     persona, model_key=model_key,
                     persist_advance=persist_anchor_advance,
@@ -1075,9 +1075,9 @@ def _append_history(
                         required_scopes=required_scopes,
                         pulse_id=pulse_id,
                     )
-                    # 提示コンテキストの途中で digest に畳まれた範囲は、元の時系列位置で
+                    # 提示コンテキストの途中で digest に圧縮された範囲は、元の時系列位置で
                     # あらすじ + 圧縮マークに置き換えて見せる
-                    # (docs/intent/chronicle_eviction.md §6)。圧縮区間が無ければ素通り。
+                    # (docs/intent/chronicle_eviction.md §6)。圧縮区間が無ければそのまま通過。
                     recent_from_anchor = runtime.session_lifecycle.apply_window_folds(
                         persona, model_key, recent_from_anchor,
                     )
@@ -1102,8 +1102,8 @@ def _append_history(
                     #
                     # 旧実装はここ (anchor TTL 失効時) で会話前の全量
                     # Chronicle 生成を行っていたが、arasuji_levels.md §13
-                    # (2026-07-29) で撤去した — 起点失効は温度情報であって
-                    # 提示範囲を変えず、編纂の自動発火は予算超過
+                    # (2026-07-29) で撤去した — 起点失効はキャッシュ有効期限の情報であって
+                    # 提示範囲を変えず、Chronicle 生成の自動発火は予算超過
                     # (maybe_run_metabolism) の一本。
                     limit_value = _minimal_load_chars(runtime, persona, model_key)
                     use_message_count = False
@@ -1115,12 +1115,12 @@ def _append_history(
             else:
                 # Preview mode: use anchor for retrieval but don't persist or generate Chronicle
                 # (§14-2 機構1 の前進も永続化しない — 返る位置は本番と同じ)。
-                # §15 の読み戻しも同じ型で反映する — 実際の読み戻しは次の
+                # §15 の履歴の復元 (window_refill) も同じ方式で反映する — 実際の復元は次の
                 # Pulse の応答前に走るため、素の窓のままだとプレビューが
-                # 「話しかけた時に実際に見える窓」より薄い嘘になる。読みだけ
-                # の計算 (仕上げの検算まで本番と同一・行は触らない) で組む。
+                # 「話しかけた時に実際に見える窓」より少なく見えて不正確になる。読みだけ
+                # の計算 (最終検証まで本番と同一・行は触らない) で組む。
                 # 適用は標準の会話窓 (main_line / committed) のときだけ —
-                # 読み戻しの文字勘定はその窓で定義されている。
+                # 履歴の復元の文字勘定はその窓で定義されている。
                 if (
                     required_line_roles == ["main_line"]
                     and required_scopes == ["committed"]
@@ -1131,14 +1131,14 @@ def _append_history(
                     )
                     if refill_plan:
                         # head のあらすじ枠 (weave) は capture 済み
-                        # snapshot 由来で、読み戻し後の除外名簿を知らない
+                        # snapshot 由来で、履歴復元 (window_refill) 後の除外リストを知らない
                         # — このままだと生に戻した範囲のあらすじが head
-                        # に残り、プレビューだけ二重表示になる。読み戻し
-                        # 後の名簿で weave を組み直して差し替える (本番は
+                        # に残り、プレビューだけ二重表示になる。履歴復元
+                        # 後の除外リストで weave を組み直して差し替える (本番は
                         # 書き込み後の再 capture が同じことをする)。
-                        # 差し替えに失敗したら読み戻しプレビューごと
-                        # 見送り、素の窓に落とす — 薄いが整合した表示は
-                        # 二重表示より嘘が小さい (Codex 指摘 2026-07-30)。
+                        # 差し替えに失敗したら履歴復元プレビューごと
+                        # スキップし、元の会話窓へフォールバックする — 情報量は少なくても整合した表示の方が、
+                        # 二重表示より誤りが小さい (Codex 指摘 2026-07-30)。
                         if _swap_preview_weave_for_refill(
                             runtime, persona, messages, refill_plan,
                         ):
@@ -1227,7 +1227,7 @@ def _append_history(
             # fallback → minimal load、という挙動になる。新規 anchor が永続化されない
             # こと自体は Case 3 を毎回繰り返すだけで致命的ではない (まはー確認済 2026-05-08)。
             # §3.2: 候補は persona 属性ではなく context_meta (call-local) で運ぶ。
-            # 水位なし model (Metabolism を持たない) は候補も立てない —
+            # 閾値 (watermarks) なし model (Metabolism を持たない) は候補も立てない —
             # LLM 成功時の touch で anchor 行が生まれてしまうため。
             if metabolism_active and recent and not preview_only:
                 oldest_id = recent[0].get("id")
@@ -1240,8 +1240,8 @@ def _append_history(
 
         # ---- 未付記バッチの時刻順マージ (W14, perception_buffer.md §10.3) ----
         # 消費された知覚は messages に行を作らない (§10.1)。提示は生ログと
-        # 未付記の消費バッチをここで時刻順にマージする。提示から下ろす
-        # 唯一の手段は退場付記の印 (annexed_entry_id) — 付記されるまで
+        # 未付記の消費バッチをここで時刻順にマージする。提示から除外する (reduce_presentation)
+        # 唯一の手段は古い会話の圧縮 (eviction) に伴う付記の印 (annexed_entry_id) — 付記されるまで
         # 消えない。legacy の event_message 行は生ログ側にそのまま居るので、
         # 混在期間も両方が自然に並ぶ。
         recent = _merge_consumed_perceptions(
@@ -1298,9 +1298,9 @@ def _append_history(
         # 実入力の履歴 ID 列 (2026-08-19, sluice の見た集合の一次情報):
         # この呼び出しが**実際にプロンプトへ組み込んだ**履歴メッセージの
         # ID を out-param で呼び出し元へ返す (戻り値と既存キーは不変 —
-        # prefix_anchor_id と同じ call-local の器)。履歴構築が失敗した場合は
+        # prefix_anchor_id と同じ call-local の格納用辞書)。履歴構築が失敗した場合は
         # このキー自体が書かれない — 読み手 (sea/sluice.py) はキー不在を
-        # fail-closed (退場停止) に写像する。
+        # fail-closed (古い会話の圧縮 (eviction) 停止) として扱う。
         if context_meta is not None:
             presented_ids: List[str] = []
             for _msg in enriched_recent:
@@ -1310,9 +1310,9 @@ def _append_history(
             context_meta["presented_message_ids"] = presented_ids
         return True
     except PinnedAnchorUnavailableError:
-        # 凍結起点の失敗は握らない — ここで warning に丸めると、呼び出し
-        # 元 (sluice) は「presented_message_ids 不在」という遠い顔の
-        # 失敗になる。実名で送出して退場停止に乗せる。
+        # 凍結起点の失敗は飲み込まない — ここで warning に留めて無視すると、呼び出し
+        # 元 (sluice) は「presented_message_ids 不在」という別原因の
+        # 失敗扱いになる。そのまま例外を送出して古い会話の圧縮 (eviction) 停止へ繋ぐ。
         raise
     except Exception as exc:
         LOGGER.exception("[sea][prepare-context] Failed to get history: %s", exc)
@@ -1340,7 +1340,7 @@ def prepare_context(runtime, persona: Any, building_id: str, user_input: Optiona
     # 「指定なし」の意味はここ一箇所で決まる (フィールド既定)。
     reqs = requirements if requirements else ContextRequirements()
 
-    # 印 (persona_voiced) の関所: ペルソナ本人の発話・思考として記録される呼び出しは、
+    # フラグ (persona_voiced) の検証処理: ペルソナ本人の発話・思考として記録される呼び出しは、
     # 会話履歴を外して走らせない。詳細は PersonaVoiceWithoutHistoryError。
     if persona_voiced and history_spec_is_empty(reqs.history_depth):
         raise PersonaVoiceWithoutHistoryError(
@@ -1351,9 +1351,9 @@ def prepare_context(runtime, persona: Any, building_id: str, user_input: Optiona
         )
 
     # 起点の凍結 (pinned_anchor_id) は anchor 起点の提示組成 (history_depth
-    # "full") でだけ意味を持つ。別の depth や履歴の無い persona で黙って
-    # 無視すると、凍結したつもりの呼び出し元 (sluice) が通常解決の窓で走る —
-    # ここで落とす (fail-closed)。
+    # "full") でだけ意味を持つ。別の depth や履歴の無い persona でエラーを
+    # 出さずに無視すると、凍結したつもりの呼び出し元 (sluice) が通常解決の
+    # 窓で走る — ここで例外で止める (fail-closed)。
     if pinned_anchor_id is not None and (
         reqs.history_depth != "full"
         or getattr(persona, "history_manager", None) is None
@@ -1402,7 +1402,7 @@ def prepare_context(runtime, persona: Any, building_id: str, user_input: Optiona
         except HeadNotReadyError:
             # fail-closed (W6 / SEA 監査 S6): required Section (人格) を欠いた
             # head で LLM を走らせない。そのまま伝播して Pulse を中断する —
-            # 会話は呼び出し元へエラー、判断点/コマは実行台帳の failed 行になり
+            # 会話は呼び出し元へエラー、判断点/コマは DB 記録テーブル (execution_ledger) の failed 行になり
             # 再試行される。復旧後は次 Pulse の ensure_snapshot が自己修復する。
             raise
         except Exception as exc:
@@ -1600,11 +1600,11 @@ def _payload_epoch(msg: Dict[str, Any]) -> Optional[int]:
 
 
 def _chronicle_enabled_for(runtime: Any, persona: Any) -> bool:
-    """Chronicle 編纂が有効か — generate_chronicle の入口と同じフラグを読む。
+    """Chronicle 生成が有効か — generate_chronicle の入口と同じフラグを読む。
 
-    _run_metabolism_locked が編纂可否に使う門 (ペルソナ単位トグル
+    _run_metabolism_locked が Chronicle 生成の可否判定に使うガード処理 (ペルソナ単位トグル
     AI.CHRONICLE_ENABLED) をそのまま写す。判定できないときは True (= バッチを
-    隠さない側) に倒す — 「編纂なしで忘れる」は明示的な選択のときだけ。
+    隠さない側) にフォールバックする — 「Chronicle 生成なしで忘れる」は明示的な選択のときだけ。
 
     かつては env ENABLE_MEMORY_WEAVE_CONTEXT との二段だったが、2026-09-01 に
     撤去した (v0.2 からのアップグレード組で記憶の整理が全停止する実害)。
@@ -1638,7 +1638,7 @@ def _perception_block(content: str, created_at: Any, metadata: Dict[str, Any], *
     return block
 
 
-#: 下ろした跡地に置く機構名義の一行の見出しは台帳側の一枚
+#: 提示から除外した (reduce_presentation) 跡地に置く機構名義の一行の見出しは DB 記録側の定義
 #: (:data:`sai_memory.perception_buffer.PERCEPTION_OMISSION_HEADER`) —
 #: 既存の知覚ブロックの見出し (``[システム通知]`` / ``[フィード]`` =
 #: ``_KIND_HEADERS``) と同じ流儀で、提示の節約 (sai_memory/presented_reduction)
@@ -1648,22 +1648,22 @@ def _perception_omission_block(
     dropped: Sequence[Any], created_at: int, *, chronicle_enabled: bool,
     records: int,
 ) -> Dict[str, Any]:
-    """下ろした区間の跡地に置く機構名義のブロック (連続区間を一つに束ねる)。
+    """提示から除外した (reduce_presentation) 区間の跡地に置く機構名義のブロック (連続区間を一つにまとめる)。
 
-    黙って消さない — 「そこに何も無かった」という記録の嘘をつかないため
-    (2026-09-04 まはー裁定 1)。あらすじの畳みが跡地に digest を置くのと同じ
+    サイレントに消さない — 「そこに何も無かった」という記録の嘘をつかないため
+    (2026-09-04 まはーの設計決定 1)。あらすじの圧縮時に跡地へ digest を置くのと同じ
     原則で、文面の役目も同じ二つ: ①ここに記録があった ②消えたのではない。
 
-    ``records`` は下ろした区間に**実際に入っていた記録の件数**
+    ``records`` は提示から除外した区間に**実際に入っていた記録の件数**
     (:func:`~sai_memory.perception_buffer.count_batch_records` の合計) で、
-    バッチ数ではない — 1 枚のバッチは Beat 頭に溜まっていた知覚を全部束ねるので、
+    バッチ数ではない — 1 枚のバッチは Beat 頭に溜まっていた知覚を全部まとめるので、
     バッチ数で書くと「部屋の様子 3 件 + 通知 5 件」の 1 枚が「1 件」になる。
-    台帳の行を引けなかったバッチは 1 と数えるので合計は**下限**であり、文面も
+    DB 記録の行を引けなかったバッチは 1 と数えるので合計は**下限**であり、文面も
     「N 件以上」と下限で書く (数えられた分より少なく言うことはない)。
 
-    Chronicle 無効のペルソナには②を書かない — 編纂が走らない設定なので、
+    Chronicle 無効のペルソナには②を書かない — Chronicle 生成が走らない設定なので、
     あらすじで読み返せるという約束が嘘になる。有効なペルソナにも「もう入って
-    いる」とは書かない: この区間の編纂はまだ走っていないことがあり、断定すると
+    いる」とは書かない: この区間の Chronicle 生成はまだ走っていないことがあり、断定すると
     未成立の約束になる (2026-09-05 四巡目 #3)。
     """
     body = (
@@ -1696,73 +1696,73 @@ def list_presented_perception_blocks(
 
     「どのバッチをどんな文面で出すか」はここだけに書く。送る側
     (:func:`_merge_consumed_perceptions`) と**測る側**
-    (sea/session_lifecycle.py の文字数勘定・退場計画) が同じ関数を呼ぶ —
+    (sea/session_lifecycle.py の文字数勘定・古い会話の圧縮 (eviction) 計画) が同じ関数を呼ぶ —
     勘定が実送信より小さい数字を出していた欠陥
     (docs/issues/context_accounting_excludes_injected_rows.md) の再発は、
     組成規則の二枚目を作らないことでしか防げない。
 
     - バッチの ``rendered_text`` (消費時に確定したペルソナが見た文面) を
-      role=system のシステム通知としてそのまま出す — 生の台帳項目からの再構成 (再 reduce /
+      role=system のシステム通知としてそのまま出す — 生の DB 記録項目からの再構成 (再 reduce /
       再 format) はしない (reduce で消えた中間状態の復活・秒精度の時刻衝突に
       よるグループ混線の根)。
-    - **Metabolism が決めた縮み**は候補を取った直後に一度だけ適用する
+    - **Metabolism が決めた知覚データの短縮**は候補を取った直後に一度だけ適用する
       (:func:`sai_memory.presented_reduction.reduce_presented_batches`、
       docs/intent/presented_context_reduction.md 設計 1/2): 用の済んだ操作通知
-      (head が描き直された後は重複) を下ろし、現在地でない部屋の様子を一行へ
-      縮めて画像を外す。判断そのものは Metabolism の瞬間に確定済みで、ここでは
+      (head が再生成された後は重複) を除外し、現在地でない部屋の様子を一行へ
+      短縮して画像を外す。判断そのものは Metabolism の瞬間に確定済みで、ここでは
       読むだけ — だから提示は Metabolism 以外の瞬間に変わらない。跡地には
-      どちらも機構名義の一行が出る (黙って消さない)。**操作通知を下ろした境界は
-      ``model_key`` ごと** (head と同じ単位。部屋の縮めた印はペルソナ共通) なので、
+      どちらも機構名義の一行が出る (サイレントに消さない)。**操作通知を除外した境界は
+      ``model_key`` ごと** (head と同じ単位。部屋を短縮した印はペルソナ共通) なので、
       ``model_key`` はここで実の用途を持つ — 引数が無ければ head 側と同じ解決
       (:func:`sea.head_pipeline.integration.resolve_default_model_key`) で
-      persona の標準 model に落とす。
-    - **付記の印** (``annexed_entry_id``) が付いたバッチは提示から下りる — 付記
-      されるまで消えないので、下限「退場したものは必ず編纂されている」が提示側
+      persona の標準 model にフォールバックする。
+    - **付記の印** (``annexed_entry_id``) が付いたバッチは提示から除外される — 付記
+      されるまで消えないので、下限「古い会話として圧縮 (eviction) されたものは必ず Chronicle 生成されている」が提示側
       でも常に成立する。履歴が空でも未付記バッチは提示される。
-    - **下ろした境界より古いバッチは提示に出さない** (``perception_presentation``
-      の一方向境界)。跡地には省略の印 (機構名義の一行) を置く — 黙って消さない。
-      境界を進める引き金だった知覚の合計上限 (旧 §10.9 の二水位) は 2026-09-09 に
+    - **除外した境界より古いバッチは提示に出さない** (``perception_presentation``
+      の一方向境界)。跡地には省略の印 (機構名義の一行) を置く — サイレントに消さない。
+      境界を進めるトリガーだった知覚の合計上限 (旧 §10.9 の 2 つの閾値 (watermarks)) は 2026-09-09 に
       廃止した (docs/intent/presented_context_reduction.md 設計 3) ので、この関数は
       境界を**読むだけ**で、書き込みは一切しない。既に進んでいる境界 (廃止前に
-      下ろされた区間) はそのまま尊重する — 一度下ろしたものを戻すと、揺り戻しで
+      除外された区間) はそのまま尊重する — 一度除外したものを戻すと、揺り戻しで
       プロンプトキャッシュの前方一致が割れる。
-    - 例外は Chronicle 無効のペルソナ (「編纂なしで忘れる」を選んだ) のみ:
+    - 例外は Chronicle 無効のペルソナ (「Chronicle 生成なしで忘れる」を選んだ) のみ:
       提示窓 (anchor 境界、無ければ提示最古行) より古いバッチは会話と
-      同じように忘れる。**履歴が空でも** anchor が立っていれば絞る — 生ログ窓が
+      同じように忘れる。**履歴が空でも** anchor が立っていれば絞り込む — 生ログ窓が
       空の瞬間に過去バッチを全部再提示しない (2026-08-19 Codex 第二巡 #3)。
       anchor も履歴も無い完全ブートストラップだけは全提示 (隠さない側)。
-    - **窓絞りで底が抜けた「部屋の様子」の差分は、提示時に全文へ開き直す**
-      (:func:`sai_memory.room_state.reopen_lost_bases`)。Chronicle 無効の窓絞り
-      は台帳に書ける事実ではない (窓はペルソナと model ごとに動く) ので、台帳側
+    - **ウィンドウの絞り込みで基準 (base) を失った「部屋の様子」の差分は、提示時に全文へ復元する**
+      (:func:`sai_memory.room_state.reopen_lost_bases`)。Chronicle 無効時のウィンドウ絞り込み
+      は DB 記録に残せる事実ではない (窓はペルソナと model ごとに動く) ので、DB 側
       の回復 (付記・境界前進と同一 tx) はここまで届かない — トグルを有効から
       無効へ切り替えると、有効な間に積んだ差分が土台なしで提示に残る
-      (2026-09-05 四巡目 #1)。開き直しは純関数で、同じ並びからは必ず同じ文面に
-      なるので、提示が呼び出しごとに揺れることはない。台帳も確定文面も触らない。
-      開き直した全文には束のメディアも添える (「絵がある」と読める全文に絵が
+      (2026-09-05 四巡目 #1)。復元は純関数で、同じ並びからは必ず同じ文面に
+      なるので、提示が呼び出しごとに揺れることはない。DB 記録も確定文面も触らない。
+      復元した全文には束のメディアも添える (「絵がある」と読める全文に絵が
       付く — room_state_packages.md §5)。
     - **残したリアルタイム情報と自動想起の行** (同じ表の ``kind =
       'realtime_and_recall'`` — docs/intent/persist_realtime_and_recall.md
       §4.3) は、``model_key`` のモデルが残す設定のときだけ、位置を決める発言が
-      ``recent`` にあるものだけを出す。文面は残したまま (縮み・開き直しを
+      ``recent`` にあるものだけを出す。文面は残したまま (知覚データの短縮・全文への復元を
       当てない)、並びは :func:`merge_perception_blocks` が発言の直後に決める。
-      付記で下りるのは知覚のまとめと同じ。残す設定のモデルへ送る列では、
+      付記で提示から除外されるのは知覚のまとめと同じ。残す設定のモデルへ送る列では、
       知覚のまとめにも位置を決める発言を付ける
       (:func:`_resolve_perception_anchors_locked` — 同じ秒の前後が入れ替わら
       ないように)。境界で位置を決められない知覚のまとめ (と省略の印) には
       :data:`PLACE_BEFORE_SAME_SECOND_KEY` を付け、同じ秒の発言より前に置く。
       OFF のモデルの知覚は今までどおり秒の順。
-    - **この関数は台帳へ一切書かない** (2026-09-09 以降)。読み取り専用の画面
-      (context-status)・仮定の窓の下見 (読み戻し / 引き戻しのプレビュー)・
+    - **この関数は DB 記録へ一切書かない** (2026-09-09 以降)。読み取り専用の画面
+      (context-status)・仮定の窓の下見 (履歴の復元 (window_refill) / アンカーの巻き戻し (run_tail_rewind) のプレビュー)・
       コンテキストプレビューと、実際に送る側が同じ一枚を通る — 測る列と送る列が
       同じ内容になる規則は、書き込みが無くなったことで構造的に成り立つ
       (以前は ``advance_cutoff`` で書き込みだけを止め、進めた「つもり」の列を
       合成していた)。
-    - 失敗は空リスト + WARN に倒す — 送る側は「マージなし (元の履歴のまま)」、
+    - 失敗時は空リスト + WARN ログにフォールバックする — 送る側は「マージなし (元の履歴のまま)」、
       測る側は「知覚ぶん 0 (従来値)」へ縮退する。履歴ゼロで走らせるよりも
       知覚欠けの方が被害が小さい。``raise_on_error=True`` は失敗を例外で
       伝える — 透明性の画面 (context-status) が内部失敗を正常なゼロとして
-      表示しないための口 (preview_refilled_history の raise_on_error と同じ型。
-      Codex 指摘 2026-09-02)。門・発火・送信の各経路は従来どおり fail-open。
+      表示しないための呼び出し口 (preview_refilled_history の raise_on_error と同じ型。
+      Codex 指摘 2026-09-02)。事前チェック (ガード処理)・発火・送信の各経路は従来どおり fail-open。
     """
     sai_mem = getattr(persona, "sai_memory", None)
     if sai_mem is None or not getattr(sai_mem, "is_ready", lambda: False)():
@@ -1794,16 +1794,16 @@ def list_presented_perception_blocks(
         def _window_predicate_locked() -> Optional[Callable[[Any], bool]]:
             """このペルソナの提示窓の篩 (None = 窓なし・全部見える)。
 
-            起点キーの解決 (anchor 行 → 引けなければ recent の最古 epoch の床)
+            起点キーの解決 (anchor 行 → 引けなければ recent の最古 epoch の下限 (window_floor))
             は :func:`sai_memory.perception_buffer.resolve_window_key` の一枚 —
             検知の読みと自己回復 (adapter.latest_room_snapshot /
-            reseat_room_state) と同じ関数を通る。包含も :func:`batch_in_window` の一枚なので、床への
+            reseat_room_state) と同じ関数を通る。包含も :func:`batch_in_window` の一枚なので、下限への
             フォールバック時も境界キー優先で判定される — 置き直しバッチ
-            (consumed_at は最古端・境界キーは最新の message) が床の窓でも
+            (consumed_at は最古端・境界キーは最新の message) が下限ベースの窓でも
             見える側に立つのはこの規則による (consumed_at の素比較だと、置き
-            直した先から床の外に落ちて提示と検知が逆向きに割れる)。
+            直した先から下限の外に落ちて提示と検知が逆向きに割れる)。
 
-            **呼び出し側が ``sai_mem._db_lock`` を保持している前提** (錠前を
+            **呼び出し側が ``sai_mem._db_lock`` を保持している前提** (ロックを
             取る層は :func:`list_presented_perception_blocks` の一枚だけ)。
             """
             if chronicle_enabled:
@@ -1821,21 +1821,21 @@ def list_presented_perception_blocks(
             return lambda b: batch_in_window(b, window_key)
 
         def _visible_candidates_locked() -> List[Any]:
-            """このペルソナに見える余地のある未付記バッチ (窓絞りまで)。
+            """このペルソナに見える余地のある未付記バッチ (ウィンドウ絞り込みまで)。
 
-            下ろした境界より古いものもここには入る — 省略の印の件数を数える
+            通知を除外した境界より古いものもここには入る — 省略の印の件数を数える
             のに要るため。境界での振り分けは呼び出し側。
 
-            **Metabolism が決めた縮み**
+            **Metabolism が決めた知覚データの短縮**
             (:func:`sai_memory.presented_reduction.reduce_presented_batches` —
-            用の済んだ操作通知を下ろし、現在地でない部屋の様子を一行へ縮める)
+            用の済んだ操作通知を除外 (reduce_presentation) し、現在地でない部屋の様子を一行へ短縮する)
             はここで一度だけ適用する。以降の省略の印・ブロックの組み立ては
-            縮んだ写しの上で動くので、**測る側と送る側が同じ一枚を見る**
+            短縮後の写しの上で動くので、**測る側と送る側が同じ一枚を見る**
             (組成規則の二枚目を作らない)。確定文面
-            (``perception_batches.rendered_text``) も台帳も書き換えない —
+            (``perception_batches.rendered_text``) も DB 記録も書き換えない —
             変わるのはこの写しだけ。
 
-            **呼び出し側が ``sai_mem._db_lock`` を保持している前提** (錠前を
+            **呼び出し側が ``sai_mem._db_lock`` を保持している前提** (ロックを
             取る層は下の一枚だけ)。
             """
             found = list_unannexed_batches(sai_mem.conn)
@@ -1847,7 +1847,7 @@ def list_presented_perception_blocks(
             predicate = _window_predicate_locked()
             if predicate is not None:
                 found = [b for b in found if predicate(b)]
-            # 縮み (操作通知・部屋の様子) は知覚のまとめにだけ当てる。残した
+            # 知覚データの短縮 (操作通知の除外・部屋の様子の一行化) は知覚のまとめにだけ当てる。残した
             # リアルタイム情報と自動想起の行は送った文面のまま出す — 一字でも
             # 変わると前回の送信と先頭が一致しなくなる。
             perceptions = [b for b in found if not b.is_realtime_and_recall]
@@ -1856,9 +1856,9 @@ def list_presented_perception_blocks(
                     sai_mem.conn, perceptions, head_model_key,
                 )
             except Exception:
-                # 縮みの適用の失敗は「縮めない」へ倒す。ここで送出すると外側の
-                # 受け (perception batch listing failed) が知覚を丸ごと空にする —
-                # 節約の失敗が知覚の喪失に化ける向きは作らない
+                # 知覚データの短縮 (reduce_presentation) の適用が失敗した場合は「短縮しない」にフォールバックする。ここで送出すると外側の
+                # 例外ハンドラ (perception batch listing failed) が知覚を丸ごと空にする —
+                # サイズ節約の失敗で知覚データが失われる経路は作らない
                 # (ローカルレビュー指摘 2026-09-10)。
                 LOGGER.warning(
                     "[sea][prepare-context] presentation reduction failed; "
@@ -1879,7 +1879,7 @@ def list_presented_perception_blocks(
             - 位置を決める発言 (``boundary_created_at`` / ``boundary_rowid``) が
               この列 (``recent``) に無ければ送らない — 別のスレッドで残した行、
               窓の外の行を出さない (persist_realtime_and_recall.md §4.3)。
-              発言の id はここで台帳から引き、ブロックに載せて並べる側
+              発言の id はここで DB 記録から引き、ブロックに載せて並べる側
               (:func:`merge_perception_blocks`) へ渡す。
             - 位置を決める発言を持たない (境界が NULL の) 行も送らない。境界の
               無いまとまりはそもそも残さない (§4.2 — adapter.
@@ -1915,8 +1915,8 @@ def list_presented_perception_blocks(
 
         # 候補・境界・省略件数の数え上げは**一つのロック区間**で完結させる
         # (2026-09-05 Codex 第二巡 high)。ここを二区間に割ると、別スレッドの
-        # 付記 (編纂) が隙間で境界を進めて全文を移管し、こちらは古い文面のまま
-        # 新しい境界で振り分ける — 土台 (全文) だけが提示から下り、土台のない
+        # 付記 (Chronicle 生成) が隙間で境界を進めて全文を移管し、こちらは古い文面のまま
+        # 新しい境界で振り分ける — 土台 (全文) だけが提示から除外され、土台のない
         # 差分が送られる。区間を出たあとは、ここで確定した同一世代の
         # candidates と dropped_through だけから組成する。
         with sai_mem._db_lock:
@@ -1926,7 +1926,7 @@ def list_presented_perception_blocks(
             dropped_through = get_presentation_cutoff(sai_mem.conn)
             presented = [b for b in candidates if b.id > dropped_through]
             dropped = [b for b in candidates if b.id <= dropped_through]
-            # 省略の印に出す件数は**記録の数**であってバッチ数ではない。台帳を
+            # 省略の印に出す件数は**記録の数**であってバッチ数ではない。DB 記録を
             # 読むので、候補・境界と同じロック区間・同じ世代で数える。
             record_counts = (
                 count_batch_records(sai_mem.conn, [b.id for b in dropped])
@@ -1942,10 +1942,10 @@ def list_presented_perception_blocks(
                 if persist_mode else {}
             )
 
-        # 窓絞り (Chronicle 無効) の境界は台帳へ書けないので、そこで土台が抜けた
-        # 差分はここで全文へ開き直す (純関数・決定論)。台帳側の回復 (付記と同一
+        # ウィンドウ絞り込み (Chronicle 無効時) の境界は DB 記録へ書けないので、そこで基準 (base) を失った
+        # 差分はここで全文へ復元する (純関数・決定論)。DB 側の回復 (付記と同一
         # tx の restore_room_state_bases) が済んでいる回は空。
-        # 値は (開き直し後の文面, 添え直すメディア)。残した行は部屋の様子を
+        # 値は (復元後の文面, 添え直すメディア)。残した行は部屋の様子を
         # 持たないので渡さない。
         reopened = reopen_lost_bases(
             [b for b in presented if not b.is_realtime_and_recall]
@@ -1999,19 +1999,20 @@ def list_presented_perception_blocks(
                     # 先頭に立つ規則のまま (印を付けない)。
                     metadata[PLACE_BEFORE_SAME_SECOND_KEY] = True
             if batch.room_state_json or batch.id is None:
-                # 部屋の記帳 (room_state_json) を持つバッチは「部屋の様子」。
-                # 幻のブロック (id なし) は置き直しの下見そのもの — 実 INSERT
-                # されれば記帳つきの置き直しバッチになるので、印も実物と同一に
-                # する (測る列と送る列の同一性はバッジまで含めて保つ)。プレビュー
-                # のバッジ用の印で、content には触れない (提示の描画が変わると
-                # キャッシュの前方一致が割れる)。metadata は送信時に message
-                # preparer が落とすので LLM へは渡らない (2026-09-06 バッジ裁定)。
+                # 部屋の記録データ (room_state_json) を持つバッチは「部屋の様子」。
+                # 仮のブロック (id なし) は置き直しのプレビューそのもの — 実際に
+                # INSERT されれば記録データつきの置き直しバッチになるため、フラグも
+                # 実物と同一にする (計測側と送信側の列の同一性はバッジまで含めて
+                # 保つ)。これはプレビューのバッジ用フラグであり、content には触れない
+                # (表示テキストが変わるとキャッシュの前方一致が崩れる)。metadata は
+                # 送信時に message preparer が取り除くため LLM へは渡らない
+                # (2026-09-06 バッジ設計決定)。
                 metadata["__room_state__"] = True
             media = batch.media_list()
             content_text = batch.rendered_text
             if batch.id in reopened:
                 content_text, extra_media = reopened[batch.id]
-                # 開き直しで全文に戻したパッケージのメディアを添え直す
+                # 復元処理で全文に戻したパッケージのメディアを添え直す
                 # (path で重複排除 — 土台と一緒に付いていた絵は二重にしない)。
                 seen_paths = {
                     m.get("path") for m in media if isinstance(m, dict)
@@ -2051,7 +2052,7 @@ def _resolve_perception_anchors_locked(
     知覚のまとめの境界 (``boundary_created_at`` / ``boundary_rowid``) は「バッチ
     確定時点で最後に保存済みだった発言」で、送る列に出ない行 (判断のパルスの
     記録・別のスレッドの行) のこともある。だから完全一致ではなく、``recent`` の
-    発言のうち正典順序キー ``(created_at, rowid)`` が境界以下の最後のものを
+    発言のうち基準順序キー ``(created_at, rowid)`` が境界以下の最後のものを
     位置を決める発言にする (その発言の直後 = 確定時点で送る列の最後に居た発言の
     直後)。
 
@@ -2060,7 +2061,7 @@ def _resolve_perception_anchors_locked(
     前、:data:`PLACE_BEFORE_SAME_SECOND_KEY`)。返り値はバッチ id → 発言の id。
 
     部屋の様子の機構の置き直し (:func:`sai_memory.room_state.reseat_current_room`)
-    も含めない — その境界は窓の判定 (可視性) のための記帳で、位置は意図的に
+    も含めない — その境界は窓の判定 (可視性) のための記録で、位置は意図的に
     最古にした ``consumed_at`` が決める (提示の先頭に置く)。境界で並べると、
     背景が最新の発言の直後へ移ってしまう (Codex 二巡目 #5)。送る側と測る側は
     この同じ関数を通るので、どちらでも先頭に残る。
@@ -2118,7 +2119,7 @@ def _realtime_and_recall_block(
     ``content`` そのものなので、一字でも変えると前回の送信と先頭が一致しなく
     なる (persist_realtime_and_recall.md 不変条件 1)。
 
-    目印は知覚のブロックと同じ ``CONSUMED_PERCEPTION_KEY`` (勘定と退場計画には
+    目印は知覚のブロックと同じ ``CONSUMED_PERCEPTION_KEY`` (文字数勘定と古い会話の圧縮 (eviction) 計画には
     知覚と同じに参加する) に加えて、知覚とは別の
     :data:`PERSISTED_REALTIME_AND_RECALL_KEY` (自動想起のきっかけと反射判断の
     観察から外す — §4.5)。``__realtime_context__`` は付けない (リアルタイム
@@ -2153,7 +2154,7 @@ def _realtime_and_recall_block(
 
 
 def _block_batch_id(msg: Dict[str, Any]) -> int:
-    """ブロックの台帳 id (省略の印など id を持たないものは 0)。"""
+    """ブロックの DB 記録 id (省略の印など id を持たないものは 0)。"""
     meta = msg.get("metadata") if isinstance(msg, dict) else None
     try:
         return int((meta or {}).get("__perception_batch_id__") or 0)
@@ -2175,7 +2176,7 @@ def _place_anchored_blocks(
     位置は時刻の秒ではなく発言で決める (persist_realtime_and_recall.md §4.3 —
     最新の発言と返事のすき間という狭い位置に入るので、秒の丸めで前後が
     入れ替わる余地がある)。発言の直後に既に並んでいるブロックのうち、自分より
-    台帳 id の小さいもの (その発言の後ろに並ぶ、自分より先に確定した知覚の
+    DB 記録 id の小さいもの (その発言の後ろに並ぶ、自分より先に確定した知覚の
     まとめや残した行) の後ろに入る — 同じ発言の直後に並ぶもの同士は表の id の
     順。発言が列に無ければ置かない (送らない — 呼び出し側は、知覚のまとめを
     ここへ渡す前に、発言が列にあることを確かめておく)。
@@ -2226,26 +2227,26 @@ def merge_perception_blocks(
     """生ログと知覚ブロックを時刻順にマージした列を返す (純関数)。
 
     ブロックは「自分の ``consumed_at`` 以下の生ログ」の直後に入る (同時刻なら
-    生ログが先 — 消費は書き込みの後に起きた事実)。送る側と測る側が**同じ並び**
-    を見るための一点。
+    生ログが先 — 消費は書き込みの後に起きた事実)。送信側と計測側が**同じ並び**
+    を参照するための仕様。
 
     ただし :data:`PLACE_BEFORE_SAME_SECOND_KEY` を持つブロック (残す設定の
-    モデルへ送る列で、境界で位置を決められない知覚のまとめと省略の印) は
+    モデルへ送る列で、境界で位置を決められない知覚のまとめと省略マーカー) は
     「自分の ``consumed_at`` 以上の時刻を持つ最初の生ログ」の直前に入る (同じ
     秒の生ログより前)。厳密な比較のままだと、後から同じ秒の発言が保存される
     たびにブロックが後ろへ動き、前回の送信と先頭が一致しなくなる
     (persist_realtime_and_recall.md §4.3、Codex 九巡目)。同じ位置に並ぶもの
-    同士は渡された順 (台帳の ``consumed_at, id`` の順)。OFF のモデルの列の
-    ブロックは印を持たないので並びは変わらない。
+    同士は渡された順 (DB 記録の ``consumed_at, id`` の順)。OFF のモデルの列の
+    ブロックはこのキーを持たないため並びは変わらない。
 
     位置を決める発言 (:data:`BOUNDARY_ANCHOR_ID_KEY`) を持つブロックは、時刻では
     なくその発言の直後に並べる (:func:`_place_anchored_blocks`)。持つのは
     残したリアルタイム情報と自動想起の行 (:data:`PERSISTED_REALTIME_AND_RECALL_KEY`)
-    と、残す設定のモデルへ送るときの知覚のまとめ (組成側
+    と、残す設定のモデルへ送るときの知覚のまとめ (組み立て側
     :func:`list_presented_perception_blocks` が付ける)。知覚のまとめの発言が
-    ``recent`` に無ければ (組成と並べで別の列を渡した場合)、時刻の順に落とす
-    (残す設定のモデルの知覚のまとめは印を持つので同じ秒の発言より前)
-    — 知覚は消さない。残した行は発言が無ければ出さない (§4.3)。
+    ``recent`` に無ければ (組み立て時と並べ替え時で別の列を渡した場合)、時刻順の
+    配置へフォールバックする (残す設定のモデルの知覚のまとめはこのキーを持つので
+    同じ秒の発言より前) — 知覚は消さない。残した行は発言が無ければ出さない (§4.3)。
     """
     recent_ids = {
         str(m.get("id")) for m in recent if isinstance(m, dict) and m.get("id")
@@ -2327,7 +2328,7 @@ def _maybe_inject_auto_recall(
 
     - いま送る列にある残した行に入っている記憶を、候補を集める段階で外す
       (``run_auto_recall`` の ``exclude_keys``)。
-    - 出すのは新しく浮かんだ記憶だけ (``new_only``)。粘着の台帳から出し直さない。
+    - 出すのは新しく浮かんだ記憶だけ (``new_only``)。表示維持用の記録テーブルから出し直さない。
     - ここでは差し込まない。呼び出し元 (:func:`prepare_context`) がリアルタイム
       情報とまとめて送る列の一番後ろに置く。画面のイベントと state への持ち帰り
       は、差し込んだのと同じ「新しく浮かんだ分」で流す。
@@ -2345,7 +2346,7 @@ def _maybe_inject_auto_recall(
         return None
 
     # ペルソナ単位 ON/OFF トグル (AUTO_RECALL_ENABLED)。OFF のときは注入せず、
-    # 粘着台帳もリセットする (再度 ON にしたとき古い記憶を引きずらないため)。
+    # 表示維持用の記録テーブルもリセットする (再度 ON にしたとき古い記憶を引きずらないため)。
     persona_id_for_gate = getattr(persona, "persona_id", None)
     if not runtime._is_auto_recall_enabled_for_persona(persona):
         LOGGER.debug(
@@ -2368,7 +2369,7 @@ def _maybe_inject_auto_recall(
         )
         return None
 
-    # 粘着台帳のキー用 canonical thread_id (2026-07-12 監査 P1: thread 跨ぎ防止)。
+    # 表示維持用の記録テーブルのキー用 canonical thread_id (2026-07-12 監査 P1: thread 跨ぎ防止)。
     # メインライン履歴の読み書きと同じ解決 (_thread_id(None) = active thread または
     # 既定 persona thread) を adapter から取得して明示的に渡す。解決できなければ
     # 注入をスキップする (persona 単位に落として thread を混ぜるより安全側)。
@@ -2390,9 +2391,9 @@ def _maybe_inject_auto_recall(
         return None
 
     # ペルソナ単位の「自動想起を強化する」スイッチ (AUTO_RECALL_ENHANCED)。
-    # run_auto_recall は persona_id 文字列しか受けないので、persona オブジェクトを
-    # 持っているここで読んで旗として渡す (docs/intent/reflex_judgment.md §4)。
-    # 読めなかった回は OFF に倒す — 費用の出る側を既定にしない。
+    # run_auto_recall は persona_id 文字列しか受け取らないため、persona オブジェクトを
+    # 持つここで読み取ってフラグとして渡す (docs/intent/reflex_judgment.md §4)。
+    # 読めなかった場合は OFF にフォールバックする — コストが発生する側を既定にしない。
     try:
         enhanced = bool(runtime._is_auto_recall_enhanced_for_persona(persona))
     except Exception:
@@ -2471,10 +2472,10 @@ def _maybe_inject_auto_recall(
             result.block, "auto_recall", metadata={"__auto_recall__": True},
         )
 
-        # realtime_context と同じ挿入面: 最新の入力 (user メッセージ、または
-        # システム通知 — :func:`last_input_index` と同じ数え方) の直前に入れる
-        # (cached_head_architecture C5 と同じ末尾注入面)。auto_recall メタ付きの
-        # 自己メッセージは対象外にして冪等にする。
+        # realtime_context と同じ挿入位置: 最新の入力 (user メッセージ、または
+        # システム通知 — :func:`last_input_index` と同じ基準) の直前に入れる
+        # (cached_head_architecture C5 と同じ末尾の注入位置)。auto_recall メタ付きの
+        # 自己メッセージは対象外にして、再実行しても重複しない (冪等) ようにする。
         last_user_idx = None
         for i in range(len(messages) - 1, -1, -1):
             m = messages[i]
@@ -2566,20 +2567,20 @@ def _swap_preview_weave_for_refill(
     runtime, persona: Any, messages: List[Dict[str, Any]],
     refill_plan: Dict[str, Any],
 ) -> bool:
-    """preview 専用: head 由来の weave を読み戻し後の除外名簿で組み直して差し替える。
+    """preview 専用: head 由来の weave を履歴の復元 (window_refill) 後の除外リストで組み直して差し替える。
 
-    head の weave は capture 済み snapshot に凍っており、読み戻しで生に開く
-    範囲のあらすじを除外できていない (本番は書き込み後の再 capture が追随する
-    — session_lifecycle.maybe_run_window_refill)。プレビューは行を触らない
-    (§14-6-5) ので、同じ組み立て (get_memory_weave_context) を読み戻し後の
-    名簿と窓の始点で読みだけ実行して差し替える。
+    head の weave は capture 済みの snapshot として固定されており、履歴の復元で
+    生ログとして開く範囲のあらすじを除外できていない (本番は書き込み後の再 capture が
+    追随する — session_lifecycle.maybe_run_window_refill)。プレビューは DB 行を
+    変更しない (§14-6-5) ため、同じ組み立て (get_memory_weave_context) を履歴の
+    復元後の除外リストと窓の始点で読み取り専用で実行して差し替える。
 
     Returns:
         整合が取れたか。True = 差し替えた / weave がそもそも提示に無い。
-        False = 組み直しに失敗 (messages は無変更) — 呼び出し側は読み戻し
-        プレビューごと見送って素の窓に落とすこと。旧 weave のまま読み戻し後の
-        履歴を出すと、生に開いた範囲のあらすじと生ログが同時に並ぶ二重表示に
-        なる (Codex 指摘 2026-07-30)。
+        False = 組み直しに失敗 (messages は無変更) — 呼び出し側は履歴の復元
+        プレビュー自体をスキップして通常のウィンドウへフォールバックすること。
+        旧 weave のまま復元後の履歴を出すと、生ログとして開いた範囲のあらすじと
+        生ログが同時に並ぶ二重表示になる (Codex 指摘 2026-07-30)。
     """
     has_weave = any(
         isinstance(m.get("metadata"), dict)
@@ -2601,7 +2602,7 @@ def _swap_preview_weave_for_refill(
         exclude_ids = list(refill_plan.get("fold_entry_ids") or [])
         with persona_context(persona_id, persona_dir, runtime.manager):
             # raise_on_error: 既定の「失敗 → []」変換のままだと、読取失敗が
-            # 「成功した空 weave」としてコミットされ、weave を黙って失った
+            # 「成功した空 weave」として確定され、エラーを出さずに weave が欠落した
             # プレビューになる (Codex 指摘 2026-07-30)。空が返るのは本当に
             # 空のときだけにする。
             new_weave = get_memory_weave_context(
@@ -2623,14 +2624,14 @@ def _swap_preview_weave_for_refill(
 def _preview_head_items(
     persona: Any, manager: Any, building_id: str,
 ) -> List[Any]:
-    """Pulse の頭の検知ぶんを、未消費の項目と同じ器 (PerceptionItem) に写す。
+    """Pulse 先頭の検知結果を、未消費の項目と同じデータ構造 (PerceptionItem) に変換する。
 
-    中身を組むのは sea/head_pipeline の読み取り専用の検知
+    中身を組み立てるのは sea/head_pipeline の読み取り専用検知
     (:func:`~sea.head_pipeline.integration.preview_head_perceptions`)。ここは
-    その戻りを、reduce / 回収 / 消費時描画が扱える形に詰め替えるだけ。
+    その戻り値を、reduce / 回収 / 消費時描画が扱える形式に詰め替えるだけ。
 
-    ``id`` は台帳に無い仮の項目なので**負の値**を到着順に振る — 実在の行
-    (rowid は 1 以上) と衝突しないので、後段が id で照合しても取り違えない。
+    ``id`` は DB 記録に無い仮の項目なので**負の値**を到着順に振る — 実在の行
+    (rowid は 1 以上) と衝突しないため、後段が id で照合しても取り違えない。
     """
     from sai_memory.perception_buffer import PerceptionItem
     from sea.head_pipeline import preview_head_perceptions
@@ -2659,22 +2660,22 @@ def _preview_head_items(
 def _compose_pending_preview(
     persona: Any, manager: Any, building_id: str,
 ) -> List[Any]:
-    """次の Pulse が読む知覚のプレビュー組成 — 実 flush と同じ並びの一枚 (読むだけ)。
+    """次の Pulse が読む知覚のプレビュー組み立て — 実 flush と同じ並び順のプレビュー (読み取り専用)。
 
     材料は二つで、実 Pulse の到着順に並べる:
 
     1. **実際に未消費の項目** — 移動通知など、既にバッファに溜まっている分。
-    2. **Pulse の頭が積むはずの項目** — 世界状態の差分・部屋の様子・同席の
-       想起。検知が Pulse の頭へ移った (2026-09-07) ことで、溜まっている物と
-       「話しかけた瞬間にペルソナが読む物」の間にこの差が開いた。頭と同じ検知を
-       **読み取り専用**で走らせて仮の未消費項目に写す (:func:`_preview_head_items`)。
+    2. **Pulse 先頭が積むはずの項目** — 世界状態の差分・部屋の様子・同席の
+       想起。検知が Pulse 先頭へ移った (2026-09-07) ことで、溜まっている物と
+       「話しかけた瞬間にペルソナが読む物」の間にこの差が開いた。先頭と同じ検知を
+       **読み取り専用**で走らせて仮の未消費項目へ変換する (:func:`_preview_head_items`)。
 
     そのうえで実 flush (saiverse_memory/adapter.flush_perception_buffer_payload)
     と同じ reduce → 回収 (reclaim_pending_perceptions —
     room_state_packages.md §11-2) → 消費時描画 (render_pending_room_states —
     部屋の様子の差分/全文は §11-2 規則 2 でこの一回だけ描く) を通す。まはーが
     プレビューで見る文面と次の Pulse が実際に知覚する文面を一致させるための
-    同順で、DB の行は書き換えない (描画はこの組成で使う写しだけ)。
+    同順で、DB の行は書き換えない (描画はこの組み立てで使うコピーに対してのみ行う)。
     """
     from sai_memory.perception_buffer import list_pending, reduce_perceptions
     from sai_memory.room_state import (
@@ -2801,10 +2802,10 @@ def preview_context(
             "tokens": msg_tokens,
         }
         if meta.get(CONSUMED_PERCEPTION_KEY):
-            # 提示済みの知覚バッチ (と省略の印) のバッジ (2026-09-06 まはー裁定:
-            # 「単に見やすくなるだけ」に絞る)。節は history のまま動かさず、
-            # 新しい節も集計の行も作らない — 知覚の量の勘定は水位管理が既に
-            # 持っており、二冊目の帳簿を作らない。印のある行だけ真で載せる。
+            # 提示済みの知覚バッチ (と省略マーカー) のバッジ (2026-09-06 まはーの設計決定:
+            # 「単に見やすくなるだけ」に絞る)。セクションは history のまま変えず、
+            # 新しいセクションも集計行も作らない — 知覚量のカウントは閾値管理 (watermark) が
+            # 既に持っており、二重の記録テーブルを作らない。フラグのある行だけ True で載せる。
             annotated["perception_batch"] = True
             if meta.get("__room_state__"):
                 annotated["room_state"] = True
@@ -2821,9 +2822,9 @@ def preview_context(
 
     # 知覚バッファ (未消費) — 次の Pulse で flush されてプロンプトに入る予定の知覚を
     # プレビューに出す (docs/intent/perception_buffer.md Phase 3, 透明性 §6)。
-    # 既に溜まっている未消費分に加えて、Pulse の頭が積むはずの検知ぶん (世界状態の
-    # 差分・部屋の様子・同席の想起) も**読み取り専用**で合成する — 検知が Pulse の
-    # 頭へ移った (2026-09-07) ので、溜まっている物だけでは「いま話しかけたら
+    # 既に溜まっている未消費分に加えて、Pulse 先頭が積むはずの検知分 (世界状態の
+    # 差分・部屋の様子・同席の想起) も**読み取り専用**で合成する — 検知が Pulse
+    # 先頭へ移った (2026-09-07) ので、溜まっている物だけでは「いま話しかけたら
     # ペルソナが読むもの」にならない。読み取り専用の意味は
     # _compose_pending_preview / head_pipeline.preview_head_perceptions を参照。
     try:

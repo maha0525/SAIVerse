@@ -1,6 +1,6 @@
 """返事が途中で止まった回の後始末 — 返事の実行につき一回、すべての書き込みの後で。
 
-設計の正典: docs/intent/reply_stop_exit.md
+設計の基準仕様: docs/intent/reply_stop_exit.md
 
 役割は二つに分かれている。
 
@@ -44,7 +44,7 @@ from sea.runtime_llm import (
 LOGGER = logging.getLogger(__name__)
 
 #: 中断の通告の本文 — 後始末が発言の形から選ぶ 4 通り
-#: (docs/intent/reply_stop_exit.md §通告の内容、2026-09-25 まはー裁定)。
+#: (docs/intent/reply_stop_exit.md §通告の内容、2026-09-25 まはー設計決定)。
 #: 通告はペルソナに読ませる文なので、機構が確定を知っている事実だけを書き、
 #: 不確定は不確定と書く。指示 (「唱え直してください」等) は書かない。
 _NOTICE_BODIES: Dict[str, str] = {
@@ -61,19 +61,19 @@ _NOTICE_BODIES: Dict[str, str] = {
     # ③ スペルの結果を受け取った後、それを受けて話す前に切られた。
     #    書けるのは、受け取り済みの結果が必ず行に残っているときだけ。
     SAVED_FORM_SPELL_RESULTS: "スペルの結果を受け取った後、続きの発言の前に中断されました",
-    # ④ 言い切った後、続きが始まる前に切られた (一般の受け皿)
+    # ④ 言い切った後、続きが始まる前に切られた (一般的なフォールバック先)
     SAVED_FORM_COMPLETE: "この発言の後、続きが始まる前に中断されました",
 }
 
-#: ユーザーの停止の回だけ文頭に挟む原因の句 (2026-08-26/27 裁定の出し分けを
+#: ユーザーの停止の回だけ文頭に挟む原因の句 (2026-08-26/27 設計決定の出し分けを
 #: 継承)。事故 (LLM エラー・サーバー切断・schedule / auto の割り込み) は無印。
 _USER_CAUSE = "ユーザーの操作により、"
 
 
 def interruption_notice_text(form: Optional[str], *, by_user: bool) -> str:
-    """発言の形と原因から、中断の通告の一行を組む。
+    """発言の形と原因から、中断通知の 1 行を組み立てる。
 
-    形が分からないときは一般の受け皿 (④) に倒す — 証明できない方の文面
+    形が分からないときは一般的なフォールバック先 (④) にフォールバックする — 証明できない方の文面
     (① の「途中で切れた」や ③ の「結果を受け取った」) を推測で書かない。
     """
     body = _NOTICE_BODIES.get(form or "", _NOTICE_BODIES[SAVED_FORM_COMPLETE])
@@ -83,11 +83,11 @@ def interruption_notice_text(form: Optional[str], *, by_user: bool) -> str:
 def _stopped_by_user(
     exc: Optional[BaseException], cancellation_token: Any,
 ) -> bool:
-    """止めたのがユーザーかを、取り消しに刻まれた原因から判定する。
+    """止めたのがユーザーかを、取り消しに記録された原因から判定する。
 
     例外の型では判定しない (schedule / auto の割り込みも同じ取り消しの例外で
-    届く)。LLM ノードは取り消しを LLMError に包み直すので、例外の連鎖をたどって
-    原因の刻まれた取り消しを探す。見つからなければ、返事の取り消しの札を見る
+    届く)。LLM ノードは取り消しを LLMError でラップし直すので、例外チェーンをたどって
+    原因の記録された取り消しを探す。見つからなければ、返事の取り消しフラグを見る
     (例外なしで閉じた回 — スペル無効のペルソナの途中停止など)。
     """
     seen = set()
@@ -115,7 +115,7 @@ def _mark_interrupted(persona: Any, record: SavedUtterance) -> bool:
     """建物の行に「言い切っていない」印を付ける。付いたことを確かめて True。
 
     既に保存済みの発言の**記憶側の行は書き換えない** — エラーの後片付けが記憶を
-    書き換える口になるのは危うい (2026-08-25 裁定)。ペルソナに中断を知らせる
+    書き換える口になるのは危うい (2026-08-25 設計決定)。ペルソナに中断を知らせる
     仕事は、記憶の印ではなく通告が担う。
     """
     row = persona.history_manager.update_building_message(
@@ -293,7 +293,7 @@ def _settle(
 
     # 途中で切られた発言は他のペルソナから見ても不自然な場所で終わっている。
     # それが本人の言い切りなのか外から止められたのかを知れる方がよい
-    # (2026-08-26 まはー裁定) ので、在室者全員に届ける (record_host_notice)。
+    # (2026-08-26 まはー設計決定) ので、在室者全員に届ける (record_host_notice)。
     if not record_host_notice(
         runtime.manager, persona, record.building_id,
         content=interruption_notice_text(record.form, by_user=by_user),
@@ -301,10 +301,10 @@ def _settle(
     ):
         # 印と通告は必ず対 (不変条件 2)。通告が置けなかったら印を取り下げ、
         # 案内も出さない — 印だけの行は「続きの生成」が押せるのに Gemini 系で
-        # 必ず失敗する。エラー札は案内なしの素の文面で出る (再送は門番が
-        # 断るので立てない — 画面側は interrupted_message_id が無い回に
-        # landedMessageId で再送を立てるが、それは既存の門番の検査に当たって
-        # 断られる。まれな DB 障害の回の割り切り)。
+        # 必ず失敗する。エラー札は案内なしの素の文面で出る (再送は事前チェック
+        # (ガード処理) で弾かれるため立てない — 画面側は interrupted_message_id が無い回に
+        # landedMessageId で再送を立てるが、それは既存の事前チェックで弾かれる。
+        # まれな DB 障害の回の割り切り)。
         LOGGER.error(
             "[reply_stop] could not write the interruption notice "
             "(persona=%s msg=%s building=%s) — withdrawing the mark, "

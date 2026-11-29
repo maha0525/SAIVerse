@@ -85,7 +85,7 @@ def owner_auth_active(app: object) -> bool:
     """この app に :class:`OwnerAuthMiddleware` が入っているか。
 
     ミドルウェアは LAN 公開のときだけ入る (main.py)。WebSocket は
-    ``BaseHTTPMiddleware`` を素通りする (``scope["type"] == "websocket"``) ので、
+    ``BaseHTTPMiddleware`` を通過する (``scope["type"] == "websocket"``) ので、
     WS のルートは「HTTP 側が守られているか」をこれで見て、同じ条件のときだけ
     自前で検証する。localhost だけで動かしているときに WS が拒否されない
     (= HTTP 側と挙動が一致する) のはこの判定による。

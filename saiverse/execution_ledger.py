@@ -1,23 +1,23 @@
-"""実行台帳 (Execution Ledger) — 不可逆な実行と記録の分裂を防ぐ共通基盤 (Phase 0)。
+"""execution_ledger (実行記録基盤 / Execution Ledger) — 不可逆な実行と記録の分裂を防ぐ共通基盤 (Phase 0)。
 
 docs/intent/execution_ledger.md の §2 (解の骨格) / §3 (不変条件) の実装。
-台帳 API は本モジュールに閉じ、生 SQL を各所に書かせない (intent §4 設計メモ)。
+execution_ledger API は本モジュールに閉じ、生 SQL を各所に書かせない (intent §4 設計メモ)。
 
 部品は 2 つ + 原則 1 つ:
 
-1. **実行台帳** (``execution_ledger`` テーブル): 一回の不可逆な実行に
-   execution_id を採番し、状態機械
+1. **実行記録テーブル** (``execution_ledger`` テーブル): 一回の不可逆な実行に
+   execution_id を採番し、ステートマシン
    ``prepared → running → applied → completed / failed / unknown``
    を強制する。``(kind, idempotency_key)`` の UNIQUE 制約で境界イベントの
    二重発火を一意に収束させる。
 2. **送信トレイ** (``execution_outbox`` テーブル): world DB と memory.db を
-   跨ぐ書き込みの配達保証。「memory.db にこれを書く」というやること自体を、
+   跨ぐ書き込みの配信保証。「memory.db にこれを書く」という処理自体を、
    世界側の適用と同一トランザクションで world DB に書く (:meth:`mark_applied`)。
-   配送は persona 単位 FIFO。関所 (:meth:`flush_pending_for_persona`) が
+   配信は persona 単位 FIFO。検証処理 (:meth:`flush_pending_for_persona`) により
    fail-closed で「pending が残ったまま新しい記憶が書かれる」状態を構造的に
    排除する (不変条件 8)。
 3. **大原則**: LLM は自動再実行しない (intent §2.5)。本基盤が再試行するのは
-   「結果の記録」(= outbox の配送) だけ。``unknown`` (LLM が動いたか不明) は
+   「結果の記録」(= outbox の配信) だけ。``unknown`` (LLM が動いたか不明) は
    照合対象として残し、決して自動再実行しない。
 
 設計上の約束:
@@ -25,12 +25,12 @@ docs/intent/execution_ledger.md の §2 (解の骨格) / §3 (不変条件) の�
 - **時刻は必ず ``saiverse.clock.now()`` 経由** (epoch 秒 int)。一日シミュレータ
   の仮想クロックを尊重する (autonomous_behavior_v2.md §12、episodes.py と同じ)。
 - DB access は session_factory (``manager.SessionLocal`` 相当) → try/finally
-  close の既存流儀。ORM オブジェクトは外に出さず dict に直列化して返す。
-- 台帳はシステム側の器であり、ペルソナからは見えない (intent §5)。
+  close の既存流儀。ORM オブジェクトは外に出さず dict に変換して返す。
+- execution_ledger はシステム側の記録機構であり、ペルソナからは見えない (intent §5)。
 
 プロセス世代照合について (intent §2.4 #4):
 ``saiverse/runtime_marker.py`` の process identity (pid + create_time + token)
-は「いま生きている SAIVerse プロセス」の検証には使えるが、台帳 v0.1 スキーマは
+は「いま生きている SAIVerse プロセス」の検証には使えるが、execution_ledger v0.1 スキーマは
 行ごとの実行主プロセス identity を持たないため、「この running 行はどの世代の
 プロセスが開始したか」を行単位で照合することはできない。世代照合は
 **起動時の一括 sweep** (:meth:`recover_stale_running` の ``all_running=True``)
@@ -38,9 +38,9 @@ docs/intent/execution_ledger.md の §2 (解の骨格) / §3 (不変条件) の�
 (main.py が runtime_marker を取得してから manager.start() を呼ぶ順序が
 「同一 DB を共有する他 City プロセスの不在」を保証する)。
 
-世界への結線 (manager 所有・起動時回復・60 秒掃除 tick・実ハンドラ 2 種) は
-``saiverse/execution_ledger_wiring.py``。Pulse 前関所 (Beat ロックとの結線) は
-beat_execution_context.md §3.4 の工事で入る (§6-2 後半)。
+SAIVerseManager への組み込み (manager 所有・起動時回復・60 秒ごとのクリーンアップ tick・実ハンドラ 2 種) は
+``saiverse/execution_ledger_wiring.py``。Pulse 前のチェックポイント (Beat ロックとの連携) は
+beat_execution_context.md §3.4 の実装で入る (§6-2 後半)。
 """
 from __future__ import annotations
 
@@ -58,7 +58,7 @@ from saiverse import clock
 
 LOGGER = logging.getLogger(__name__)
 
-# --- 台帳の状態語彙 (intent §2.1) ---
+# --- execution_ledger の状態語彙 (intent §2.1) ---
 STATUS_PREPARED = "prepared"
 STATUS_RUNNING = "running"
 STATUS_APPLIED = "applied"
@@ -71,35 +71,35 @@ OUTBOX_PENDING = "pending"
 OUTBOX_DELIVERED = "delivered"
 OUTBOX_DEAD = "dead"
 
-#: _flush_queue の配り直しの上限周回数 (room_state_packages.md §11-3-3)。
-#: handler が配送の中で新項目を積む (移動配送の中の通知・部屋の様子など) 場合、
-#: 一覧を配り切った後に再問い合わせして同じ flush で配る — 前の周回で 1 件以上
-#: delivered した間だけ繰り返す。上限は handler が積み続ける異常形 (自己増殖)
-#: での無限周回を打ち切るための安全弁で、打ち切った残りは次の関所 / 回復 tick
-#: が引き継ぐ (戻り値 False = pending 残存、の既存契約のまま)。
+#: _flush_queue の再配信ループの上限回数 (room_state_packages.md §11-3-3)。
+#: handler が配信処理の中で新項目を積む (移動時の配信に含まれる通知・部屋の様子など) 場合、
+#: 一覧を配信し切った後に再問い合わせして同じ flush 内で配信する — 前の周回で 1 件以上
+#: delivered した間だけ繰り返す。上限は handler が積み続ける異常系 (自己増殖)
+#: での無限ループを打ち切るための安全弁で、打ち切った残りは次のチェックポイント処理 /
+#: 回復 tick が引き継ぐ (戻り値 False = pending 残存、の既存契約のまま)。
 FLUSH_REDRAIN_MAX_ROUNDS = 8
 
-#: 配達中に来た配達依頼を引き継いで排出するときの上限件数。
-#: 配送中の handler が別の依頼を出すと、その場では配れない (同じスレッドが
-#: :attr:`ExecutionLedger._delivery_lock` を握っているため) ので控えに載せ、
-#: 外側の配達が終わって鍵を離した後に到着順で片付ける。排出の最中に生まれた
-#: 依頼も同じ控えに載るため、handler が依頼を出し続ける異常形では終わらない
+#: 配信中に来た別の配信依頼を引き継いで排出 (drain) するときの上限件数。
+#: 配信中の handler が別の依頼を出すと、その場では配信できない (同じスレッドが
+#: :attr:`ExecutionLedger._delivery_lock` を保持しているため) ので遅延キュー (deferred) に
+#: 積み、外側の配信が終わってロックを解放した後に到着順で処理する。排出の最中に生まれた
+#: 依頼も同じ遅延キューに積まれるため、handler が依頼を出し続ける異常系では終わらない
 #: — その打ち切りがこの上限で、残りは 60 秒の回復 tick が引き継ぐ。打ち切った
 #: 回の :meth:`ExecutionLedger.flush_pending_for_persona` は安全側の False を
 #: 返す (未排出の依頼が依頼元宛ての行をさらに積みうるため、pending なしを
-#: 主張できない)。1 回の呼び出しでの総排出件数がこの上限で、勘定は
-#: flush_pending_for_persona が一本で持つ。
+#: 保証できない)。1 回の呼び出しでの総排出件数がこの上限で、カウントは
+#: flush_pending_for_persona が一元管理する。
 FLUSH_HANDOFF_MAX_DRAINS = 50
 
-#: 配送再試行の既定上限。超過で dead (人裁定に回す終端、黙って捨てない)。
+#: 配信再試行の既定上限。超過で dead (人間の判断・確認に回す終端状態とし、サイレントに破棄しない)。
 DEFAULT_MAX_ATTEMPTS = 20
 
-#: 合法遷移 (intent §2.1 の状態遷移図)。
+#: 許可された状態遷移 (intent §2.1 の状態遷移図)。
 #: - prepared → running (不可逆処理の開始) / failed (期限切れ・破棄)
 #: - running  → applied (世界適用 commit) / unknown (観測途絶) /
 #:              failed (適用前の検証棄却のみ — 適用後の failed は存在しない)
-#: - applied  → completed (outbox 全配送)
-#: - unknown  → applied (外部証跡との照合で復元。LLM 再実行ではない)
+#: - applied  → completed (outbox 全件配信完了)
+#: - unknown  → applied (外部の記録との照合で復元。LLM 再実行ではない)
 _LEGAL_TRANSITIONS: Dict[str, frozenset] = {
     STATUS_PREPARED: frozenset({STATUS_RUNNING, STATUS_FAILED}),
     STATUS_RUNNING: frozenset({STATUS_APPLIED, STATUS_UNKNOWN, STATUS_FAILED}),
@@ -128,7 +128,7 @@ def _now_epoch() -> int:
 
 
 def _entry_to_dict(entry: ExecutionLedgerEntry) -> Dict[str, Any]:
-    """台帳行を detached な dict に直列化する (ORM オブジェクトを外に出さない)。"""
+    """execution_ledger 行を detached な dict に変換する (ORM オブジェクトを外に出さない)。"""
     def _load(raw: Optional[str], label: str) -> Any:
         if not raw:
             return None
@@ -153,7 +153,7 @@ def _entry_to_dict(entry: ExecutionLedgerEntry) -> Dict[str, Any]:
 
 
 def _outbox_to_dict(item: ExecutionOutboxItem) -> Dict[str, Any]:
-    """送信トレイ行を detached な dict に直列化する。"""
+    """送信トレイ行を detached な dict に変換する。"""
     try:
         payload = json.loads(item.PAYLOAD_JSON) if item.PAYLOAD_JSON else None
     except (TypeError, ValueError):
@@ -174,7 +174,7 @@ def _outbox_to_dict(item: ExecutionOutboxItem) -> Dict[str, Any]:
 
 
 class ExecutionLedger:
-    """実行台帳 + 送信トレイの操作を一手に引き受けるヘルパー。
+    """execution_ledger (実行記録テーブル) + 送信トレイの操作を一手に引き受けるヘルパー。
 
     世界に 1 インスタンス (manager 所有を想定。配線は次タスク)。テストは
     一時 DB の sessionmaker を渡して独立に使える。
@@ -182,7 +182,7 @@ class ExecutionLedger:
     Args:
         session_factory: SQLAlchemy Session を返す callable
             (``manager.SessionLocal`` / ``sessionmaker(bind=engine)``)。
-        max_attempts: outbox 配送の再試行上限。超過で dead。
+        max_attempts: outbox 配信の再試行上限。超過で dead。
     """
 
     def __init__(
@@ -206,15 +206,15 @@ class ExecutionLedger:
         # mark_applied(deliver=True)、move.post_game_lifecycle →
         # on_entity_moved → 別 persona の move_entity) が同じスレッドから
         # 再度 flush_pending_for_persona を呼ぶと、非再入ロックで永久待ちに
-        # なる。スレッドローカルな控え (deferred) で検知し、ネストした呼び出しは
-        # 配送を試みずに離脱する — ただし依頼された persona_id は到着順で控えに
-        # 残し、外側の配達が鍵を離した後に引き継いで配る (下の
-        # :meth:`_drain_deferred_flushes`)。控えが None = このスレッドは配達中
+        # なる。スレッドローカルな遅延キュー (deferred) で検知し、ネストした呼び出しは
+        # 配信を試みずにリターンする — ただし依頼された persona_id は到着順でそのキューに
+        # 残し、外側の配信がロックを解放した後に引き継いで配信する (下の
+        # :meth:`_drain_deferred_flushes`)。遅延キューが None = このスレッドは配信処理中
         # ではない。
         self._flush_local = threading.local()
 
     # ------------------------------------------------------------------
-    # 台帳: 登録と状態遷移
+    # execution_ledger: 登録と状態遷移
     # ------------------------------------------------------------------
 
     def begin_execution(
@@ -224,7 +224,7 @@ class ExecutionLedger:
         persona_id: Optional[str] = None,
         payload: Optional[Dict[str, Any]] = None,
     ) -> Tuple[str, bool]:
-        """実行を台帳に登録する (status=prepared。副作用はまだ何も無い区間)。
+        """実行を execution_ledger に登録する (status=prepared。副作用はまだ何も無い区間)。
 
         冪等 INSERT: ``(kind, idempotency_key)`` が既存行と衝突した場合、新規行を
         作らず既存行の ``(execution_id, False)`` を返す — 既存行の状態は問わない
@@ -291,7 +291,7 @@ class ExecutionLedger:
         persona_id: Optional[str] = None,
         payload: Optional[Dict[str, Any]] = None,
     ) -> Tuple[Optional[str], bool, Optional[str]]:
-        """実行の「席」を取る (Phase 1 API — 判断点の重複抑止、intent §11-3)。
+        """実行スロットを確保する (Phase 1 API — 判断点の重複抑止、intent §11-3)。
 
         :meth:`begin_execution` (冪等 INSERT のみ) と違い、既存行の**状態を見て**
         「いま走ってよいか」まで判定する:
@@ -300,22 +300,22 @@ class ExecutionLedger:
         - 既存 prepared → その行を再利用して runnable (payload は既存の凍結値を
           維持する — 上書きしない)。**注意**: ほぼ同時の二重 claim は同じ
           execution_id を両方に runnable として返しうる — 実行を一意化するのは
-          :meth:`try_mark_running` (prepared→running の条件付き遷移) で、敗者は
-          台帳へ書かずに離脱すること (:meth:`abandon_prepared` 参照)
+          :meth:`try_mark_running` (prepared→running の条件付き遷移) で、競合に
+          敗れた側は DB 記録 (execution_ledger) へ書かずに処理を終了すること (:meth:`abandon_prepared` 参照)
         - 既存 failed → キーを ``{key}#failed-{id先頭8字}`` に退避して新規
           prepared → runnable (failed は副作用ゼロ保証なので再実行安全、
           intent §2.1)
         - 既存 running / applied / completed → runnable=False (既に走った /
-          走っている)。completed について、成果物が外部証跡で観測でき再実行が
-          冪等な kind は、呼び出し元の判断で :meth:`supersede_completed` により
+          走っている)。completed について、成果物が外部の記録等で観測でき、再実行しても
+          安全な (冪等な) kind は、呼び出し元の判断で :meth:`supersede_completed` により
           キーを退避してから再 claim できる (成果物がユーザー削除等で消えた
-          場合の再実行の口)
+          場合の再実行用呼び出し口)
         - 既存 unknown → runnable=False。**自動再実行禁止** (intent §2.5) —
-          裁定 (list_unknown → 照合) まで同キーの実行はブロックする。kind 側が
+          確認・判断 (list_unknown → 照合) まで同キーの実行はブロックする。kind 側が
           照合を済ませられるなら :meth:`reconcile_unknown` で閉じてから再 claim
           する (キーは ``#unknown-`` 付きで退避される)
 
-        競合 (同時 INSERT) は :meth:`begin_execution` の IntegrityError 流儀に
+        競合 (同時 INSERT) は :meth:`begin_execution` の IntegrityError 処理方式に
         倣い、rollback → 再読で既存行へ収束させる。
 
         Returns:
@@ -479,7 +479,7 @@ class ExecutionLedger:
                 commit しない** — prepared→running 遷移が呼び出し元の 1 commit に
                 同梱される (:meth:`mark_applied` の session 分岐と対称。予約 tx で
                 slot 状態・予算・episode open と running 遷移を単一トランザクションに
-                束ねる口)。指定なしなら自前 Session で即 commit する (従来挙動)。
+                まとめる口)。指定なしなら自前 Session で即 commit する (従来挙動)。
         """
         if session is not None:
             entry = self._transition(session, execution_id, STATUS_RUNNING)
@@ -507,18 +507,19 @@ class ExecutionLedger:
 
         :meth:`claim_execution` は既存 prepared 行を再利用するため、ほぼ同時の
         二重 claim は**同じ execution_id** を両方に runnable として返しうる。
-        本メソッドは「status が prepared のときだけ running へ」の条件付き一括
-        UPDATE で席を取り、勝者を一人に絞る — 敗者は False を受け取り、台帳に
-        **一切書かず**離脱すること (勝者の走行中台帳を failed 等へ壊さないため)。
+        本メソッドは「status が prepared のときだけ running へ」の条件付き
+        UPDATE で実行スロットを確保し、勝者を一人に絞る — 敗者は False を受け取り、DB 記録
+        (execution_ledger) に**一切書かず**処理を終了すること (勝者の実行中の DB 記録を
+        failed 等へ壊さないため)。
 
         Args:
             session: 呼び出し元が開いている Session。指定時は commit しない
                 (:meth:`mark_running` の session 分岐と対称 — 予約 tx の 1 commit
-                に同梱され、tx が転べば席取りも巻き戻る)。
+                に同梱され、tx が失敗すれば実行スロットの確保もロールバックされる)。
 
         Returns:
-            True = 席が取れた (running へ遷移)。False = 既に他状態 (別の実行者が
-            走行中 / 完了済み / failed 等) — 呼び出し元は副作用を start しない。
+            True = 実行スロットを確保できた (running へ遷移)。False = 既に他状態 (別の実行者が
+            実行中 / 完了済み / failed 等) — 呼び出し元は副作用を開始しない。
         """
 
         def _cas(db: Session) -> int:
@@ -565,10 +566,10 @@ class ExecutionLedger:
 
         :meth:`recover_stale_running` の期限監視 (``max_age_seconds``) は
         UPDATED_AT の古さで「観測途絶」を判定する。長時間走る実行 (例:
-        ``metabolism.run`` の一括編纂 — 数万通のインポートでは数時間) が台帳を
-        一度も更新しないと、生きているのに期限で unknown へ落とされる。呼び出し
-        元は **UI へ進捗を流すのと同じ場所** からこれを呼ぶ — 画面に進捗が出て
-        いる限り台帳も生存を知り、期限が効くのは本当に無言になった実行だけ。
+        ``metabolism.run`` の一括 Chronicle 生成 — 数万通のインポートでは数時間) が
+        DB 記録 (execution_ledger) を一度も更新しないと、生きているのに期限で unknown へ
+        落とされる。呼び出し元は **UI へ進捗を流すのと同じ場所** からこれを呼ぶ —
+        画面に進捗が出ている限り記録テーブル側でも生存を検知でき、期限が効くのは本当に無言になった実行だけ。
 
         running 以外 (prepared / applied / completed / failed / unknown) には
         何もせず False を返す (例外にしない — 心拍で本体を止めない)。DB エラーは
@@ -607,23 +608,23 @@ class ExecutionLedger:
         """unknown を照合済みとして閉じ、同じキーで新しい claim が取れるようにする。
 
         intent §2.4 #5 の「unknown の照合」を kind 側が済ませた後の終端処理。
-        呼び出し元が「この kind の結果は外部証跡 (成果物テーブル等) で観測でき、
-        再実行は冪等 (確定済みの成果物は飛ばす) である」と判断した場合にだけ
-        呼ぶ — 台帳は kind の意味論を知らないので、その判断は呼び出し元の責務
-        (例: ``metabolism.run`` — arasuji の source_ids スキップ)。
+        呼び出し元が「この kind の結果は外部の記録 (成果物テーブル等) で観測でき、
+        再実行しても安全 (冪等: 確定済みの成果物はスキップする) である」と判断した場合にだけ
+        呼ぶ — execution_ledger (DB 記録) は kind の意味論を知らないので、その判断は
+        呼び出し元の責務 (例: ``metabolism.run`` — arasuji の source_ids スキップ)。
 
         1 トランザクションで行うこと:
 
-        - unknown → applied → completed (``result`` を RESULT_JSON に刻む。
-          ``reconciled_at`` = 照合時刻は台帳が仮想クロックで自分で刻む —
-          呼び出し元の壁時計を混ぜない。呼び出し元の dict は変更しない)
+        - unknown → applied → completed (``result`` を RESULT_JSON に記録する。
+          ``reconciled_at`` = 照合時刻は execution_ledger 側が仮想クロックで設定する —
+          呼び出し元の実時刻 (壁時計) を混ぜない。呼び出し元の dict は変更しない)
         - IDEMPOTENCY_KEY を ``{key}#unknown-{id先頭8字}`` へ退避する
           (:meth:`claim_execution` の failed 退避と同じ形)。退避しないと
           UNIQUE (kind, key) の completed 行が次の claim を永久にブロックする
 
         unknown 以外の行には何もせず False を返す (照合は unknown にだけ意味が
-        ある。同時に別経路が先に閉じていても壊さない)。未配送の outbox が残る行は
-        ExecutionLedgerError で拒否する (:meth:`mark_completed` と同じ関所)。
+        ある。同時に別経路が先に閉じていても壊さない)。未配信の outbox が残る行は
+        ExecutionLedgerError で拒否する (:meth:`mark_completed` と同じ検証処理)。
 
         Returns:
             True = 閉じてキーを退避した。False = 行が unknown ではなかった。
@@ -679,10 +680,10 @@ class ExecutionLedger:
         :meth:`reconcile_unknown` の unknown 退避と同じ形)。
 
         なぜ completed を退避してよいか (2026-09-08、Chronicle 全削除の直後の
-        再編纂が completed 行に永久に塞がれた実害から):
+        Chronicle 再生成が completed 行に永久に塞がれた実害から):
 
         - completed が守るのは「同じ冪等キーの実行を二度走らせない」こと。だが
-          成果物が外部証跡で観測でき、再実行が冪等な kind (例 ``metabolism.run``
+          成果物が外部の記録で観測でき、再実行しても安全 (冪等) な kind (例 ``metabolism.run``
           — arasuji テーブルの source_ids で確定済みチャンクは飛ばされ、LLM は
           再発火しない) では、その保護は成果物が存在する限り成果物側で既に
           守られている。
@@ -692,9 +693,9 @@ class ExecutionLedger:
         - 並行の二重実行は本メソッドの守備範囲ではない — running 行の claim
           ブロックと kind 側の排他 (Beat ロック) が引き続き塞ぐ。
 
-        汎用メソッドとして台帳に置くが、「この kind は退避してよい」の判断は
-        kind の意味論 (成果物の観測可能性・再実行の冪等性) を知る呼び出し元の
-        責務である (:meth:`reconcile_unknown` と同じ責務分界)。台帳は kind を
+        汎用メソッドとして execution_ledger (記録テーブル) に置くが、「この kind は退避してよい」の
+        判断は kind の意味論 (成果物の観測可能性・再実行の冪等性) を知る呼び出し元の
+        責務である (:meth:`reconcile_unknown` と同じ責務の切り分け)。execution_ledger は kind を
         知らないので、無条件に呼べば completed の二重実行防止は消える。
 
         completed 以外の行 (running / prepared / unknown / failed) には何もせず
@@ -704,7 +705,7 @@ class ExecutionLedger:
 
         Returns:
             True = キーを退避した (元のキーで新しい claim が取れる)。
-            False = 行が completed ではない、またはキーを持たない — 台帳は無変更。
+            False = 行が completed ではない、またはキーを持たない — DB 記録は無変更。
         """
         db = self._session_factory()
         try:
@@ -739,17 +740,17 @@ class ExecutionLedger:
             db.close()
 
     def abandon_prepared(self, execution_id: str, error: str) -> bool:
-        """prepared のまま**動いていない**実行だけを failed へ落とす条件付き遷移。
+        """prepared のまま**動いていない**実行だけを failed に切り替える条件付き遷移。
 
         二重 claim で同じ execution_id を共有した敗者が「対象コマ消失」等で離脱
-        するとき、無条件の :meth:`mark_failed` では**勝者が走行中の running 台帳**
-        まで failed に壊してしまう (勝者の精算が failed → applied の不正遷移で
-        爆発する)。本メソッドは status=prepared のときだけ failed に落とすので、
-        誰かが席を取った後 (running / applied / ...) は何もせず False を返す。
+        するとき、無条件の :meth:`mark_failed` では**勝者が走行中の running 記録行 (execution_ledger)**
+        まで failed に壊してしまう (勝者の完了処理が failed → applied の不正遷移で
+        エラーになる)。本メソッドは status=prepared のときだけ failed に遷移させるので、
+        すでに他の処理が実行権を取った後 (running / applied / ...) は何もせず False を返す。
 
         Returns:
-            True = failed へ落とした (誰も走っていなかった)。False = 既に他状態
-            (勝者の所有) — 台帳は無変更。
+            True = failed に遷移させた (誰も走っていなかった)。False = 既に他状態
+            (勝者の所有) — DB 記録は無変更。
         """
         db = self._session_factory()
         try:
@@ -799,19 +800,19 @@ class ExecutionLedger:
         running → applied (通常) / unknown → applied (照合復元、intent §2.4 #5)。
 
         Args:
-            result: RESULT_JSON に刻む実行結果の要約。
-            outbox_items: 配送予約の列。各要素は
+            result: RESULT_JSON に記録する実行結果の要約。
+            outbox_items: 配信予約の列。各要素は
                 ``{"target": str, "payload": dict, "persona_id": str | None}``。
                 payload は実行時点の内容をそのまま凍結する (不変条件 6)。
             session: 呼び出し元が開いている Session。**指定した場合、本メソッドは
-                commit しない** — 世界側の適用 (呼び出し元の書き込み) と台帳更新・
-                outbox 積みが呼び出し元の 1 commit に同梱される (これが「world 側の
-                適用と outbox 積みを同一トランザクションにする口」)。配送は
-                呼び出し元 commit 後に関所 / 回復 tick が行う。
+                commit しない** — 世界側の適用 (呼び出し元の書き込み) と DB 記録
+                (execution_ledger) の更新・outbox 積みが呼び出し元の 1 commit に
+                同梱される (これが「world 側の適用と outbox 積みを同一トランザクションにする呼び出し口」)。
+                配信は呼び出し元 commit 後にチェックポイント / 回復 tick が行う。
             deliver: 自前 session (``session=None``) のとき、commit 直後に対象
-                persona の pending を即時配送するか (intent §2.2「適用 commit の
-                直後に即時配送を試みる」)。配送失敗は applied を巻き戻さない
-                (pending に残り、関所・回復 tick が引き継ぐ)。
+                persona の pending を即時配信するか (intent §2.2「適用 commit の
+                直後に即時配送を試みる」)。配信失敗は applied を巻き戻さない
+                (pending に残り、チェックポイント・回復 tick が引き継ぐ)。
         """
         if session is not None:
             self._apply_in_session(session, execution_id, result, outbox_items)
@@ -836,8 +837,8 @@ class ExecutionLedger:
                 try:
                     self.flush_pending_for_persona(pid)
                 except Exception:
-                    # 適用は committed 済み。配送失敗は pending に残るだけで、
-                    # 関所 / 回復 tick が引き継ぐ (intent §2.2)。
+                    # 適用は committed 済み。配信失敗は pending に残るだけで、
+                    # チェックポイント / 回復 tick が引き継ぐ (intent §2.2)。
                     LOGGER.error(
                         "[ledger] immediate delivery failed after apply "
                         "(execution=%s persona=%s); left pending",
@@ -887,11 +888,11 @@ class ExecutionLedger:
     def mark_completed(self, execution_id: str) -> None:
         """終端遷移 (applied → completed)。
 
-        成功報告は証跡から導出する (不変条件 4): outbox に未配送 (pending / dead)
+        成功報告は記録から導出する (不変条件 4): outbox に未配信 (pending / dead)
         の行が 1 件でも残っていれば completed を許さず例外を投げる。outbox を
         持たない実行はそのまま閉じられる。
 
-        NOTE: outbox を持つ実行は、配送器が全配送を確認した時点で自動的に
+        NOTE: outbox を持つ実行は、配信処理 (outbox) が全件の配信完了を確認した時点で自動的に
         completed へ遷移させる (:meth:`flush_pending_for_persona`) ため、
         通常は本メソッドを明示的に呼ぶ必要はない。
         """
@@ -942,7 +943,7 @@ class ExecutionLedger:
     def mark_unknown(self, execution_id: str, reason: Optional[str] = None) -> None:
         """結果不明 (running → unknown)。**自動再実行禁止**の最重要状態 (intent §2.5)。
 
-        回復処理は外部証跡との照合だけを行い、裁定できれば
+        回復処理は外部の記録との照合だけを行い、判定できれば
         :meth:`mark_applied` (unknown → applied) で復元する。
         """
         db = self._session_factory()
@@ -963,19 +964,19 @@ class ExecutionLedger:
             db.close()
 
     # ------------------------------------------------------------------
-    # 送信トレイ: 配送器と関所
+    # 送信トレイ (outbox): 配信処理とチェックポイント (検証処理)
     # ------------------------------------------------------------------
 
     def register_outbox_handler(
         self, target: str, fn: Callable[[Dict[str, Any]], Any]
     ) -> None:
-        """TARGET 名 → 配送 handler を登録する。
+        """TARGET 名 → 配信 handler を登録する。
 
-        handler は配送 1 件ぶんの dict
+        handler は配信 1 件ぶんの dict
         ``{outbox_id, execution_id, target, persona_id, payload, created_at}``
-        を受け取り、失敗は例外で表明する (戻り値は見ない)。配送先の書き込みは
-        execution_id を冪等キーとして刻むこと (再配送しても二重にならない —
-        不変条件 3。強制は配送先の実装の責務)。
+        を受け取り、失敗時は例外を送出する (戻り値は見ない)。配信先の書き込みは
+        execution_id を冪等キーとして記録すること (再配信しても二重処理にならない —
+        不変条件 3。この保証は配信先の実装の責務)。
         """
         if not target:
             raise ValueError("target is required")
@@ -987,45 +988,45 @@ class ExecutionLedger:
             self._handlers[target] = fn
 
     def flush_pending_for_persona(self, persona_id: Optional[str]) -> bool:
-        """関所 (intent §2.2): 対象 persona の pending を FIFO で全量配送試行する。
+        """チェックポイント (検証処理、intent §2.2): 対象 persona の pending を FIFO で全量配信を試行する。
 
-        - 配送は OUTBOX_ID 昇順 (= 実行時刻順)。先頭が失敗したら後続は試行しない
+        - 配信は OUTBOX_ID 昇順 (= 実行時刻順)。先頭が失敗したら後続は試行しない
           (記憶の順序一貫性、不変条件 8)。別 persona のキューは独立。
-        - 失敗が再試行上限に達した行は dead に落ちる。dead は「先頭」とみなさず
-          飛ばす (後続をブロックしない) — 人裁定待ちとして :meth:`list_dead` に残る。
-        - 全配送済みになった execution (status=applied) は completed へ自動遷移
+        - 失敗が再試行上限に達した行は dead に遷移する。dead は「先頭」とみなさず
+          飛ばす (後続をブロックしない) — 人による確認・判断待ちとして :meth:`list_dead` に残る。
+        - 全件配信済みになった execution (status=applied) は completed へ自動遷移
           (「completed の根拠は outbox の全 delivered」不変条件 4)。
 
         Returns:
             True — その persona の pending が残っていない (実行を開始してよい)。
             False — 1 件でも pending が残った (fail-closed: 実行を開始しない)。
             ネストした呼び出し (下記) も False — 呼び出し元 (:meth:`mark_applied`
-            の即時配送、outbox handler 内の後続配送) はいずれも戻り値を見ない
+            の即時配信、outbox handler 内の後続配信) はいずれも戻り値を見ない
             void 呼び出しなので実害はない。戻り値を実際の判定に使う唯一の
-            呼び出し元 (:mod:`sea.beat_gate` の Beat 関所) は Beat 境界の
+            呼び出し元 (:mod:`sea.beat_gate` の Beat チェックポイント) は Beat 境界の
             最外周からのみ呼ぶため、ネストされる側にはならない。
 
-            戻り値が指すのは**この呼び出しが引き起こした配送まで織り込んだ、
-            返す時点の判定**である。引き継ぎ (下記) で他 persona へ配った
+            戻り値が指すのは**この呼び出しが引き起こした配信まで織り込んだ、
+            返す時点の判定**である。引き継ぎ (下記) で他 persona へ配信した
             handler が、依頼元の persona 宛ての行を新しく積むことがあるため、
-            排出が走った回は依頼元をもう一度配り直し、その最新の結果を返す。
+            排出が走った回は依頼元をもう一度配信し直し、その最新の結果を返す。
             返した**後**に別スレッドが積む行は従来どおり対象外 — 返り値は
             返した瞬間のキューの状態であって、以後の不在を約束しない。
 
-        再入と引き継ぎ (W5 + 2026-09-07): 同一スレッドで既に配達中 (= outbox
+        再入と引き継ぎ (W5 + 2026-09-07): 同一スレッドで既に配信処理中 (= outbox
         handler の中から呼ばれた) なら、ロックを取らずに False を返して離脱
-        する — その場で配ると非再入の ``_delivery_lock`` で永久待ちになる。
-        離脱する際に依頼された persona_id を到着順の控えに残し、**外側の
-        配達が終わって鍵を離した後**に控えが空になるまで順に flush する。
-        排出の最中に handler がさらに依頼を出したら同じ控えに載り、同じループ
+        する — その場で配信しようとすると非再入の ``_delivery_lock`` で永久待ちになる。
+        離脱する際に依頼された persona_id を到着順の保留リストに残し、**外側の
+        配信が終わって ``_delivery_lock`` を解放した後**に保留リストが空になるまで順に flush する。
+        排出の最中に handler がさらに依頼を出したら同じ保留リストに載り、同じループ
         が続けて片付ける。60 秒の回復 tick は本来の保険 (誰も来ない間の掃除)
         に戻り、別 persona 宛ての通知が数十秒待たされる経路は消える。
 
         排出件数は 1 回の呼び出しで :data:`FLUSH_HANDOFF_MAX_DRAINS` 件までで、
-        勘定はこのメソッドが一本で持つ (:meth:`_drain_deferred_flushes` には
+        上限カウントの管理はこのメソッドが一元的に持つ (:meth:`_drain_deferred_flushes` には
         残り枠を渡す)。打ち切ったときは**安全側の False** を返す — 未排出の
         依頼を実行すれば依頼元宛ての行がさらに積まれうるので、その回の判定は
-        「pending なし」を主張できない。残りは次の関所 / 回復 tick が引き継ぐ。
+        「pending なし」を主張できない。残りは次のチェックポイント / 回復 tick が引き継ぐ。
         """
         deferred = getattr(self._flush_local, "deferred", None)
         if deferred is not None:
@@ -1046,7 +1047,7 @@ class ExecutionLedger:
                 with self._delivery_lock:
                     result = self._flush_queue(persona_id)
                 # 排出で走った handler が依頼元宛ての行を積んでいることがある
-                # ので、控えが残っている間は配り直して最新の判定を返す。
+                # ので、保留リストが残っている間は配り直して最新の判定を返す。
                 requests = self._flush_local.deferred
                 if not requests:
                     return result
@@ -1067,17 +1068,17 @@ class ExecutionLedger:
             self._flush_local.deferred = None
 
     def _drain_deferred_flushes(self, budget: int) -> int:
-        """配達中に来た依頼を到着順に片付ける (鍵を離した後に呼ぶこと)。
+        """配信処理中に来た依頼を到着順に片付ける (``_delivery_lock`` を解放した後に呼ぶこと)。
 
-        呼び出しの間も控え (``self._flush_local.deferred``) は生きたままなので、
-        排出中の handler が出した依頼も同じ控えに積まれ、このループが続けて
-        拾う。同一 persona の追加行は :meth:`_flush_queue` の配り直しループの
-        担当なので、実際に控えに載るのは自分以外の persona 宛ての依頼だけに
-        なる — ただし選別はしない (自分宛てが載っても flush が空振りするだけ)。
+        呼び出しの間も保留リスト (``self._flush_local.deferred``) は生きたままなので、
+        排出中の handler が出した依頼も同じ保留リストに積まれ、このループが続けて
+        拾う。同一 persona の追加行は :meth:`_flush_queue` の再配信ループの
+        担当なので、実際に保留リストに載るのは自分以外の persona 宛ての依頼だけに
+        なる — ただし選別はしない (自分宛てが載っても flush が対象なし (no-op) になるだけ)。
 
         Args:
-            budget: この呼び出しで排出してよい件数の上限 (残り枠)。上限の勘定は
-                :meth:`flush_pending_for_persona` が一本で持ち、打ち切りの判断と
+            budget: この呼び出しで排出してよい件数の上限 (残り枠)。上限カウントの管理は
+                :meth:`flush_pending_for_persona` が一元的に持ち、打ち切りの判断と
                 警告もそちら側にある。
 
         Returns:
@@ -1095,8 +1096,8 @@ class ExecutionLedger:
                     self._flush_queue(persona_id)
             except Exception:
                 # 引き継ぎは外側の依頼の「ついで」なので、1 件の失敗で呼び出し元
-                # (Beat 関所) の判定まで巻き込まない。その persona の pending は
-                # 残るので、次の関所か回復 tick が拾う。
+                # (Beat チェックポイント) の判定まで巻き込まない。その persona の pending は
+                # 残るので、次のチェックポイントか回復 tick が拾う。
                 LOGGER.exception(
                     "[ledger] handoff flush failed for persona=%s "
                     "(left to the next gate/recovery pass)", persona_id,
@@ -1111,11 +1112,11 @@ class ExecutionLedger:
                 if persona_id is None
                 else ExecutionOutboxItem.PERSONA_ID == persona_id
             )
-            # 配り直し (room_state_packages.md §11-3-3): handler が配送の中で
-            # 積んだ新項目 (移動配送の中の通知・部屋の様子など — 再入検知で
-            # 即時配送が見送られた分) を、同じ flush の次の周回で配る。前の
+            # 再配信 (room_state_packages.md §11-3-3): handler が配信の中で
+            # 積んだ新項目 (移動配信の中の通知・部屋の様子など — 再入検知で
+            # 即時配信がスキップされた分) を、同じ flush の次の周回で配信する。前の
             # 周回で 1 件以上 delivered した間だけ繰り返し、上限周回数で打ち
-            # 切る (残りは次の関所 / 回復 tick が引き継ぐ)。
+            # 切る (残りは次のチェックポイント / 回復 tick が引き継ぐ)。
             blocked = False
             for _round in range(FLUSH_REDRAIN_MAX_ROUNDS):
                 rows = (
@@ -1157,11 +1158,11 @@ class ExecutionLedger:
             db.close()
 
     def _deliver_one(self, db: Session, row: ExecutionOutboxItem) -> bool:
-        """outbox 1 行の配送を試みる。成功で delivered、失敗で ATTEMPTS++/dead。
+        """outbox 1 行の配信を試みる。成功で delivered、失敗で ATTEMPTS++/dead。
 
-        handler 未登録は「環境不備」であって配送の実試行ではないため、
+        handler 未登録は「環境不備」であって配信の実試行ではないため、
         ATTEMPTS は増やさない (dead に数えない) — ただし FIFO はブロックする
-        (fail-closed。起動順の隙間で正当な記録が dead に焼かれるのを防ぐ)。
+        (fail-closed。起動順の隙間で正当な記録が dead になってしまうのを防ぐ)。
         """
         with self._handlers_lock:
             handler = self._handlers.get(row.TARGET)
@@ -1216,8 +1217,8 @@ class ExecutionLedger:
     def _maybe_complete(self, db: Session, execution_id: str) -> None:
         """applied な実行の outbox が全 delivered なら completed へ自動遷移する。
 
-        dead が 1 件でも残る実行は completed にしない (配送されなかった記録が
-        ある以上「outbox まで全配送済み」ではない) — applied のまま観測面に残る。
+        dead が 1 件でも残る実行は completed にしない (配信されなかった記録が
+        ある以上「outbox まで全件配信済み」ではない) — applied のまま観測面に残る。
         """
         entry = (
             db.query(ExecutionLedgerEntry)
@@ -1298,13 +1299,13 @@ class ExecutionLedger:
         all_running: bool = False,
         exclude_kinds: Optional[Sequence[str]] = None,
     ) -> List[str]:
-        """観測が途絶えた running を unknown へ落とす (自動再実行はしない)。
+        """観測が途絶えた running を unknown 状態へ遷移させる (自動再実行はしない)。
 
         Args:
             max_age_seconds: UPDATED_AT がこの秒数より古い running を unknown 化
                 (回復 tick の期限監視、intent §2.4 #3)。
             all_running: True なら running 全件を unknown 化 (起動時の世代 sweep、
-                intent §2.4 #4)。台帳 v0.1 スキーマは行ごとのプロセス identity を
+                intent §2.4 #4)。execution_ledger (記録テーブル) v0.1 スキーマは行ごとのプロセス identity を
                 持たないため、世代照合は「プロセス起動直後の running は定義上すべて
                 前世代」という一括 sweep で表現する。同一 DB を共有する他 City
                 プロセスの不在確認 (saiverse/runtime_marker.py) は呼び出し側の責務。
@@ -1409,7 +1410,7 @@ class ExecutionLedger:
     # ------------------------------------------------------------------
 
     def get_execution(self, execution_id: str) -> Dict[str, Any]:
-        """台帳 1 行を dict で返す (観測・テスト用)。無ければ ExecutionNotFoundError。"""
+        """DB 記録 (execution_ledger) 1 行を dict で返す (観測・テスト用)。無ければ ExecutionNotFoundError。"""
         db = self._session_factory()
         try:
             return _entry_to_dict(self._get_entry(db, execution_id))
@@ -1419,10 +1420,10 @@ class ExecutionLedger:
     def find_execution(
         self, kind: str, idempotency_key: str
     ) -> Optional[Dict[str, Any]]:
-        """``(kind, idempotency_key)`` で台帳 1 行を読む (読み取り専用)。無ければ None。
+        """``(kind, idempotency_key)`` で DB 記録 (execution_ledger) 1 行を読む (読み取り専用)。無ければ None。
 
-        W3 Chunk A (schedule 台帳化 D6): reconciliation が「計算した次回
-        occurrence のキーが既に台帳でブロックされているか (running / applied /
+        W3 Chunk A (schedule の execution_ledger 記録化 D6): reconciliation が「計算した次回
+        occurrence のキーが既に execution_ledger でブロックされているか (running / applied /
         completed / unknown)」を再登録前に確認するための照会口。UNIQUE 制約
         ``(kind, idempotency_key)`` により該当行は高々 1 行。
         """
@@ -1445,7 +1446,7 @@ class ExecutionLedger:
             db.close()
 
     def list_unknown(self) -> List[Dict[str, Any]]:
-        """unknown の実行一覧 (照合・裁定の観測面。intent §2.4 #5)。UPDATED_AT 昇順。"""
+        """unknown の実行一覧 (照合・確認判断の観測面。intent §2.4 #5)。UPDATED_AT 昇順。"""
         db = self._session_factory()
         try:
             rows = (
@@ -1491,13 +1492,13 @@ class ExecutionLedger:
         """failed の実行一覧 (W3 Codex 第八陣 — periodic の失われた retry の回収)。
 
         failed は副作用ゼロが保証された終端 (intent §2.1) なので、回収側が
-        安全に refire を裁定できる。CREATED_AT 昇順。claim がキーを
+        安全に refire を判断できる。CREATED_AT 昇順。claim がキーを
         ``{key}#failed-...`` へ退避した行 (後継 claim が存在する) も含めて返す —
         除外判定は呼び出し側が IDEMPOTENCY_KEY の形で行う。
 
         Args:
-            newer_than_seconds: 指定時、UPDATED_AT (mark_failed が刻む = 失敗
-                時刻) がこの秒数以内の行だけを DB 側で絞る (Codex W3 第九・十陣
+            newer_than_seconds: 指定時、UPDATED_AT (mark_failed が記録する = 失敗
+                時刻) がこの秒数以内の行だけを DB 側で絞り込む (Codex W3 第九・十陣
                 — failed 履歴は再試行のたびに増えるため、無制限ロードは回復
                 tick (単一 dispatch スレッド) を劣化させる。UPDATED_AT を使う
                 のは既存の複合索引 (STATUS, UPDATED_AT) に乗せるためでもある —
@@ -1564,7 +1565,7 @@ class ExecutionLedger:
 
         起動時回復・定期 tick の flush 対象列挙に使う。メモリ上にロード済みの
         persona 集合ではなく DB の実態から取る — 削除済み persona 宛の pending も
-        配送試行 → 再試行上限 → dead (人裁定) の正規経路に乗せるため。
+        配信試行 → 再試行上限 → dead (人による確認・判断待ち) の正規経路に乗せるため。
         世界横断 (persona_id=NULL) の pending は None として現れる。
         """
         db = self._session_factory()
@@ -1580,7 +1581,7 @@ class ExecutionLedger:
             db.close()
 
     def list_dead(self) -> List[Dict[str, Any]]:
-        """dead の outbox 一覧 (人裁定待ちの観測面。intent §2.4 #6)。OUTBOX_ID 昇順。"""
+        """dead の outbox 一覧 (人による確認・判断待ちの観測面。intent §2.4 #6)。OUTBOX_ID 昇順。"""
         db = self._session_factory()
         try:
             rows = (

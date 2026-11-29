@@ -14,7 +14,7 @@ Gemini 3.x 系 LLM が生成する `thoughtSignature` (opaque な思考連続性
 
 ### これは何でないか
 
-- **ネイティブ function calling (`tool_calls`) の永続化機構ではない。** SAIVerse は memory `feedback_no_function_calling_for_cache.md` の方針で「playbook 内 structured output + tool ノード固定実行」に倒しており、`tool_calls` のターン跨ぎ永続化は当面不要。将来必要になった場合は本実装を参考に別カラムを追加する形で拡張する
+- **ネイティブ function calling (`tool_calls`) の永続化機構ではない。** SAIVerse は memory `feedback_no_function_calling_for_cache.md` の方針で「playbook 内 structured output + tool ノード固定実行」の方式を採用しており、`tool_calls` のターン跨ぎ永続化は当面不要。将来必要になった場合は本実装を参考に別カラムを追加する形で拡張する
 - **Anthropic thinking blocks の永続化機構ではない。** Gemini の signature とは別概念・別シリアライゼーションなので、将来 Provider 別カラムとして個別に追加する
 - **LLM Provider 非依存の "thinking trace" 永続化ではない。** Gemini の signature 専用のシンプルな実装に留める。複数 Provider にまたがる thinking 永続化が要求された時点で再設計の対象とする
 
@@ -23,7 +23,7 @@ Gemini 3.x 系 LLM が生成する `thoughtSignature` (opaque な思考連続性
 Gemini 3.5 Flash 公式仕様 ([whats-new-gemini-3.5](https://ai.google.dev/gemini-api/docs/whats-new-gemini-3.5)) によれば:
 
 - テキストパートにも `thoughtSignature` が乗ることがある
-- マルチターンでシグネチャを落とすと **"推論と回答の品質が低下する"** (Text/Chat の場合)
+- マルチターンでシグネチャを欠落させると **"推論と回答の品質が低下する"** (Text/Chat の場合)
 - Function Calling (Strict) では 400 エラーになるが、SAIVerse は native function calling 非採用なのでこの経路は無関係
 - 公式 SDK の自動処理は `types.Content` を直接保持する場合のみ有効。SAIVerse は messages dict 経由でやり取りしているため、永続化と復元を自前で実装する必要がある
 
@@ -131,11 +131,11 @@ Migration は `database/migrate.py` ではなく、`sai_memory/memory/storage.py
 
 ユーザーがモデル JSON の `parameters` から操作できるスイッチは実体としては **thought_signature を次ターンに echo するか否か**の一択であり、モデル側の「マルチターン推論そのもの」を on/off する API パラメータは存在しない。しかし当初この UI 項目を全 Gemini モデルで `multi_turn_thinking` (ラベル "Multi-turn Thinking") と名付けていたため、名前が実態と食い違うモデルが生じていた。
 
-食い違いの原因は、公式仕様上「マルチターン推論 = 全ターンの推論文脈を引き継ぐ」挙動が **GenerateContent API では Gemini 3.5 Flash から**である点 ([whats-new-gemini-3.5](https://ai.google.dev/gemini-api/docs/whats-new-gemini-3.5))。SAIVerse は `generate_content` / `generate_content_stream` 経路のみ使用するため、3.5 未満 (Gemini 3 / 3.1 / 2.5 系) では signature を echo しても「全ターン推論の引き継ぎ」は起きず、echo が効くのは主に function calling の連続性維持のみ。よって:
+食い違いの原因は、公式仕様上「マルチターン推論 = 全ターンの推論コンテキストを引き継ぐ」挙動が **GenerateContent API では Gemini 3.5 Flash から**である点 ([whats-new-gemini-3.5](https://ai.google.dev/gemini-api/docs/whats-new-gemini-3.5))。SAIVerse は `generate_content` / `generate_content_stream` 経路のみ使用するため、3.5 未満 (Gemini 3 / 3.1 / 2.5 系) では signature を echo しても「全ターン推論の引き継ぎ」は起きず、echo が効くのは主に function calling の連続性維持のみ。よって:
 
 - **3.5 系**: UI キーは `multi_turn_thinking` のまま (名前が実態に合う)。**default は `off`** — 全ターン推論の引き継ぎはトークン/コストへの悪影響が大きいため
 - **3.5 未満 (3 / 3.1 / 2.5 系)**: UI キーを `thought_signature_echo` (ラベル「思考署名の引き継ぎ」) にリネーム。**default は `on`**
-- コード側 `configure_parameters` (`gemini.py`) は両キーを受けて同一の `_multi_turn_thinking` フラグに落とす (後方互換)
+- コード側 `configure_parameters` (`gemini.py`) は両キーを受けて同一の `_multi_turn_thinking` フラグに集約する (後方互換)
 
 **スイッチの非対称性** (要注意): `_multi_turn_thinking` が off でも、Gemini 3.x 系は function_call パートの signature を常に echo する (`gemini.py` の `if self._multi_turn_thinking or self._is_gemini_3x:`)。off で止まるのは text パートの signature echo (`gemini.py` の `if g_role == "model" and self._multi_turn_thinking:`) のみ。これは「3.x は function calling で signature を返さないと 400 になる」公式仕様に対する安全側の設計。UI の description もこの非対称を明記している。
 

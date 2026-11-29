@@ -141,9 +141,9 @@ def _loggable_kwargs(kwargs: Dict[str, object]) -> Dict[str, object]:
 
 
 def _config_key_looks_wrong(model: str, config: Dict | None) -> str | None:
-    """``model`` を設定キーとして受け取ってよいか検分し、疑わしければ理由を返す。
+    """``model`` を設定キーとして受け取ってよいか確認し、疑わしければ理由を返す。
 
-    第一引数はそのまま ``client.config_key`` になり、価格引き当ての正典として使われる
+    第一引数はそのまま ``client.config_key`` になり、価格引き当ての基準として使われる
     (docs/intent/model_provider_management.md「使用量の帰属」)。設定キーのつもりで
     API モデル名を渡すと、その名前を持つ別設定の単価が使用量に付く。
 

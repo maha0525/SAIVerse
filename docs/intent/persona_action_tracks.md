@@ -7,7 +7,7 @@
 
 > ⚠ **alert 状態・メタレイヤー判断に関する記述は廃止 (2026-08-14)**: 本ドキュメントの `alert` 遷移 (`set_alert`)・alert observer・MetaLayer の状況分類メタ判断 (v1) は Track 撤廃の順序① ([track_retirement.md](track_retirement.md) §7.4) で退役した。別行動中のユーザー発話の仲裁は on_event 判断点への直結 (`autonomy_wiring.handle_user_utterance_conflict`) が後継。STATUS_ALERT は既存 DB 行の互換のためだけに残る (書き手なし)。
 >
-> ⚠ **`waiting` 状態に関する記述は廃止 (2026-05-11)**: 本ドキュメント全体に登場する `status='waiting'` / `track_wait` / `track_resume_from_wait` / `waiting_for` / `waiting_timeout_at` 等の「待ち」Track 機構は v0.31 (2026-05-09) で廃止された。「待ち」は Track 状態として保持せず、Phase 5 の時間差ツール基盤が完了イベントとして配送する設計に変わっている。最新仕様は [persona_cognition/](persona_cognition/README.md) 配下を参照。詳細経緯: [persona_cognition/revisions.md](persona_cognition/revisions.md) v0.31 / [handoff_waiting_track_removal.md](persona_cognition/handoff_waiting_track_removal.md)。
+> ⚠ **`waiting` 状態に関する記述は廃止 (2026-05-11)**: 本ドキュメント全体に登場する `status='waiting'` / `track_wait` / `track_resume_from_wait` / `waiting_for` / `waiting_timeout_at` 等の「待ち」Track 機構は v0.31 (2026-05-09) で廃止された。「待ち」は Track 状態として保持せず、Phase 5 の時間差ツール基盤が完了イベントとして通知する設計に変わっている。最新仕様は [persona_cognition/](persona_cognition/README.md) 配下を参照。詳細経緯: [persona_cognition/revisions.md](persona_cognition/revisions.md) v0.31 / [handoff_waiting_track_removal.md](persona_cognition/handoff_waiting_track_removal.md)。
 
 ## 重要な前提認識
 
@@ -1065,10 +1065,10 @@ ALTER TABLE AI ADD COLUMN SLEEP_ON_CACHE_EXPIRE BOOLEAN NOT NULL DEFAULT TRUE;
 Note システムが未完成のため、v0.3.0 では既存の `recall_conversation_with()` を呼ぶ繋ぎ実装で出荷する:
 
 - **トリガー**: Pulse の頭 (`sea/runtime.py` の `run_meta_user`、建物発言の取り込みの後・知覚の消費の前) が `integration.py:inject_copresence_recall()` を呼び、**その部屋にいま同席している相手** (`manager.occupants` から自分を除いた顔ぶれ) を対象にする。2026-09-07 までは `BuildingOccupantsSection.diff_to_notifications()` の `occupant_entered` ラベル（= 移動の瞬間）が目印だったが、積んだ想起が読まれるのは次の Pulse なので、その間にさらに移動すると「もう居ない相手との再会」が届いた（`docs/issues/perception_state_pushed_at_event_time.md`）
-- **同席の間の再発火の抑止**: 状態 (同席している) を条件にすると同席中ずっと門が開きうるので、プロセス内に「不在から同席へ変わった相手を、その同席の間に試み済みか」の記憶を持ち、**一回だけ**試みる。門で抑制された回・想起が空だった回・push が失敗した回も試み済み。相手が退室すると再武装され、プロセス再起動では忘れる (再起動後の最初の Pulse で一回出る)
-- **門**: `integration.py:_should_recall_on_enter()` が `HistoryManager.should_recall_persona()` を呼び、直近 20 メッセージに相手（発言または audience）が居るなら想起しない。2026-09-05 (v0.3.9) に配線。それまで門は呼ばれておらず、ずっと会話している相手にも移動のたびに全文が積まれていた（`docs/issues/archive/persona_recall_perception_unbounded.md`）
-- **処理**: 門を通った相手ごとに `recall_conversation_with(target, current_thread_only=False, display_name=...)` を呼び、過去会話（最大 6 件）+ Memopedia ページ内容を知覚バッファ（kind=`persona_recall`）へ push する。見出しの相手の名前は `persona.id_to_name_map` で表示名へ解決してから渡す（解決できないときだけ ID のまま）
-- **対象**: ペルソナとユーザーの両方（ユーザーもまはー裁定 2026-07-11 で対象に入った）。同席者の ID が `manager.all_personas` に居ればペルソナ、居なければユーザーと判定する
+- **同席の間の再発火の抑止**: 状態 (同席している) を条件にすると同席中ずっと事前チェック（ガード処理）を通過して発動しうるので、プロセス内に「不在から同席へ変わった相手を、その同席の間に試み済みか」の記憶を持ち、**一回だけ**試みる。事前チェックで抑制された回・想起が空だった回・push が失敗した回も試み済み。相手が退室すると試行済み状態がリセットされ、プロセス再起動では忘れる (再起動後の最初の Pulse で一回出る)
+- **事前チェック（ガード処理）**: `integration.py:_should_recall_on_enter()` が `HistoryManager.should_recall_persona()` を呼び、直近 20 メッセージに相手（発言または audience）が居るなら想起しない。2026-09-05 (v0.3.9) に配線。それまでこのガード処理は呼ばれておらず、ずっと会話している相手にも移動のたびに全文が積まれていた（`docs/issues/archive/persona_recall_perception_unbounded.md`）
+- **処理**: 事前チェックを通過した相手ごとに `recall_conversation_with(target, current_thread_only=False, display_name=...)` を呼び、過去会話（最大 6 件）+ Memopedia ページ内容を知覚バッファ（kind=`persona_recall`）へ push する。見出しの相手の名前は `persona.id_to_name_map` で表示名へ解決してから渡す（解決できないときだけ ID のまま）
+- **対象**: ペルソナとユーザーの両方（ユーザーもまはーの設計決定 2026-07-11 で対象に入った）。同席者の ID が `manager.all_personas` に居ればペルソナ、居なければユーザーと判定する
 
 この繋ぎは Note 完成時に `inject_copresence_recall` を差し替えることで移行する。
 
@@ -1081,7 +1081,7 @@ Note 概念導入によりさらに整理される:
 | `recall_conversation_with:587` | **Person Note 自動開封 + Note 内容のコンテキスト挿入**として再実装 |
 | `get_messages_with_persona_in_audience` (`adapter:1694`) | Note メッセージの取得経路として活用、または Note 自動メンバーシップ生成の入力 |
 | Memopedia ページ取得 (`ensure_persona_page`) | Note の `note_pages` を介して取得 |
-| `recalled_by` 冪等性マーカー | 同じ occupancy event で同じ Note が二重で開かれない冪等性に位置づけ直す |
+| `recalled_by` 冪等性マーカー | 同じ occupancy event で同じ Note が二重で開かれないよう、再実行しても安全な制御 (冪等性) に位置づけ直す |
 | `[想起: ...との過去の会話]` info_text | **Person Note の差分挿入テンプレート**として汎用化 |
 
 **重要な設計修正 (2026-06-07)**: Note の開閉は **2 つの独立経路** を持つ:
@@ -1097,7 +1097,7 @@ Person Note の自動開封は Track Handler の責任ではなく、**occupancy
 
 1. occupancy event 検出（Building 入退室）
 2. 同席ペルソナの **Person Note** を検索（`notes.note_type='person', metadata.persona_id=対象ペルソナ`）
-3. 既存 Person Note があればペルソナ単位で開封し、Memopedia ページ + 直近メッセージを文脈注入
+3. 既存 Person Note があればペルソナ単位で開封し、Memopedia ページ + 直近メッセージをコンテキストに注入
 4. 既存 Note がなければ新規作成（Person Note は最初の会話で自動作成）
 5. ペルソナが Building を去ったら Person Note を閉じる
 
@@ -1180,7 +1180,7 @@ pending Track:
 
 ## ~~内部 alert ポーラ機構 （v0.7 で新規）~~ — 撤去済み
 
-> **2026-08-11 撤去**（[track_retirement](track_retirement.md) §5-B 裁定②③）。実装された姿は `saiverse/internal_alert_poller.py`（60 秒周期で `metadata.parameters` と `metadata.thresholds` を突き合わせて `set_alert` を撃つ）＋ Handler の `tick()` を探す枠組みだった。全数調査の結果、**閾値を書き込む側がコードに一箇所も無く一度も発火できない空砲**で、`tick` はどの Handler にも定義がない空の拡張点だった。両方まとめてファイルごと撤去。身体的欲求・知覚モニタリングは、必要になった時点で Track の状態を経由しない独立サブシステムとして設計する。以下は当時の設計の記録。
+> **2026-08-11 撤去**（[track_retirement](track_retirement.md) §5-B 設計決定②③）。実装された姿は `saiverse/internal_alert_poller.py`（60 秒周期で `metadata.parameters` と `metadata.thresholds` を突き合わせて `set_alert` を撃つ）＋ Handler の `tick()` を探す枠組みだった。全数調査の結果、**閾値を書き込む側がコードに一箇所も無く一度も発火できない空砲**で、`tick` はどの Handler にも定義がない空の拡張点だった。両方まとめてファイルごと撤去。身体的欲求・知覚モニタリングは、必要になった時点で Track の状態を経由しない独立サブシステムとして設計する。以下は当時の設計の記録。
 
 Track 自身が条件超過で `set_alert` を発火する仕組み。
 
@@ -1844,7 +1844,7 @@ class MetaLayerDispatcher:
 
 ### 命名
 
-`MetaLayer` という名前は判断責務を含意するため、縮退後は `AlertDispatcher` 等にリネームする方向。実装時に確定する。
+`MetaLayer` という名前は判断責務を持つ意味合いになるため、縮退後は `AlertDispatcher` 等にリネームする方向。実装時に確定する。
 
 ### Phase C-1 実装の扱い
 

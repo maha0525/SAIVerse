@@ -20,11 +20,11 @@ memory_read.py`` 等) から呼ばれる薄い変換層で、地図の実体に�
   tail に流れる (机にも head にも触らない。concept_consolidation.md
   「クリップの見え方」)
 - ``task:N`` — 退役した目的の木 (目的ノード) の読み取り専用の残置。実体は
-  main DB (persona_task) なので ``manager`` (world 文脈) を追加で受ける。
+  main DB (persona_task) なので ``manager`` (world コンテキスト) を追加で受ける。
   読む (memory_read) と机から閉じる (memory_close) は通るが、**新規に机へ
   開くことはできない** — 2026-08-23 に目的の木が手帳へ後を譲って退役し、
-  本人の文脈に常駐させる口を閉じたため
-  (docs/issues/purpose_tree_vs_pocketbook_succession.md 裁定 A・一段目)。
+  本人のコンテキストに常駐させる経路を閉じたため
+  (docs/issues/purpose_tree_vs_pocketbook_succession.md 設計決定 A・一段目)。
   書く (memory_write) / 切り出して貼る (memory_clip) は元々未対応
 
 いずれも旧 prefix (``m:`` / ``c:`` / ``ch:`` / ``p:``) と ``saiverse://`` URI
@@ -60,10 +60,10 @@ memory_read clip:N で全文」。折り畳み状態のような新しい状態�
 に委譲する。コア記憶 (``core`` / ``c:N``) は常時開のシステム常設ピンなので
 机の対象外 — open は「既に開いている」、close は「閉じられない」を返す。
 ``task:N`` (目的ノード) は open からは断られる (2026-08-23 の退役)。既に机に
-ある行を下ろす close と、机の描画 (snapshot_desk) は残置 — こちらは main DB
+ある行を外す close と、机の描画 (snapshot_desk) は残置 — こちらは main DB
 在住のため ``manager`` を追加で受ける。完了/中止 (TERMINAL_TASK_STATUSES) の
 目的ノードは soft-delete された Memopedia ページと同じ「無い」扱いになり、
-机から自動で下ろされる。
+机から自動で外される。
 """
 from __future__ import annotations
 
@@ -258,7 +258,7 @@ def read_page(
     ``persona_name`` はクリップのトランスクリプト描画でペルソナ応答に付ける表示名
     (スペル層が AINAME を解決して渡す)。未指定は persona_id で代替。
 
-    ``manager`` は ``task:N`` (目的ノード) の解決にのみ要る world 文脈
+    ``manager`` は ``task:N`` (目的ノード) の解決にのみ要る world コンテキスト
     (``SessionLocal`` を持つオブジェクト。目的の木は main DB 在住のため)。
     スペル層が ``get_active_manager()`` を渡す。他の ref では不要 — 省略時も
     従来の全 ref が動く (後方互換)。
@@ -323,7 +323,7 @@ def _read_task(adapter, key: Optional[str], manager, persona_name: str) -> str:
     if task.get("goal"):
         lines.append(f"目標: {task['goal']}")
     if task.get("desire_source"):
-        # 接地の証跡 (この目的が何から生まれたか)
+        # 根拠の記録 (この目的が何から生まれたか)
         lines.append(f"由来: {task['desire_source']}")
     if task.get("notes"):
         lines.append(f"メモ: {task['notes']}")
@@ -451,7 +451,7 @@ def _read_memopedia(adapter, key: Optional[str], persona_name: str) -> str:
     if page is None:
         return f"ページが見つかりません: memopedia:{key}"
     # soft-delete 済みページは「無い」扱い (resolve_page_ref / get_page は
-    # is_deleted を見ないため、Atlas の読み口でも弾く。desk と同じガード)
+    # is_deleted を見ないため、Atlas の読み取り経路でも弾く。desk と同じガード)
     if _is_memopedia_page_deleted(adapter.conn, page.id):
         return f"ページが見つかりません: memopedia:{key}"
 
@@ -505,7 +505,7 @@ def _normalize_ref_for_desk(
     見つからなければ None。
 
     ``manager`` は ``task:N`` (目的ノード = main DB 在住) の実在確認にのみ要る
-    world 文脈。他 kind では不要。
+    world コンテキスト。他 kind では不要。
     """
     if kind == "memopedia":
         if not key:
@@ -584,7 +584,7 @@ def _is_memopedia_page_deleted(conn, page_id: str) -> bool:
 def _size_of_ref(adapter, ref: str, manager=None) -> int:
     """desk の評価用サイズ解決 (ref → 現在の本文文字数)。解決できなければ 0。
 
-    ``manager`` は ``task:N`` の解決にのみ要る world 文脈 (main DB 在住)。
+    ``manager`` は ``task:N`` の解決にのみ要る world コンテキスト (main DB 在住)。
     """
     try:
         kind, key = _parse_ref(ref)
@@ -639,7 +639,7 @@ def open_page(
     (2026-07-11 実機検証・まはー指摘)。
 
     ``manager`` は ``task:N`` (目的ノード = main DB 在住) の解決にのみ要る
-    world 文脈。スペル層が ``get_active_manager()`` を渡す。
+    world コンテキスト。スペル層が ``get_active_manager()`` を渡す。
     """
     kind, key = _parse_ref(ref)
     if kind in ("core_all", "core_one"):
@@ -651,8 +651,8 @@ def open_page(
         )
     if kind == "task":
         # 目的の木の退役 (2026-08-23、purpose_tree_vs_pocketbook_succession.md
-        # 裁定 A 一段目)。開く＝本人の文脈に常駐させることなので新規は断る。
-        # 既に机にあるものは close_page で下ろせる (実装は残置)。
+        # 設計決定 A 一段目)。開く＝本人のコンテキストに常駐させることなので新規は断る。
+        # 既に机にあるものは close_page で外せる (実装は残置)。
         return (
             "目的ノードは机に開けません（今は読むだけのページです）。"
             f"memory_read task:{key} でその場で読めます。"
@@ -701,7 +701,7 @@ def open_page(
 def close_page(adapter, ref: str, manager=None) -> str:
     """ページを机から閉じる (棚に戻す)。
 
-    ``manager`` は ``task:N`` の解決にのみ要る world 文脈。
+    ``manager`` は ``task:N`` の解決にのみ要る world コンテキスト。
     """
     kind, key = _parse_ref(ref)
     if kind in ("core_all", "core_one"):
@@ -788,20 +788,20 @@ def write_page(
     - ``m:N``: Memopedia ページ本文への**追記** (編集来歴が残る
       ``Memopedia.append_to_content`` 経由)。書いたページが机に開かれていれば
       touch する (touch の定義に write が含まれる)。
-    - ``core``: 新しいコア記憶を刻む (常時開の特殊ページ)。
+    - ``core``: 新しいコア記憶を追加する (常時開の特殊ページ)。
     - ``c:N``: 既存コア記憶の**上書き**。
     - ``ref`` の代わりに ``title`` (+ ``category``): Memopedia に**新規ページ作成**
       (P2c-0 決定3)。構造編集 (移動・統合・分割・summary/keywords 更新) は
-      日常動詞にしない — 庭仕事モードの遅延開示 (別仕様・後回し) の領分。
-    - ``ch:N`` / ``p:N``: 書けない (Chronicle の編纂はシステム側 / クリップは参照)。
-    - ``task:N``: purpose 動詞の領分 (P3c まで stub)。
+      日常動詞にしない — 庭仕事モードの遅延開示 (別仕様・後回し) の担当範囲。
+    - ``ch:N`` / ``p:N``: 書けない (Chronicle の生成はシステム側 / クリップは参照)。
+    - ``task:N``: purpose 動詞の担当範囲 (P3c まで stub)。
 
     ``core_budget`` はコア記憶の容量目安 (per-persona 設定)。スペル層が解決して
     渡す。超過時は通知を添える (切り詰め・拒否は絶対にしない —
     memory_architecture_v2.md §5 の既存規律のまま)。
 
     ``changed_memopedia_ids`` を渡すと、成功した書き込みのページ ID を追加する。
-    通知側が人間向け結果文字列から対象を推測せず、該当項目だけを配送するための口。
+    通知側が人間向け結果文字列から対象を推測せず、該当項目だけを通知・反映するための引数。
     """
     text = (content or "").strip()
     if not text:
@@ -874,9 +874,9 @@ def _write_core_update(
     mid = _parse_int(key)
     if mid is None:
         return f"コア記憶の参照が不正です: core:{key}"
-    # 場面の記憶 (実会話の写し) は本人には書き換えさせない — スルースの update と
-    # 同じ規則。ここを塞がないと、スルースで拒まれた書き換えが memory_write から
-    # そのまま通る (2026-08-22 Codex 横断走査の指摘、
+    # 場面の記憶 (実会話の写し) は本人には書き換えさせない — Sluice (記憶抽出) の
+    # update と同じ規則。ここを塞がないと、Sluice で拒まれた書き換えが memory_write
+    # からそのまま通る (2026-08-22 Codex 横断走査の指摘、
     # docs/issues/archive/sluice_truncated_scene_update.md)。
     if is_scene_core_memory(conn, mid):
         return (
@@ -988,7 +988,7 @@ def delete_page(
     - ``c:N``: コア記憶の soft-delete (``deleted_at`` 刻印。旧 core_memory_remove
       と同じ経路 — 復元可能)
     - ``m:N``: Memopedia の soft-delete (``is_deleted``。復元は後回しのごみ箱仕様)
-    - ``ch:N`` (編纂はシステム側) / ``p:N`` (クリップは歴史として残す §5.1) /
+    - ``ch:N`` (Chronicle 生成はシステム側) / ``p:N`` (クリップは歴史として残す §5.1) /
       ``core`` 全体 / ``task:N`` (退役した目的の木の読み取り専用の残置) は消せない
 
     削除したページが机に開いていたら desk からも即時クローズする (放置しても
@@ -1229,7 +1229,7 @@ def make_clip(
     if norm_paste:
         lines.append(f"{norm_paste} に貼りました。")
         # 貼り先が机に開かれていれば touch (コア記憶は常時開なので机の対象外)。
-        # prefix を手で切ると書式変更で静かに空振りするため必ず _parse_ref を通す。
+        # prefix を手で切ると書式変更で静かに処理対象なし (no-op) になるため必ず _parse_ref を通す。
         paste_kind, paste_key = _parse_ref(norm_paste)
         if paste_kind == "memopedia":
             _touch_if_open(adapter, paste_kind, paste_key)
@@ -1242,7 +1242,7 @@ def _latest_clip_ref_pasted_to(conn, pasted_to: str) -> Optional[str]:
     """貼り先 ref に貼られた最新のクリップの clip:N を返す (無ければ None)。
 
     create_scene_core_memory (共有ロジック) はクリップを切り出すが Clip を返さない
-    ため、結果テキストに clip:N を載せるための読み口。
+    ため、結果テキストに clip:N を載せるための読み取り関数。
     """
     clips = list_clips_pasted_to(conn, pasted_to)
     return clips[-1].ref if clips else None
@@ -1264,11 +1264,11 @@ def _clip_transcribe(
       (``create_scene_core_memory``) を通す — 窓切り出し・トランスクリプト整形・
       クリップ (pasted_to="core:{id}") まで全部同じ。旧 core_memory_add_scene スペルと
       挙動が割れない (言い換えドリフト防止の一点管理)。
-    - 点 + ``paste_to='core'``: 引用を新しいコア記憶として刻む + 点クリップ。
+    - 点 + ``paste_to='core'``: 引用を新しいコア記憶として作成する + 点クリップ。
     - ``paste_to='memopedia:N'``: トランスクリプト / 引用をページ本文に追記
       (編集来歴つき append 経路) + クリップ。
     - ``c:N`` (既存コア記憶への焼き込み) は非対応 — 共有ロジックが無く挙動が
-      割れるため、新しいコア記憶として刻む ``paste_to='core'`` に誘導する。
+      割れるため、新しいコア記憶として作成する ``paste_to='core'`` に誘導する。
 
     ``core_budget`` は ``paste_to='core'`` の 2 経路 (範囲・点) 共通の容量目安
     通知 (write_page と同じ ``_core_budget_note``)。旧 core_memory_add_scene /
@@ -1313,7 +1313,7 @@ def _clip_transcribe(
             lines.append(f"head への反映は次の記憶整理（Metabolism）からです。{note}")
             return "\n".join(lines)
 
-        # 点転写 = 引用を新しいコア記憶として刻む + 点クリップ
+        # 点転写 = 引用を新しいコア記憶として作成する + 点クリップ
         from sai_memory.core_memory import add_core_memory
         from sai_memory.memory.storage import get_message
 
@@ -1348,7 +1348,7 @@ def _clip_transcribe(
 
     if kind == "core_one":
         # 既存コア記憶への焼き込みは共有ロジックが無い (SCENE は常に新規作成)。
-        # 挙動が割れる独自実装はせず、新規に刻む "core" へ誘導する。
+        # 挙動が割れる独自実装はせず、新規作成する "core" へ誘導する。
         return (
             f"{paste_to} への転写はできません。コア記憶への転写は"
             " paste_to='core'（新しいコア記憶として刻む）を使ってください。"
@@ -1452,7 +1452,7 @@ def snapshot_desk(
     全ページを touch すると鮮度差が消えて LRU が壊れる)。
 
     ``manager`` は ``task:N`` (目的ノード = main DB 在住) の解決にのみ要る
-    world 文脈。head の DeskSection.capture が ``ctx.manager`` を渡す。
+    world コンテキスト。head の DeskSection.capture が ``ctx.manager`` を渡す。
 
     Returns:
         (pages, evicted, dropped): 描画済みページ一覧 (opened_at 昇順) と、
@@ -1486,7 +1486,7 @@ def snapshot_desk(
             continue
         if _normalize_ref_for_desk(adapter, kind, key, manager=manager) is None:
             # 実体が消えている (ページ削除・完了/中止による目的ノード終了等)。
-            # 机から下ろす
+            # 机から外す
             with adapter._db_lock:
                 desk.close_item(conn, item.ref)
             dropped.append(item.ref)

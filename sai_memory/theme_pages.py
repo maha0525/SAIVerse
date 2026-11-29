@@ -13,7 +13,7 @@ concept_consolidation.md「P3c①② 設計 v0.1」①の実装。旧 ``note`` �
 trunk ``root_theme`` の子ページは移行専用の入口。移行後の新規テーマページ
 作成は memory_write の対象カテゴリに含めない (P3c①② 設計 v0.1 決定 (a):
 「そもそも意味記憶と目的記憶で別枠」— 新規テーマの命名は将来の代謝 [P4] の
-領分)。
+担当範囲)。
 
 呼び出し元: ``saiverse/note_theme_migration.py`` (main DB の Note 行を読み、
 persona ごとにこのモジュールでページ化する)。
@@ -35,7 +35,7 @@ __all__ = ["ROOT_THEME_ID", "CATEGORY_THEME", "ensure_root_theme",
 
 
 def ensure_root_theme(conn: sqlite3.Connection) -> None:
-    """trunk root_theme ページを冪等に用意する (無ければ作る)。
+    """trunk root_theme ページを冪等 (再実行しても安全) に用意する (無ければ作る)。
 
     Memopedia テーブル自体の初期化 (``init_memopedia_tables``) は呼び出し側の
     責務 — 本関数は P3a の ``_ensure_root_core`` / P3b の ``_ensure_root_chronicle``
@@ -62,7 +62,7 @@ def ensure_root_theme(conn: sqlite3.Connection) -> None:
 def find_theme_page_by_legacy_note_id(
     conn: sqlite3.Connection, note_id: str,
 ) -> Optional[str]:
-    """旧 note_id から既に移行済みのテーマページ id を引く (冪等性チェック用)。
+    """旧 note_id から既に移行済みのテーマページ id を引く (再実行時の重複防止・冪等性チェック用)。
 
     page id は旧 note_id (UUID) をそのまま継承しているため id 一致で直接引ける
     (metadata.legacy_note_id 参照はページ id 変更に備えた冗長化)。
@@ -86,12 +86,12 @@ def migrate_note_to_theme_page(
     created_at: Any = None,
     closed_at: Any = None,
 ) -> str:
-    """Note 1 件をテーマノードページへ移す (冪等: 既に移行済みならその page_id を返す)。
+    """Note 1 件をテーマノードページへ移す (再実行しても安全 [冪等]: 既に移行済みならその page_id を返す)。
 
     page id は旧 note_id (UUID) を継承する (P3a/P3b の流儀 — 万一将来リンクが
     出てきても無傷)。content=description / title=title。metadata JSON に
     ``{note_type, legacy_note_id, legacy_created_at, legacy_is_active,
-    legacy_closed_at}`` を刻む。created_at は旧 Note の作成時刻に刻み直す。
+    legacy_closed_at}`` を記録する。created_at は旧 Note の作成時刻に設定し直す。
 
     机へは自動で開かない (P3c①② 設計 v0.1 決定 (b): 開きっぱなしは継承せず
     本人の memory_open に委ねる)。
@@ -141,7 +141,7 @@ def create_theme_page(
     origin: str = "naming",
     content: Optional[str] = None,
 ) -> str:
-    """新規テーマページを作成する（冪等）。
+    """新規テーマページを作成する（再実行しても安全 [冪等]）。
 
     呼び出し元は二系統: P4-b 命名 (origin="naming"、content 省略 =
     member_refs 一覧と定型文) と、コマ締めの経験値ノートの lazy creation
@@ -149,13 +149,13 @@ def create_theme_page(
     命名由来ではないので content を明示で渡す)。
 
     root_theme 配下に category='theme' のページを作成し、metadata に
-    ``{"origin": origin, "member_refs": [...]}`` を刻む。
+    ``{"origin": origin, "member_refs": [...]}`` を書き込む。
     content 省略時は member_refs の一覧（「- task:N」形式）と定型文。
     edit_source=origin で編集来歴に記録する。
 
     同名のテーマページが root_theme 配下に既にあれば作成せず既存 id を返す（冪等）。
 
-    **呼び出し契約 (Codex 一巡目 #6 裁定)**: この冪等性は check-then-insert で
+    **呼び出し契約 (Codex 一巡目 #6 の設計決定)**: この冪等性は check-then-insert で
     実装されており、原子性は呼び出し側が保持するプロセス内ロック
     (``adapter._db_lock``) が担う。全呼び出し元 (slot_close /
     judgment_finalize の naming_reviews) はロック下で呼ぶこと。DB の一意制約は
@@ -202,7 +202,7 @@ def create_theme_page(
         metadata=meta,
     )
 
-    # 編集来歴に刻む（edit_source="naming"）
+    # 編集来歴に記録する（edit_source="naming"）
     try:
         diff = generate_diff("", content)
         record_page_edit(

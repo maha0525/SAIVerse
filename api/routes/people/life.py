@@ -79,7 +79,7 @@ def list_message_clips(
 
     memory.db へのアクセスは記憶ブラウズ系と同じ ``get_adapter`` 経由
     (adapter.conn + adapter._db_lock)。clips テーブルは adapter 初期化時に
-    冪等作成されるため、観測点ゼロのペルソナでも空リストで正しく返る。
+    再実行しても安全に (冪等に) 作成されるため、観測点ゼロのペルソナでも空リストで正しく返る。
     """
     _require_persona(manager, persona_id)
     ids: List[str] = []

@@ -1,28 +1,28 @@
 """コア記憶 (記憶アーキ v2 ゾーン A) の探索・作成 API。
 
 口調が安定しないペルソナに悩むユーザーが、「そのペルソナらしさが最も出た過去の
-会話」を探して選び、ワンクリックでコア記憶 (scene) に刻めるようにするための導線。
+会話」を探して選び、ワンクリックでコア記憶 (scene) として保存できるようにするための導線。
 仕様の出典: docs/intent/memory_architecture_v2.md §5「UI 導線」。
 
 エンドポイント:
 - GET    /{persona_id}/memory/messages/search        会話メッセージのキーワード検索
-- GET    /{persona_id}/memory/messages/{id}/window   アンカー周辺の会話窓プレビュー
-- POST   /{persona_id}/core-memory/scene             scene を刻む (スペルとロジック共通化)
+- GET    /{persona_id}/memory/messages/{id}/window   アンカー周辺の会話ウィンドウプレビュー
+- POST   /{persona_id}/core-memory/scene             scene を保存 (スペルとロジック共通化)
 - GET    /{persona_id}/core-memory                   生存コア記憶の一覧 (未確認フラグ付き)
 - GET    /{persona_id}/core-memory/trash             ごみ箱 (soft-delete 済み) の一覧
-- POST   /{persona_id}/core-memory/{id}/confirm      未確認 (自動採取) 項目をユーザーが確認
+- POST   /{persona_id}/core-memory/{id}/confirm      未確認 (自動抽出) 項目をユーザーが確認
 - PUT    /{persona_id}/core-memory/{id}              本文をユーザーが訂正 (確認済みになる)
 - DELETE /{persona_id}/core-memory/{id}              soft-delete (ごみ箱へ)
 - POST   /{persona_id}/core-memory/{id}/restore      ごみ箱から復元
 
-scene 作成の窓切り出し・整形・保存は sai_memory.core_memory.create_scene_core_memory
+scene 作成のウィンドウ切り出し・整形・保存は sai_memory.core_memory.create_scene_core_memory
 に集約されており、スペル (memory_clip mode='transcribe' paste_to='core'、旧
 core_memory_add_scene) と本 API が同じ関数を呼ぶ。
 
-訂正導線 (confirm/edit/delete/restore) は sluice の自動採取 (confirmed=0) を
-含むコア記憶をユーザーが後追いで直せるようにするための面。ユーザーの edit/delete/
+訂正導線 (confirm/edit/delete/restore) は Sluice (記憶抽出) による自動抽出 (confirmed=0) を
+含むコア記憶をユーザーが後追いで直せるようにするための機能。ユーザーの edit/delete/
 restore は「仮想センサー」(_notify_persona_correction) でペルソナへ event_message
-通知する — 記憶を黙って書き換えず本人が気づける形にして自己像の尊厳を保つ
+通知する — 記憶を通知せずに書き換えず本人が気づける形にして自己像の尊厳を保つ
 (docs/intent/memory_architecture_v2.md §5.1)。confirm は内容不変なので通知しない。
 """
 import logging
@@ -50,14 +50,14 @@ router = APIRouter()
 # ---------------------------------------------------------------------------
 #
 # ユーザーがコア記憶を書き換え・削除・復元したとき、その事実をペルソナ本人が次に
-# 考えるときに気づける形で残す。ペルソナの記憶を黙って書き換えるのではなく、本人が
+# 考えるときに気づける形で残す。ペルソナの記憶を通知せずに書き換えるのではなく、本人が
 # 検知できるようにすることで自己像の尊厳を保つ (docs/intent/memory_architecture_v2.md
 # §5.1)。confirm (承認) は内容が変わらないので通知しない。
 #
-# 【知覚バッファ経由に変更 (2026-07-09)】REST 文脈で発生したこの訂正は「非状態
+# 【知覚バッファ経由に変更 (2026-07-09)】REST リクエスト処理で発生したこの訂正は「非状態
 # イベント」として知覚バッファへ push するだけ。実際に SAIMemory へ入る (= ペルソナ
 # が知覚する) のは次の Pulse 開始時の flush で、そこで型別 reduce され 1 メッセージに
-# まとまる。これにより一括操作 (ごみ箱整理・連続修正) でも通知が会話文脈を埋めない。
+# まとまる。これにより一括操作 (ごみ箱整理・連続修正) でも通知が会話コンテキストを埋め尽くさない。
 # 詳細: docs/intent/perception_buffer.md (Phase 1 の最初の利用者)。
 #
 # reduce_key に同一コア記憶の参照を渡すことで、同じ記憶への複数操作は最新 1 件に
@@ -65,7 +65,7 @@ router = APIRouter()
 
 
 def _notify_persona_correction(adapter, notice: str, *, reduce_key: Optional[str] = None) -> None:
-    """訂正 1 件を知覚バッファへ積む (Beat 頭の消費で台帳に消費印が入り、提示は
+    """訂正 1 件を知覚バッファへ積む (Beat 頭の消費で DB 記録に消費印が入り、提示は
     時刻順マージが担う — W14, perception_buffer.md §10)。
 
     ``notice`` はペルソナに見せる本文。push 失敗は API 応答を妨げない
@@ -380,7 +380,7 @@ def create_scene(
     request: CreateSceneRequest,
     manager=Depends(get_manager),
 ):
-    """アンカー周辺の会話を scene としてコア記憶に刻む。
+    """アンカー周辺の会話を scene としてコア記憶に保存する。
 
     窓切り出し・整形・保存はスペル (memory_clip mode='transcribe' paste_to='core'、
     旧 core_memory_add_scene) と共通の sai_memory.core_memory.create_scene_core_memory
@@ -440,7 +440,7 @@ class CoreMemoryListItem(BaseModel):
     preview: str      # 内容の先頭 80 字 (既存 UI 互換のため残置)
     content: str      # 全文 (UI の展開表示用)
     char_count: int
-    confirmed: int    # 1=確認済み / 0=未確認 (自動採取・ユーザー確認待ち)
+    confirmed: int    # 1=確認済み / 0=未確認 (自動抽出・ユーザー確認待ち)
     created_at: int
     updated_at: int
     deleted_at: Optional[int] = None  # 生存一覧では常に None、ごみ箱一覧で埋まる
@@ -588,7 +588,7 @@ def confirm_core_memory_item(
     memory_id: int,
     manager=Depends(get_manager),
 ):
-    """未確認 (自動採取) のコア記憶をユーザーが「確認済み」にする。"""
+    """未確認 (自動抽出) のコア記憶をユーザーが「確認済み」にする。"""
     from sai_memory.core_memory import confirm_core_memory, init_core_memory_table
 
     with get_adapter(persona_id, manager) as adapter:
@@ -623,7 +623,7 @@ def update_core_memory_item(
     with get_adapter(persona_id, manager) as adapter:
         with adapter._db_lock:
             init_core_memory_table(adapter.conn)
-            # ユーザーが目を通して直した = 確認済みに倒す。
+            # ユーザーが目を通して直した = 確認済みとして扱う。
             # allow_scene=True: 場面の記憶 (実会話の写し) の書き換えを禁じて
             # いるのは**ペルソナ本人**に対してで、写しの改変が本人の言葉の捏造に
             # なるため。ユーザーによる訂正は捏造ではなく外からの修正なので、

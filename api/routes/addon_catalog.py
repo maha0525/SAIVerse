@@ -401,11 +401,11 @@ async def _run_with_progress_sse(
     ``held_lock`` には、呼び出し側が既に取っている per-addon lock を渡せる
     (confirm 系 — 計画と実行の間に cancel が割り込まないよう、計画の前から取る)。
 
-    鍵の持ち主: この関数が呼ばれた時点から、鍵 (held_lock でも自前で取った
-    鍵でも) の解放はこの関数の責任になる。worker を起動できずに失敗したら
-    ここで放し、起動できたら **worker thread が処理を終えたとき** に放す。
-    ストリームの終わりでは放さない — SSE の接続が途中で切れても worker は
-    最後まで走るので、ストリーム側で放すと、走っている最中の操作に別の
+    ロックの所有権: この関数が呼ばれた時点から、ロック (held_lock でも自前で取った
+    ロックでも) の解放はこの関数の責任になる。worker を起動できずに失敗したら
+    ここで解放し、起動できたら **worker thread が処理を終えたとき** に解放する。
+    ストリームの終わりでは解放しない — SSE の接続が途中で切れても worker は
+    最後まで走るので、ストリーム側で解放すると、走っている最中の操作に別の
     install / update / uninstall / cancel が割り込める (2026-10-06 まで
     そうなっていた)。
     """
@@ -465,7 +465,7 @@ async def _run_with_progress_sse(
                         exc_info=True,
                     )
                     final_event["restart_required"] = False
-                # 結果を記録してから「実行中」を外し、最後に鍵を放す。この順なら、
+                # 結果を記録してから「実行中」を外し、最後にロックを解放する。この順なら、
                 # 問い合わせが running: false を見た時点で last_result は揃っている。
                 with _ops_state_lock:
                     _last_results[addon_id] = dict(final_event)
@@ -579,12 +579,12 @@ def _plan_or_http_error(fn):
 
 
 def _plan_with_held_lock(addon_id: str, plan_fn):
-    """confirm の計画を、実行まで持ち続ける鍵の中で立てる。
+    """confirm の計画を、実行まで持ち続けるロックを保持した状態で立てる。
 
     計画 (pending の読み取り) と実行の間に cancel 等が割り込むと、計画が指す
-    フォルダが消えてから実行が走る。鍵を計画の前に取り、実行側
+    フォルダが消えてから実行が走る。ロックを計画の前に取り、実行側
     (``_run_with_progress_sse`` の ``held_lock``) まで持ち越すことで一続きにする。
-    返値は (plan, lock)。計画で失敗したら鍵を放して HTTP エラーにする。
+    返値は (plan, lock)。計画で失敗したらロックを解放して HTTP エラーにする。
     """
     lock = _get_lock(addon_id)
     if not lock.acquire(blocking=False):
@@ -635,7 +635,7 @@ async def post_install_confirm(req: ConfirmRequest, manager=Depends(get_manager)
         _try_register_addon(req.addon_id, manager)
         return manifest
 
-    # ここから先、鍵の解放は _run_with_progress_sse の責任 (失敗時も含む)
+    # ここから先、ロックの解放は _run_with_progress_sse の責任 (失敗時も含む)
     return await _run_with_progress_sse(
         operation_label="install",
         addon_id=req.addon_id,
@@ -697,7 +697,7 @@ async def post_update_confirm(req: ConfirmRequest, manager=Depends(get_manager))
         _try_register_addon(req.addon_id, manager)
         return manifest
 
-    # ここから先、鍵の解放は _run_with_progress_sse の責任 (失敗時も含む)
+    # ここから先、ロックの解放は _run_with_progress_sse の責任 (失敗時も含む)
     return await _run_with_progress_sse(
         operation_label="update",
         addon_id=req.addon_id,
@@ -741,7 +741,7 @@ async def post_installed_addon_options(
         _try_register_addon(addon_id, manager)
         return manifest
 
-    # ここから先、鍵の解放は _run_with_progress_sse の責任 (失敗時も含む)
+    # ここから先、ロックの解放は _run_with_progress_sse の責任 (失敗時も含む)
     return await _run_with_progress_sse(
         operation_label="options",
         addon_id=addon_id,

@@ -461,7 +461,7 @@ def set_addon_enabled(addon_name: str, body: SetEnabledRequest, manager=Depends(
     # their refcount / lifecycle updated (start on enable, shutdown on
     # disable). See docs/intent/mcp_addon_integration.md §3.
     #
-    # 無効化のときだけ完了を待つ。 畳むのは速く、かつ待たないと「切ったのに
+    # 無効化のときだけ完了を待つ。 停止は速く、かつ待たないと「切ったのに
     # サーバーの行が残っている」状態で画面が一覧を取り直してしまう。 有効化は
     # global サーバーの subprocess 起動 (spawn + 初期化で数十秒) を含むので、
     # 待つと画面が固まる — そちらは起動中の行が見えるので待たなくてよい。
@@ -591,8 +591,8 @@ async def update_addon_config(addon_name: str, body: UpdateParamsRequest, _manag
     secret 扱いのキー (API キー・トークン等) は画面に伏せ字でしか出ないため、
     空欄や ``"********"`` が送られてきたら「触っていない」とみなして既存値を
     温存する。**明示的に値 ``None`` を送った時だけ削除**する (UI の削除ボタン
-    がこの経路)。この区別が無いと、伏せ字を保存し直しただけで鍵が壊れるか、
-    逆に鍵を消す手段が一切無いか、のどちらかになる。
+    がこの経路)。この区別が無いと、伏せ字を保存し直しただけで認証キーが壊れるか、
+    逆に認証キーを消す手段が一切無いか、のどちらかになる。
     """
     db = _get_session()
     manifest = _load_manifest(_get_addon_dir(addon_name))

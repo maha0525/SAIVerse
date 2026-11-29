@@ -12,19 +12,19 @@ database/models.py) を CRUD する。
 - エッジは**層の型**を持つ: :data:`LAYER_FACT` (事実層 — スレッド継続・
   リプランティング・分岐再生成の直接の元) / :data:`LAYER_DIGEST` (咀嚼層 —
   メモリ・digest 経由で知っている非直接親)。
-- **記帳は範囲が開いた瞬間に機械的** (§11-4): 呼び出し元が「どれを前駆と
-  するか」の選択を渡せば、LLM 判断なしに決定論で行が刻まれる。選択が無ければ
+- **記録は範囲が開いた瞬間に機械的** (§11-4): 呼び出し元が「どれを前駆と
+  するか」の選択を渡せば、LLM 判断なしに決定論で行が記録される。選択が無ければ
   エッジ 0 本 = 直列の縮退 (既存データはこれで無害)。
 - 範囲ノードは ``episode:N`` / UUID どちらの参照でも受け、EPISODE_ID (UUID) に
   解決して格納する (saiverse/episodes.py._resolve_episode_id を再利用)。
-- 時刻刻印は必ず ``saiverse.clock.now()`` 経由 (仮想クロック尊重、Episode と同じ)。
+- 時刻の記録は必ず ``saiverse.clock.now()`` 経由 (仮想クロック尊重、Episode と同じ)。
 - DB access は ``manager.SessionLocal()`` → try/finally close の既存流儀。
-  ``open_episode`` の予約 tx に相乗りする記帳は :func:`record_edges` に
-  ``session=`` を渡す (episodes.py の session モードと同じ口)。
+  ``open_episode`` の予約 tx に便乗して書き込む場合は :func:`record_edges` に
+  ``session=`` を渡す (episodes.py の session モードと同じ呼び出し口)。
 
-W13 (体験の構造 工程(3)) のスコープは**器 + 範囲オープン時の機械的記帳**まで。
+W13 (体験の構造 工程(3)) のスコープは**テーブル構造 + 範囲オープン時の機械的記録**まで。
 継承チェーンに閉じた咀嚼生成 (§3.3 生成規律) や分岐・再生成 UI・メティス
-取り込みの配線は後続 wave。本モジュールはその前提となる記帳と探索の口を持つ。
+取り込みの配線は後続 wave。本モジュールはその前提となる記録と探索の API を提供する。
 """
 from __future__ import annotations
 
@@ -61,10 +61,10 @@ def _resolve_owned_episode_id(db: Session, persona_id: str, ref: str) -> str:
 
     :func:`saiverse.episodes._resolve_episode_id` は ``episode:N`` は persona 付きで
     照会するが、**UUID は形式検査だけで存在も所属も見ない**。継承エッジの参照先には
-    外部キーが無く、記帳の親参照は将来 (分岐再生成・並列統合・メティス取り込み) の
+    外部キーが無く、記録時の親参照は将来 (分岐再生成・並列統合・メティス取り込み) の
     呼び出し元から来る外部入力なので、別ペルソナや存在しない UUID をそのまま
-    自分の継承グラフへ焼き込む穴になる。両端をここで存在 + 所属まで検証して塞ぐ
-    (``episode:N`` 経路も冪等に通る二重確認)。
+    自分の継承グラフへ書き込んでしまう不備 (仕様の抜け漏れ) になる。両端をここで存在 + 所属まで検証して塞ぐ
+    (``episode:N`` 経路も再チェックしても安全 (冪等) な二重確認)。
     """
     episode_id = _resolve_episode_id(db, persona_id, ref)
     exists = (
@@ -81,7 +81,7 @@ def _resolve_owned_episode_id(db: Session, persona_id: str, ref: str) -> str:
 
 
 def _to_dict(edge: EpisodeInheritance) -> Dict[str, Any]:
-    """detached な dict に直列化する (ORM オブジェクトを外に出さない)。"""
+    """detached な dict に変換する (ORM オブジェクトを外に出さない)。"""
     try:
         meta = json.loads(edge.META_JSON) if edge.META_JSON else None
     except (TypeError, ValueError):
@@ -139,7 +139,7 @@ def _ancestor_ids(db: Session, persona_id: str, start: str) -> set:
     """``start`` から child→parent エッジを層無視で辿った**全**祖先 EPISODE_ID 集合。
 
     書き込み時の非巡回検査 (:func:`_insert_edges`) 用。session 内で flush 済みの
-    エッジも見えるので、同一バッチで先に刻んだ辺も反映される。層は問わない
+    エッジも見えるので、同一バッチで先に記録したエッジも反映される。層は問わない
     (どの層の組み合わせでも巡回は巡回 — DAG 不変条件はノードグラフ全体の性質)。
 
     深さ上限は置かない — 上限で打ち切ると 129 段先の祖先を見逃して循環を通す。
@@ -170,12 +170,12 @@ def _insert_edges(
     child_episode_id: str,
     predecessors: Sequence[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
-    """検証済み child + 正規化済み predecessors から重複を避けてエッジを刻む。
+    """検証済み child + 正規化済み predecessors から重複を避けてエッジを記録する。
 
     ``db`` に add/flush するだけで commit はしない (呼び出し元 tx が確定させる)。
     自己ループ (parent == child) と**多段の循環** (parent が child の子孫 =
     child が parent の祖先) は DAG 不変条件を破るので弾く (§3.3「継承 DAG」)。
-    同一 (子, 親, 層) の既存エッジは冪等に読み替え (再挿入しない)。
+    同一 (子, 親, 層) の既存エッジは再挿入せず既存分として扱う (冪等)。
     """
     now = _now_epoch()
     out: List[Dict[str, Any]] = []
@@ -196,7 +196,7 @@ def _insert_edges(
             )
         key = (parent_episode_id, layer)
         if key in seen_in_batch:
-            # 同一呼び出し内の重複指定は 1 本に畳む (最初を採用)。
+            # 同一呼び出し内の重複指定は 1 本にまとめる (最初を採用)。
             continue
         seen_in_batch.add(key)
 
@@ -243,7 +243,7 @@ def record_edges(
     *,
     session: Optional[Session] = None,
 ) -> List[Dict[str, Any]]:
-    """範囲ノード ``child_ref`` に継承エッジ (0..n 親) を機械的に刻む。
+    """範囲ノード ``child_ref`` に継承エッジ (0..n 親) を機械的に記録する。
 
     Args:
         child_ref: 継承する側 (新しく開いた範囲ノード) の ``episode:N`` / UUID。
@@ -252,11 +252,11 @@ def record_edges(
                "anchor_ref"?: ..., "origin"?: ..., "meta"?: {...}}``。
             空列なら何もせず空を返す (選択なし = 直列、エッジ 0 本)。
         session: 呼び出し元が開いている Session。指定した場合、本関数は
-            commit も close もしない (open_episode の予約 tx に相乗りする口)。
+            commit も close もしない (open_episode の予約 tx に便乗するための引数)。
             指定なしなら自前 Session で commit する。
 
     Returns:
-        刻んだ (または既存の) エッジ dict の列。
+        記録した (または既存の) エッジ dict の列。
 
     Raises:
         InheritanceError: 前駆指定が不正 / 自己ループ / 参照解決失敗。
@@ -365,7 +365,7 @@ def get_ancestors(
     experience_structure.md §3.3 の生成規律「咀嚼は継承チェーンに閉じる
     (文脈参照は継承祖先のみ)」の探索原始関数。``layer`` を指定するとその層の
     エッジだけを辿る (事実層だけの直系など)。**全**祖先を返す — 深さ上限は
-    置かない (打ち切ると継承チェーンの古い側を落とす)。循環 (壊れたデータの
+    置かない (打ち切ると継承チェーンの古い側を取りこぼす)。循環 (壊れたデータの
     異常系) は visited で止まり、ノード数有限で必ず停止する。決定論のため
     EPISODE_ID 昇順で返す。
     """

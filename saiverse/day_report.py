@@ -4,26 +4,26 @@
 として、ペルソナの一日 (時間割の予定と実績・セッションの成果物・欲求の動き・
 予算・就寝のふりかえり) を一枚の markdown で眺めて楽しめる「一日新聞」。
 
-情報源はすべて実在の記録 (接地原則):
+情報源はすべて実在の記録 (実データに基づく原則):
 
-- 時間割と実績: ``persona_day_plan.slots_json`` (status は発火機構が刻む)
-- 予算: ``persona_day_plan.meta_json`` の日次予算台帳 (実測消費)
+- 時間割と実績: ``persona_day_plan.slots_json`` (status は発火機構が記録する)
+- 予算: ``persona_day_plan.meta_json`` の日次予算記録 (実測消費)
 - セッションの成果: SAIMemory の committed ダイジェスト
   (``sea.work_session.DIGEST_TAG``) と、その metadata の成果物 ref。
   成果物名は Item テーブルから解決し ``saiverse://item/<id>/content`` を添える
-- 欲求の動き: 欲求として生まれた目的ノード (帳簿カラムを持つ行、P3c-0 desire
-  正規化) の帳簿カラム (生まれた/触れた/消えた/旅立った)
+- 欲求の動き: 欲求として生まれた目的ノード (状態遷移の記録カラムを持つ行、P3c-0 desire
+  正規化) の状態記録カラム (生まれた/触れた/消えた/旅立った)
 - 就寝のふりかえり: SAIMemory の ``judgment:day_close`` 記録の
   ``metadata.judgment.monologue`` (独白本文のみ。適用エコー行は載せない —
   同内容が plan meta 由来の節で再掲されるため) と
   plan meta (tomorrow_memo / day_theme / user_report_seeds)
 
 LLM は呼ばない (全節が決定論構築)。データの無い節は「(なし)」で埋め、
-穴を作らない。文言は客観 + 丁寧語。
+欠落を作らない。文言は客観 + 丁寧語。
 
 読ませ方 (2026-07-05 まはーフィードバック):
 
-- 節順序は「人の一日の読み物」を先に、システム的な帳簿を後に —
+- 節順序は「人の一日の読み物」を先に、システム的な記録データを後に —
   ヘッダ/テーマ → 時間割 → 就寝のふりかえり → セッションの成果 →
   やりたいことの動き → 予算 → 独白
 - 時間割テーブルは「時刻 | やること (ペルソナ自身が付けた表題) | 実績」が主役。
@@ -173,10 +173,10 @@ def _latest_day_close_monologue(manager: Any, persona_id: str) -> str:
     記録の content は「独白 + 適用エコー行 (（今日のふりかえりを記録した）等、
     judgment_finalize が連結)」の全文で、エコー行の中身は新聞自身が plan meta
     から再掲するため二重になる。metadata.judgment.monologue (finalize が独白を
-    分離して持たせる読み口) を優先し、それが無い旧記録のみ content 全文へ
+    分離して格納するフィールド) を優先し、それが無い旧記録のみ content 全文へ
     フォールバックする (旧データはクラッシュせず従来表示)。
 
-    NOTE: 判断記録のタイムスタンプは adapter 互換のため実時刻 (UTC) で刻まれる
+    NOTE: 判断記録のタイムスタンプは adapter 互換のため実時刻 (UTC) で記録される
     ことがあり、シム中は仮想日と一致しない。就寝判断は一日 1 回なので
     「最新 1 件」で当日分と見なす。
     """
@@ -234,7 +234,7 @@ def _list_all_desires(
     「消えたものも見る」ため stage を問わず ``desire_state IS NOT NULL``
     (欲求として生まれた行すべて) を引き、Python 側で
     created_at / last_touched_at / updated_at のいずれかが当日のものに絞る
-    (無限に増え続けるのを防ぐ — 就寝裁定 2026-07-11「載せるなら動きのあった
+    (無限に増え続けるのを防ぐ — 就寝判断の設計決定 2026-07-11「載せるなら動きのあった
     その日の一回だけ」)。
     """
     try:
@@ -537,7 +537,7 @@ def _section_curation_edits(
     persona: Any,
     since_epoch: int,
 ) -> List[str]:
-    """「棚の整理」節 — 前回の新聞生成時刻以降の編纂編集を集計する（裁定 (f)）。
+    """「棚の整理」節 — 前回の新聞生成時刻以降の Memopedia 整理・編集を集計する（設計決定 (f)）。
 
     PageEditHistory を edit_source でグルーピングする。
     日常の本文追記（edit_source='ai_conversation'）は
@@ -644,7 +644,7 @@ def generate_day_report(
 ) -> str:
     """ペルソナの一日レポート (markdown) を生成して返す。
 
-    実在の記録 (時間割・台帳・SAIMemory・Item) だけから決定論で構築する。
+    実在の記録 (時間割・DB 記録・SAIMemory・Item) だけから決定論で構築する。
     データの無い節は「(なし)」で埋める。
 
     Args:
@@ -669,7 +669,7 @@ def generate_day_report(
     desires = _list_all_desires(manager, persona_id, plan_date_str)
     monologue = _latest_day_close_monologue(manager, persona_id)
 
-    # 棚の整理節: 前回の新聞生成時刻以降の編纂編集を集計
+    # 棚の整理節: 前回の新聞生成時刻以降の Memopedia 整理・編集を集計
     persona = (getattr(manager, "personas", None) or {}).get(persona_id)
     if _last_generated_epoch is None:
         _last_generated_epoch = _get_last_generated_at(persona_id)
@@ -680,7 +680,7 @@ def generate_day_report(
     day_theme = (meta.get("day_theme") or "").strip() if isinstance(meta, dict) else ""
 
     # 節順序: 人の一日の読み物 (時間割 → 就寝のふりかえり) を先に、
-    # システム的な帳簿 (セッション → 欲求 → 予算 → 棚の整理 → 独白) を後に。
+    # システム的な記録データ (セッション → 欲求 → 予算 → 棚の整理 → 独白) を後に。
     parts: List[str] = [
         f"# {persona_name} の一日新聞 — {plan_date_str}",
         "",

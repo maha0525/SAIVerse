@@ -1,10 +1,10 @@
 # Intent Document: 動的状態同期（Dynamic State Sync）
 
-> **改訂注記 (2026-07-17、統合工事 §6-4/§6-7)**: 通知の意味論は [`beat_execution_context.md`](beat_execution_context.md) §3.3 が正典に置き換わった。本書の「A/B/C 状態モデル」「末尾通知」「キャッシュ保護」の骨格は生きているが、以下の3点は改訂済み:
+> **改訂注記 (2026-07-17、統合工事 §6-4/§6-7)**: 通知の意味論は [`beat_execution_context.md`](beat_execution_context.md) §3.3 が基準仕様 (正) に置き換わった。本書の「A/B/C 状態モデル」「末尾通知」「キャッシュ保護」の骨格は生きているが、以下の3点は改訂済み:
 >
 > 1. **通知は操作ラベル型 → 内容型** — 「〜が更新されました」でなく、head に入るときと同一の render 断片を内容ごと届ける (§3.3 不変条件4。本書の「想定フォーマット」例は旧世代の記述)
 > 2. **検知の主役は操作起点 push** — head を書き換えたツールが成功時に自分で通知を発行する (`sea/head_pipeline/notify.py`)。snapshot 差分検出 (B との比較) は「ツールを経由しない変化 (UI 編集・migration 等) を拾う backstop」に退いた。「差分検出は確実に行う」「C=B なら挿入しない」の不変条件は backstop 側にのみ適用される
-> 3. **配送は outbox (実行台帳) 経由** — 知覚バッファ flush 失敗での全消失 (S5) を配達保証で塞ぎ、B (last_notified) の前進は配送の durable 確定後 (S3)。B は (persona, model) の Session ごとに分離 (§3.1)
+> 3. **通知の送信は outbox (DB 記録 `execution_ledger`) 経由** — 知覚バッファ flush 失敗での全消失 (S5) を到達保証で塞ぎ、B (last_notified) の前進は通知送信の durable 確定後 (S3)。B は (persona, model) の Session ごとに分離 (§3.1)
 
 ## 概要
 
@@ -64,7 +64,7 @@ SAIVerse世界の各状態について、以下の3つを管理する。
 - アイテム「青いノート」(b:3) が追加されました
 ```
 
-複数の変化は1つのメッセージにまとめて挿入することでノイズを減らす。まとめるのは**メッセージ単位** (同一 Pulse で消費される知覚は 1 メッセージ) であって、見出しは出来事 1 件ごとに付く — 上の例のように複数の出来事を 1 つの `[システム通知]` の下へ箇条書きで並べる形は退役した (一出来事一ラベル、2026-09-07。[issues/archive/perception_event_boundaries_unclear.md](../issues/archive/perception_event_boundaries_unclear.md) の裁定)。
+複数の変化は1つのメッセージにまとめて挿入することでノイズを減らす。まとめるのは**メッセージ単位** (同一 Pulse で消費される知覚は 1 メッセージ) であって、見出しは出来事 1 件ごとに付く — 上の例のように複数の出来事を 1 つの `[システム通知]` の下へ箇条書きで並べる形は退役した (一出来事一ラベル、2026-09-07。[issues/archive/perception_event_boundaries_unclear.md](../issues/archive/perception_event_boundaries_unclear.md) の設計決定)。
 
 ※ head 表示物 (コア記憶・机・生きる目的・Memopedia 目次) の変化は上記のようなラベルでなく、**render 断片を内容ごと**届ける (冒頭の改訂注記 1 / beat_execution_context.md §3.3)。ラベル型が残るのは Building の入退室・アイテム等の world イベントのみ。
 
@@ -169,7 +169,7 @@ Metabolism処理に以下のフックを追加する：
 - **B = A + Σが常に成立するように管理する**: イベントメッセージの挿入と飛ばしが発生しないよう、差分検出は確実に行う
 - **同一変化の重複通知禁止**: C = B の場合はイベントメッセージを挿入しない
 
-※ 上記2つの不変条件は **backstop (snapshot 差分検出) 経路にのみ適用** — head 表示物の操作は操作起点 push (判定なし常時通知) が主役になった (冒頭の改訂注記 2)。B の前進は配送の durable 確定後 (S3)、B は (persona, model) ごとに分離。
+※ 上記2つの不変条件は **backstop (snapshot 差分検出) 経路にのみ適用** — head 表示物の操作は操作起点 push (判定なし常時通知) が主役になった (冒頭の改訂注記 2)。B の前進は通知送信の durable 確定後 (S3)、B は (persona, model) ごとに分離。
 
 ---
 

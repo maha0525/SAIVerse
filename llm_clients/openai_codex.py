@@ -344,7 +344,7 @@ class OpenAICodexClient(LLMClient):
 
         _build_body は ``self._params["max_output_tokens"]`` (モデル設定の
         ``parameters`` の既定値とペルソナの上書き) だけを載せ、per-call の
-        ``max_output_tokens`` は受け取らない (generate の ``**_`` が落とす)。
+        ``max_output_tokens`` は受け取らない (generate の ``**_`` で無視する)。
         """
         return positive_token_count(self._params.get("max_output_tokens"))
 
@@ -1459,7 +1459,7 @@ class OpenAICodexClient(LLMClient):
                   流した本文の並び。結合が text と一致しないときは None)
 
         Codex 系 (GPT-5.3-Codex 以降) は 1 回の応答を複数の出力メッセージ
-        (commentary / final_answer など) に分けて返すことがある。境目を潰して
+        (commentary / final_answer など) に分けて返すことがある。区切りを入れずに
         連結すると、2 つ目のメッセージ先頭の ``/spell`` が前の文の直後に
         くっつき、スペルの行頭判定 (``^/spell``) に掛からなくなる。そのため
         メッセージの境目には改行を差し、ストリームで流す形と集約テキスト
@@ -1490,8 +1490,8 @@ class OpenAICodexClient(LLMClient):
         # delta」の先頭位置。メッセージ境界だけでなく done のたびに進める —
         # 同一メッセージ内で part ごとに done が来る形で本文を二重計上しないため。
         delta_consumed = 0
-        # item_id を持たない done を区別する鍵。message item が added されるたびに
-        # 進むので、id 欠落でも別メッセージが同じ鍵へ融合しない。
+        # item_id を持たない done を区別するキー。message item が added されるたびに
+        # 進むので、id 欠落でも別メッセージが同じキーに統合されない。
         message_index = 0
         # 直近の可視 delta の item_id (メッセージ境界の第二の信号)。
         last_delta_item_id = ""
@@ -1671,7 +1671,7 @@ class OpenAICodexClient(LLMClient):
                 safe_error = redact_secrets(str(error), getattr(resp, _SENT_TOKEN_ATTR, None))[:1000]
                 raise RuntimeError(f"Codex response failed: {safe_error}")
 
-        # ストリームへ流した結合が正典 (SEA 側は chunk の結合を text として使う)。
+        # ストリームへ流した結合が基準 (正) (SEA 側は chunk の結合を text として使う)。
         # done が一部のメッセージで欠けても、流れた本文は捨てない。done /
         # completed からの復元を final_text に使うのは delta が一切流れなかった
         # 応答のときだけで、その場合はここで一度だけ流して不変条件を保つ。

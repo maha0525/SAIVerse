@@ -1,19 +1,19 @@
-"""Memory weave 系ジョブ (Chronicle / Track Chronicle / 編纂) の LLM 解決。
+"""Memory weave 系ジョブ (Chronicle / Track Chronicle / Memopedia 整理 (curation)) の LLM 解決。
 
 解決チェーンはここの 1 本に固定する:
 
     persona.memory_weave_model → env MEMORY_WEAVE_MODEL → BUILTIN_DEFAULT_LITE_MODEL
 
-背景 (2026-07-18): 編纂 (sai_memory/curation_ops.py) が独自解決を持ち、
+背景 (2026-07-18): Memopedia 整理 (curation、sai_memory/curation_ops.py) が独自解決を持ち、
 存在しない ``persona.LIGHTWEIGHT_MODEL`` (実属性は小文字 ``lightweight_model``)
-を getattr していたため、ペルソナ設定が常に素通りしてグローバル既定の
+を getattr していたため、ペルソナ設定が常に適用されないまま通過してグローバル既定の
 軽量モデルへ貫通していた。weave 級の記憶仕事のモデル解決は必ずここを通し、
 呼び出し側に解決ロジックを複製しないこと。
 
 再発防止の設計:
 
 - ペルソナ側の属性が **存在しない** 場合 (属性名の変更・不完全なスタブ) は
-  黙って fallback せず WARNING で対象の型名ごと報告する。
+  サイレントにフォールバックせず WARNING で対象の型名ごと報告する。
 - 解決結果は出所 (persona / env / builtin) 付きで必ず INFO ログに残す —
   「どのモデルで走ったか」がログから常に再構成できるようにする。
 """
@@ -33,7 +33,7 @@ def resolve_memory_weave_model(persona: Any) -> Tuple[str, str]:
     """weave 用モデル名を解決して ``(model_name, source)`` を返す。
 
     ``persona`` が ``memory_weave_model`` 属性を持たない場合 (スタブ・
-    属性名の変更) は WARNING を出してグローバル設定へ進む — 黙って
+    属性名の変更) は WARNING を出してグローバル設定へ進む — サイレントに
     None 扱いにしない。
     """
     model_name = None

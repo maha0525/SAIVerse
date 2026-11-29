@@ -107,7 +107,7 @@ def _collect_attachment_state(
     exempt_indices: Set[int] = set()
     # 画像を実際に埋め込むメッセージ (_build_anthropic_content_blocks と同じ判定:
     # 画像対応のモデルの user。host は _prepare_anthropic_messages で user になる)。
-    # バイトの非常弁はこの画像だけを数える。
+    # バイト上限のフォールバックはこの画像だけを数える。
     embeddable_indices: Set[int] = set()
 
     for idx, msg in enumerate(messages):

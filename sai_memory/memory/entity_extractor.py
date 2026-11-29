@@ -9,12 +9,12 @@ The extracted entities are directly reflected in Memopedia:
 - New entities get a new page created
 - Existing entities get notes appended to their page
 
-同じ LLM コールにもう一つ別の仕事が相乗りする (想起用タグ、B2 欄):
+同じ LLM コールで別の処理も同時に実行される (想起用タグ、B2 欄):
 ``involved_entities`` = 「この範囲が関与した既存ページの列挙。新情報が無くても、
 その対象のための調べ物・作業を含む」。抽出 (新知識) とタグ付け (関与) は
-**同じ継ぎ目に乗る別の仕事**で、生成後にタイトル → page_id の解決層を挟んでから
-``chunk_page_edges`` の辺として記帳する。
-正典: docs/intent/persona_cognition/recall_tags_and_track_reduction.md §9.3 /
+**同じタイミングで行う別の処理**で、生成後にタイトル → page_id の解決層を挟んでから
+``chunk_page_edges`` の辺として書き込む。
+基準仕様: docs/intent/persona_cognition/recall_tags_and_track_reduction.md §9.3 /
 docs/intent/autonomous_behavior_v3.md §13.6「B2 欄と辺の格納」。
 """
 
@@ -44,9 +44,9 @@ class ExtractionFailed(RuntimeError):
     """抽出そのものが成立しなかった（LLM 障害・空応答・スキーマ違反）。
 
     「何も抽出するものが無かった」（正常な ``entities: []``）とは別物。前者は
-    依存の障害なので付箋に貼って拾い直す対象、後者は成功した結果。両方を空
-    リストで返していたため、LLM が落ちた回も「成功」として付箋が剥がされて
-    いた（Sol レビュー 2026-08-06 F1）。
+    依存の障害なので失敗時の再試行キュー (backlog) に入れて再試行する対象、後者は
+    成功した結果。両方を空リストで返していたため、LLM が落ちた回も「成功」として
+    再試行キューから削除されていた（Sol レビュー 2026-08-06 F1）。
     """
 
 # Valid Memopedia categories (レジストリから生成 — ハードコード禁止)
@@ -99,7 +99,7 @@ class EntityExtractionResult:
     notes_appended: int
     #: 同じ出所・同じ文が既にあったので作らなかった数。0 でない回は
     #: 「増えなかった」ことが呼び出し元から見えるようにする —— 重複検査が
-    #: 黙って落としているように見せない (Codex 五巡 #2)
+    #: サイレントに破棄しているように見せない (Codex 五巡 #2)
     notes_deduped: int = 0
 
 
@@ -253,7 +253,7 @@ def _format_messages(messages: List[Message]) -> str:
     """Format messages for the extraction prompt.
 
     本文は**全文**を送る — あらすじの材料 (generator.material_text_for) のように
-    長い機構名義の行を一行に縮めることはしない。費用の見積もりはこの組み立てと
+    長い機構名義の行を一行に短縮することはしない。費用の見積もりはこの組み立てと
     同じ字数を数える (:func:`extraction_input_chars`)。
     """
     lines: List[str] = []
@@ -278,7 +278,7 @@ def extraction_input_chars(messages: Sequence[Message]) -> int:
 
 
 def extraction_line_chars(role: str, content: str) -> int:
-    """Message を持たない見積もり (提示 payload から数える末尾の畳み) 用の 1 行分。
+    """Message を持たない見積もり (提示 payload から数える末尾の圧縮) 用の 1 行分。
 
     :func:`_format_messages` と同じ組み立てで、時刻は実表記の字数、行の区切りを
     含めて数える。空の本文は送られないので 0。
@@ -298,14 +298,14 @@ def _parse_extraction_response(response: str) -> ExtractionOutput:
     Raises:
         ExtractionFailed: JSON として読めない／期待した形をしていない応答。
             「抽出ゼロ」と区別できないまま空リストを返すと、失敗が成功として
-            付箋から剥がれる。
+            再試行キュー (backlog) から削除される。
 
     Note:
         ``involved_entities`` (B2 欄) の欠落や型不正は :class:`ExtractionFailed`
         にしない —— 抽出 (新知識) はそれ自体が成立しており、落ちた回をまるごと
         やり直させるほうが害が大きい。取りこぼしたタグは後から全記憶を走査して
-        遡及できる (recall_tags §9.3 の保険) が、知識は拾い直しに失敗すれば
-        永久に落ちる。非対称なのはこの理由による。
+        遡及できる (recall_tags §9.3 の保険) が、知識は再試行に失敗すれば
+        永久に失われる。非対称なのはこの理由による。
     """
     if not response:
         raise ExtractionFailed("entity extraction returned an empty response")
@@ -341,7 +341,7 @@ def _parse_extraction_response(response: str) -> ExtractionOutput:
         )
     if not isinstance(entities_raw, list):
         # null や辞書は「抽出ゼロ」ではない。空リストへ読み替えると、壊れた応答が
-        # 成功として付箋から剥がれる。
+        # 成功として再試行キュー (backlog) から削除される。
         raise ExtractionFailed(
             f"entity extraction 'entities' is not a list: {type(entities_raw).__name__}"
         )
@@ -355,7 +355,7 @@ def _parse_extraction_response(response: str) -> ExtractionOutput:
         name = _text_field(item, "name")
         if not name:
             # 名前のない項目はページの置き場所が決まらない。応答全体を捨てるほど
-            # ではないので飛ばすが、黙って落とさない。
+            # ではないので飛ばすが、サイレントに破棄しない。
             LOGGER.warning(
                 "Entity extraction: skipped an entity without a name: %s",
                 str(item)[:200],
@@ -394,7 +394,7 @@ def _parse_involved_titles(raw: Any) -> List[str]:
     """
     if raw is None:
         # 欄が無い応答 (旧プロンプトのモデル・欄を無視したモデル)。抽出は成立
-        # しているので黙って通す —— 毎チャンク WARNING を出しても打つ手がない
+        # しているので警告を出さずにそのまま通す —— 毎チャンク WARNING を出しても打つ手がない
         return []
     if isinstance(raw, str):
         # 1 件だけを素の文字列で返すモデルがいる (notes と同じ癖)。一文字ずつ
@@ -449,7 +449,7 @@ def _format_page_list(memopedia) -> str:
         tree = memopedia.get_tree()
     except Exception:
         # 一覧を渡せないと「既存ページを知らない」抽出になり、同名ページが
-        # 増えやすくなる。抽出自体は続けるが、黙って落とさない。
+        # 増えやすくなる。抽出自体は続けるが、サイレントに無視しない。
         LOGGER.warning(
             "Failed to list existing Memopedia pages for the extraction prompt",
             exc_info=True,
@@ -498,7 +498,8 @@ def extract_entities_and_involvement(
 
     Raises:
         ExtractionFailed: LLM 呼び出しの失敗・空応答・読めない応答。呼び出し元
-            （executor / bands）が付箋に貼り、次の Metabolism が拾い直す。
+            （executor / bands）が失敗時の再試行キュー (backlog) に登録し、
+            次の Metabolism で再試行する。
     """
     if not messages:
         return ExtractionOutput()
@@ -557,7 +558,7 @@ def extract_entities(
 
     Memopedia の作り直しなど、Chronicle のチャンクに紐づかない呼び出し元が使う
     ——辺を張る先 (チャンクのページ id) が無い経路では、関与の列挙を受け取っても
-    記帳できないため。
+    記録できないため。
     """
     return extract_entities_and_involvement(
         client, messages,
@@ -587,8 +588,8 @@ def reflect_to_memopedia(
     reserved for manual edits).
 
     適用は :meth:`Memopedia.apply_entity_notes` に任せる——探す・作る・書くを
-    ばらばらに実行すると、途中で落ちたときに Fragment だけが残り、拾い直しが
-    同じ知識を新しい UUID でもう一度挿す（Sol レビュー 2026-08-06 F3）。
+    ばらばらに実行すると、途中で落ちたときに Fragment だけが残り、再試行時に
+    同じ知識を新しい UUID で再度挿入してしまう（Sol レビュー 2026-08-06 F3）。
 
     Args:
         entities: Extracted entities from extract_entities().
@@ -642,12 +643,12 @@ def reflect_to_memopedia(
 
 
 # ---------------------------------------------------------------------------
-# 想起用タグ (B2 欄) — タイトル → page_id の解決と、辺の記帳
+# 想起用タグ (B2 欄) — タイトル → page_id の解決と、辺の書き込み
 #
 # 生成時点の involved_entities はただの文字列で、表記ゆれを含みうる (粒度実験で
 # 2 回実演された: 自由語彙の半角化 / 閉語彙でも周辺文脈の表記に引きずられる)。
 # 指し先を実体ページに限り自由語を許さないため、ここで既存ページのタイトルと
-# 照合して page_id へ落とす層を挟む (recall_tags §9.3)。
+# 照合して page_id へ変換する層を挟む (recall_tags §9.3)。
 # ---------------------------------------------------------------------------
 
 
@@ -657,16 +658,16 @@ def _resolve_involved_page_ids(memopedia, titles: List[str]) -> List[str]:
     照合の厳密さは既存の抽出経路に合わせる —— :meth:`Memopedia.apply_entity_notes`
     が同名ページを探すのも ``find_page_by_title`` の完全一致で、こちらだけ曖昧に
     寄せると「ページは新規作成されたのにタグは別のページへ張られる」がありうる。
-    前後の空白は :func:`_parse_involved_titles` が既に落としている。
+    前後の空白は :func:`_parse_involved_titles` が既に除去している。
 
     解決できなかったタイトルは**その 1 件だけ**捨てて WARNING に残す。タグは選別
     ではなく遡りの材料で、取りこぼしは後から全記憶を走査して遡及できる
-    (recall_tags §9.3) —— 逆に曖昧照合で誤ったページへ張った辺は、遡りを毒する。
+    (recall_tags §9.3) —— 逆に曖昧照合で誤ったページへ張った辺は、遡りを汚染する。
 
     Raises:
         Exception: ページの読み取り自体が失敗したときは、そのまま外へ出す。
             「読めなかった」を「無かった」と同じ扱いにすると、DB が壊れている
-            回に**タグが 1 件も無い正常な回**の顔で通り過ぎる。
+            回に**タグが 1 件も無い正常な回**扱いになって素通りしてしまう。
     """
     resolved: List[str] = []
     seen = set()
@@ -701,9 +702,9 @@ def _page_still_exists(conn, page_id: str) -> bool:
     """そのページ行がまだ在るか (辺の INSERT と同じトランザクションで呼ぶ)。
 
     ⚠ **論理削除 (``is_deleted=1``) は「在る」と数える。** 行は残り復元もされうる
-    ので、辺の指し先としては生きている —— 物理削除する側だけが辺を落とす、という
-    :func:`~sai_memory.memory.recall_edges.delete_chunk_page_edges` の配線と同じ
-    線引きを保つ。ここで論理削除を落とすと、復元されたページの辺だけが失われる。
+    ので、辺の指し先としては生きている —— 物理削除する側だけが辺を削除する、という
+    :func:`~sai_memory.memory.recall_edges.delete_chunk_page_edges` の設計と同じ
+    線引きを保つ。ここで論理削除を除外すると、復元されたページの辺だけが失われる。
 
     テーブルがまだ無い DB (Memopedia を一度も使っていない) では「在る」を返す —
     存在を否定できないので辺を捨てない。捨てて困るのは、後から実体が現れたとき
@@ -728,15 +729,15 @@ def _record_involvement_edges(
     db_lock: Optional[Any] = None,
     precondition: Optional[Callable[[], None]] = None,
 ) -> int:
-    """解決済みのページ id をチャンクとの辺として記帳する。新しく張れた本数を返す。
+    """解決済みのページ id をチャンクとの辺として記録する。新しく張れた本数を返す。
 
     書き込みは冪等 (:func:`~sai_memory.memory.recall_edges.add_chunk_page_edge`)
-    なので、拾い直しで同じ抽出をもう一度走らせても辺は重ならない。
-    失敗は握り潰さない —— 呼び出し元 (executor / bands) が付箋に貼り、次の
-    Metabolism が抽出ごと拾い直す。
+    なので、再試行で同じ抽出をもう一度走らせても辺は重複しない。
+    失敗は握りつぶさない —— 呼び出し元 (executor / bands) が失敗時の再試行キュー
+    (backlog) に登録し、次の Metabolism で抽出ごと再試行する。
 
-    ``precondition`` (「いま書いてよい状態か」の検査) は**錠前を保持したまま、
-    INSERT と同じトランザクションの中**で呼ぶ。検査だけ別の錠・別の commit で
+    ``precondition`` (「いま書いてよい状態か」の検査) は**ロックを保持したまま、
+    INSERT と同じトランザクションの中**で呼ぶ。検査だけ別のロック・別の commit で
     行うと、検査を通ってから INSERT が届くまでの隙に別の実行が取り置きを進め、
     失効した実行の辺が確定してしまう (Codex レビュー 2026-08-21 #1)。
     Memopedia 側 (:meth:`Memopedia.apply_entity_notes`) が同じ形をしているのに、
@@ -746,7 +747,7 @@ def _record_involvement_edges(
         return 0
     created = 0
     # 錠前は「渡されなければ配り所から引く」(sai_memory.db_locks) —— 検査と
-    # INSERT を、同じ DB を触る他の書き手と同じ錠前の下で直列化する。
+    # INSERT を、同じ DB を触る他の書き手と同じ錠前の下で排他制御（直列実行）する。
     # BEGIN IMMEDIATE は別プロセスとの競合しか止めない (db_locks の docstring)。
     if db_lock is None:
         from sai_memory.db_locks import lock_for
@@ -763,15 +764,15 @@ def _record_involvement_edges(
                 if page_id == chronicle_page_id:
                     # チャンク自身への辺。指し先を実体ページのカテゴリに絞って
                     # いる限り起きないが、起きたなら解決層かページのカテゴリが
-                    # 壊れている —— 黙って捨てず声を出す
+                    # 壊れている —— サイレントに無視せず通知する
                     LOGGER.warning(
                         "[recall-tags] chronicle=%s が自分自身を指しています — "
                         "辺は張りません", chronicle_page_id[:12],
                     )
                     continue
                 if not _page_still_exists(conn, page_id):
-                    # タイトルの解決は錠前の外で済ませてある。その後 INSERT が
-                    # 届くまでの隙に、別の書き手がそのページを物理削除できる
+                    # タイトルの解決はロックの外で済ませてある。その後 INSERT が
+                    # 届くまでの隙に、別の書き込み処理がそのページを物理削除できる
                     # (Memopedia の削除・Chronicle の再生成・修復スクリプト)。
                     # 消えた先へ張ると、削除側の後始末はもう済んでいるので誰も
                     # 拾わない孤児になる。指し先の存在は INSERT と同じ
@@ -826,7 +827,7 @@ def record_involvement(
     if not involved_titles:
         return 0
     if not chronicle_page_id:
-        # 辺を張る先が無い。タグは生成されたのに落とすので、黙って捨てない
+        # 辺を張る先が無い。タグは生成されたのに除外することになるため、サイレントに破棄しない
         LOGGER.warning(
             "[recall-tags] 関与 %d 件を記帳できません — このチャンクの Chronicle "
             "ページ id が渡されていないため、辺を張る先がありません",
@@ -862,8 +863,8 @@ def extract_and_reflect(
     Convenience function that combines extract_entities_and_involvement() +
     reflect_to_memopedia() + record_involvement().
 
-    同じ LLM コールに乗る二つ目の仕事 (想起用タグ) もここで着地する: B2 欄の
-    タイトルを既存ページの id へ解決し、``chunk_page_edges`` へ辺として記帳する。
+    同じ LLM コールで処理する二つ目の役割 (想起用タグ) もここで反映する: B2 欄の
+    タイトルを既存ページの id へ解決し、``chunk_page_edges`` へ辺として書き込む。
     **新知識がゼロでも辺は書く** —— 関与は新情報の有無と別だから (§9.3)。
 
     Args:
@@ -876,13 +877,13 @@ def extract_and_reflect(
             想起用タグの辺ではチャンク側のページ id としても使う
             (:func:`record_involvement` 参照 — 同じ id である理由もそちら)。
         db_lock: SAIMemoryAdapter の ``_db_lock``。省いても Memopedia は DB
-            ファイルの錠前を配り所から取る (``sai_memory.db_locks``) ので同じ
-            ものになる —— 渡すのは、付箋の書き込みなど Memopedia を通らない
-            経路でも同じ錠前を使うため
+            ファイルのロックを管理モジュール (``sai_memory.db_locks``) から取得する
+            ので同じものになる —— 渡すのは、再試行キュー (backlog) の書き込みなど
+            Memopedia を通らない経路でも同じロックを使うため
             (docs/issues/memopedia_writers_bypass_adapter_lock.md)。
         precondition: 書き込みの直前 (トランザクションの中) で呼ばれる検査。
             例外を投げれば何も書かれない。**Memopedia への反映
-            (:func:`reflect_to_memopedia`) と辺の記帳
+            (:func:`reflect_to_memopedia`) と辺の書き込み
             (:func:`record_involvement`) の両方**で、それぞれの書き込みと同じ
             トランザクションの中から呼ばれる。
 
@@ -893,8 +894,8 @@ def extract_and_reflect(
         ExtractionFailed: 抽出が成立しなかった
             (:func:`extract_entities_and_involvement` 参照)。
         Exception: ページの読み取りや辺の書き込みが失敗したときはそのまま外へ
-            出す —— 握り潰して空成功にすると、呼び出し元が付箋を貼れず、この回の
-            関与は誰にも拾い直されない。
+            出す —— 握りつぶして空の成功扱いにすると、呼び出し元が再試行キュー
+            (backlog) に登録できず、この回の関与が再試行されないまま失われる。
     """
     from sai_memory.memopedia import Memopedia
     # テーブルの用意は Memopedia のコンストラクタが**ロックの内側で**行う。
@@ -915,9 +916,9 @@ def extract_and_reflect(
         and not output.entities
         and not output.involved_titles
     ):
-        # 何も書くものが無かった回。reflect も辺の記帳も走らないので、検査が
-        # 一度も通らない —— 取り置きを取り戻された実行が「拾い直した」顔で
-        # 成功を返さないよう、ここで一度だけ通す
+        # 何も書くものが無かった回。reflect も辺の書き込みも走らないので、検査が
+        # 一度も通らない —— 取り置きを取り戻された実行が「再試行に成功した」
+        # 扱いで成功を返さないよう、ここで一度だけ通す
         precondition()
 
     results: List[EntityExtractionResult] = []
@@ -930,7 +931,7 @@ def extract_and_reflect(
             precondition=precondition,
         )
 
-    # 辺の記帳は Memopedia への反映の**後**。この回に新しく作られたページも
+    # 辺の書き込みは Memopedia への反映の**後**。この回に新しく作られたページも
     # 関与の指し先になれる (関与しているのは事実で、ページの新旧は関係ない)。
     #
     # 新知識ゼロでも関与は起きる (「新情報が無くても、その対象のための調べ物・
@@ -947,32 +948,32 @@ def extract_and_reflect(
 
 
 # ---------------------------------------------------------------------------
-# 抽出失敗の付箋 (backlog)
+# 抽出失敗の再試行キュー (backlog)
 #
 # 抽出が発火するのは「そのチャンクが Chronicle として確定する瞬間」の一度きりで、
-# 確定済みチャンクは再実行で冪等スキップされる — 失敗した抽出には二度と番が
-# 回ってこない。だから失敗した entry id をここに貼っておき、次の Metabolism の
-# 頭で source_ids からメッセージを読み直して拾い直す (まはー裁定 2026-08-06、
-# docs/issues/memopedia_writers_bypass_adapter_lock.md)。
+# 確定済みチャンクは再実行時にスキップされる (冪等) — 失敗した抽出には二度と番が
+# 回ってこない。だから失敗した entry id をここに登録しておき、次の Metabolism の
+# 先頭で source_ids からメッセージを読み直して再試行する (まはーの設計決定
+# 2026-08-06、docs/issues/memopedia_writers_bypass_adapter_lock.md)。
 # ---------------------------------------------------------------------------
 
-#: 拾い直しの上限。壊れたデータで毎晩 LLM 課金し続けないための天井。
-#: 超えた付箋は剥がさず残す (黙って諦めない) — retry は WARN でスキップする。
+#: 再試行の上限。壊れたデータで毎晩 LLM 課金し続けないための上限設定。
+#: 上限を超えた項目は再試行キュー (backlog) から削除せず残す (サイレントに破棄しない) — retry は WARN でスキップする。
 MAX_EXTRACTION_RETRIES = 3
 
-#: 取り置き (in_progress) を放置とみなす時間。拾い直しの途中でプロセスが落ちると
-#: 取り置きのまま残り、そのままでは二度と番が回らない。拾い直し 1 枚は LLM 1 回
+#: 取り置き (in_progress) を放置とみなす時間。再試行の途中でプロセスが落ちると
+#: 取り置きのまま残り、そのままでは二度と番が回らない。再試行 1 件につき LLM 1 回
 #: なので、これを超えて掛かることはない。
 #:
 #: ⚠ 取り戻しは**先の実行を止めない**。死んだと見なした側が実際には生きていて
-#: 1 時間後に戻ってきた場合、両方が抽出を実行しうる (付箋の DELETE / UPDATE は
-#: 版で弾かれるが、LLM コールと Memopedia への書き込みは弾かれない)。同じ内容
-#: なら :func:`~sai_memory.memopedia.storage.fragment_exists` の重複検査が受け
-#: 止める。取り戻しは WARN で必ず記録する。
+#: 1 時間後に戻ってきた場合、両方が抽出を実行しうる (再試行キュー (backlog) の
+#: DELETE / UPDATE は版で弾かれるが、LLM コールと Memopedia への書き込みは
+#: 弾かれない)。同じ内容なら :func:`~sai_memory.memopedia.storage.fragment_exists`
+#: の重複検査が受け止める。取り戻しは WARN で必ず記録する。
 STALE_CLAIM_SECONDS = 3600
 
-#: 拾い直しの対象になる付箋の条件。取り置き中の付箋は他所が処理中なので飛ばすが、
-#: 放置された取り置きは取り戻す。パラメータは (max_retries, 放置とみなす時刻)。
+#: 再試行の対象になるキュー項目 (backlog) の条件。取り置き中の項目は他処理が
+#: 実行中なので飛ばすが、放置された取り置きは取り戻す。パラメータは (max_retries, 放置とみなす時刻)。
 _CLAIMABLE_WHERE = (
     "attempts <= ? AND ("
     "  state = 'pending'"
@@ -994,7 +995,7 @@ def init_extraction_backlog_table(conn: sqlite3.Connection) -> None:
         )
         """
     )
-    # 先行版 (2026-08-06) の付箋には state / version / claimed_at が無い。
+    # 先行版 (2026-08-06) の再試行キュー (backlog) には state / version / claimed_at が無い。
     existing = {row[1] for row in conn.execute(
         "PRAGMA table_info(entity_extraction_backlog)"
     )}
@@ -1016,11 +1017,11 @@ def record_extraction_failure(
     *,
     db_lock: Optional[Any] = None,
 ) -> None:
-    """抽出の失敗を付箋に貼る (既にあれば失敗回数を重ねる)。
+    """抽出の失敗を再試行キュー (backlog) に登録する (既にあれば失敗回数を重ねる)。
 
-    版 (``version``) を必ず進める。拾い直し中の付箋にこれが重なったとき、
-    先に取り置いた側の「成功したから剥がす」が版のずれで空振りし、**後から
-    来た新しい失敗が消されない**（Sol レビュー 2026-08-06 F2）。
+    版 (``version``) を必ず進める。再試行中のキュー項目にこれが重なったとき、
+    先に取り置いた側の「成功したから削除する」処理が版のずれで対象なし (no-op)
+    になり、**後から来た新しい失敗が消されない**（Sol レビュー 2026-08-06 F2）。
     """
     with (db_lock or nullcontext()):
         init_extraction_backlog_table(conn)
@@ -1042,16 +1043,16 @@ def count_extraction_backlog(
     max_retries: int = MAX_EXTRACTION_RETRIES,
     db_lock: Optional[Any] = None,
 ) -> Dict[str, int]:
-    """付箋の枚数を数える。
+    """再試行キュー (backlog) の件数を数える。
 
-    Metabolism の頭で「拾い直しに入るか」「止まっていることを知らせるか」を
+    Metabolism の先頭で「再試行を実行するか」「止まっていることを知らせるか」を
     決めるのに使う。
 
     Returns:
-        ``{"claimable": n, "total": n}``。``claimable`` は**いま拾い直せる**枚数
-        (上限超え・他所が処理中のものを除く)。0 なら LLM クライアントを用意する
-        必要もない。``total`` は残っている付箋の全部で、上限超えで止まっている
-        ものも含む —— claimable だけを見ると「上限で止まったまま永久に残る付箋」
+        ``{"claimable": n, "total": n}``。``claimable`` は**いま再試行できる**件数
+        (上限超え・他処理が実行中のものを除く)。0 なら LLM クライアントを用意する
+        必要もない。``total`` は残っているキュー項目の全件数で、上限超えで止まっている
+        ものも含む —— claimable だけを見ると「上限で止まったまま永久に残る項目」
         が 0 件に見えて、運用側から消える (Codex 四巡 #4)。
     """
     with (db_lock or nullcontext()):
@@ -1078,10 +1079,10 @@ def _claim_backlog_entry(
     db_lock: Optional[Any] = None,
     was_in_progress: bool = False,
 ) -> bool:
-    """付箋 1 枚を取り置く。読んだときの版と一致したときだけ成立する。
+    """再試行キュー (backlog) の項目 1 件を取り置く。読んだときの版と一致したときだけ成立する。
 
     **取り置きの成立と同時に回数を数える。** 失敗したときだけ数えていると、
-    処理の途中でプロセスが落ちた付箋は回数が増えないまま毎時間取り戻され、
+    処理の途中でプロセスが落ちた項目は回数が増えないまま毎時間取り戻され、
     上限 (``max_retries``) が効かずに LLM を呼び続ける (Codex 二巡 #2)。
     """
     now = int(time.time())
@@ -1116,9 +1117,9 @@ class ClaimLost(RuntimeError):
 def _still_ours(
     conn: sqlite3.Connection, entry_id: str, version: int,
 ) -> Callable[[], None]:
-    """「この付箋の取り置きがまだ自分のものか」を確かめる検査を作る。
+    """「この再試行キュー (backlog) 項目の取り置きがまだ自分のものか」を確かめる検査を作る。
 
-    時間の掛かった拾い直しは、戻ってきたときには取り置きを取り戻されている
+    時間の掛かった再試行は、戻ってきたときには取り置きを取り戻されている
     ことがある (:data:`STALE_CLAIM_SECONDS`)。版の検査を**書き込みと同じ
     トランザクションの中**で行い、自分のものでなければ書かせない —— 後片付け
     の版検査だけでは、確定してしまった書き込みは戻せない (Codex 三巡 #1)。
@@ -1128,7 +1129,7 @@ def _still_ours(
             "SELECT version FROM entity_extraction_backlog WHERE entry_id = ?",
             (entry_id,),
         ).fetchone()
-        # 行が消えている = 別の実行が成功して剥がした後。これも自分の番ではない。
+        # 行が消えている = 別の実行が成功してキューから削除した後。これも自分の番ではない。
         if row is None or row[0] != version:
             raise ClaimLost(
                 f"backlog claim for {entry_id[:8]} is no longer ours "
@@ -1145,17 +1146,17 @@ def _release_backlog_entry(
     outcome: str,
     db_lock: Optional[Any] = None,
 ) -> bool:
-    """取り置いた付箋を片づける。版が一致しなければ何もしない。
+    """取り置いた再試行キュー (backlog) 項目を後処理する。版が一致しなければ何もしない。
 
-    版が動いているのは「拾い直している間に新しい失敗が上書きした」場合で、
-    そのときは剥がしても状態を戻してもいけない（新しい失敗を消してしまう）。
+    版が動いているのは「再試行している間に新しい失敗が上書きした」場合で、
+    そのときは削除しても状態を戻してもいけない（新しい失敗を消してしまう）。
 
     回数 (``attempts``) はここでは触らない —— 取り置きの成立と同時に数えて
     いる (:func:`_claim_backlog_entry`)。
 
     Args:
-        outcome: ``"recovered"`` (成功したので剥がす) / ``"dropped"``
-            (拾いようがないので剥がす) / ``"failed"`` (次の回へ戻して残す)。
+        outcome: ``"recovered"`` (成功したので削除する) / ``"dropped"``
+            (再試行できないため削除する) / ``"failed"`` (次の回へ戻して残す)。
     """
     with (db_lock or nullcontext()):
         if outcome == "failed":
@@ -1190,25 +1191,25 @@ def retry_extraction_backlog(
     max_retries: int = MAX_EXTRACTION_RETRIES,
     db_lock: Optional[Any] = None,
 ) -> Dict[str, int]:
-    """付箋の拾い直し。次の Metabolism の頭で呼ぶ。
+    """失敗時の再試行キュー (backlog) の再試行。次の Metabolism の先頭で呼ぶ。
 
     entry の source_ids からメッセージを読み直し、確定時と同じ callback
-    (:func:`make_batch_callback` の戻り) で抽出をやり直す。成功したら付箋を
-    剥がす。失敗したら回数を重ね、``max_retries`` を超えた付箋は WARN で
-    スキップ (行は残す — 黙って諦めない)。
+    (:func:`make_batch_callback` の戻り値) で抽出をやり直す。成功したらキュー項目を
+    削除する。失敗したら回数を重ね、``max_retries`` を超えた項目は WARN で
+    スキップ (行は残す — サイレントに破棄しない)。
 
-    付箋は 1 枚ずつ**取り置いて**から処理する。取り置きに失敗した付箋は他所が
-    処理中なので飛ばす —— 同じチャンクを二重に抽出して LLM を二重に呼ぶことも、
-    処理中に貼り直された新しい失敗を消すこともない。``db_lock`` は付箋への
-    書き込みだけで取る（LLM を呼ぶ callback は錠を持たずに走らせる）。
+    キュー項目は 1 件ずつ**取り置いて**から処理する。取り置きに失敗した項目は
+    他処理が実行中なので飛ばす —— 同じチャンクを二重に抽出して LLM を二重に呼ぶことも、
+    処理中に再登録された新しい失敗を消すこともない。``db_lock`` は再試行キューへの
+    書き込みだけで取る（LLM を呼ぶ callback はロックを持たずに実行する）。
 
-    LLM コールは付箋 1 枚につき 1 回。付箋の数は「一度は確定と共に承認された
-    抽出のうち失敗した分」を超えないので、承認済みの範囲の拾い直しに収まる。
+    LLM コールは項目 1 件につき 1 回。キュー項目の数は「一度は確定と共に承認された
+    抽出のうち失敗した分」を超えないので、承認済みの範囲の再試行に収まる。
 
     Returns:
         ``{"recovered": n, "failed": n, "dropped": n, "exhausted": n,
-        "skipped": n}``。dropped は entry かメッセージが消えていて拾いようが
-        なかった付箋、skipped は他所が処理中で触らなかった付箋。
+        "skipped": n}``。dropped は entry かメッセージが消えていて再試行でき
+        なかった項目、skipped は他処理が実行中で触らなかった項目。
     """
     from sai_memory.memory.storage import get_messages_by_ids
 
@@ -1249,8 +1250,8 @@ def retry_extraction_backlog(
                     source_ids = json.loads(row[0] or "[]")
                 except (TypeError, ValueError):
                     # 出所の記録が壊れている。「entry が消えた」とは別物 ——
-                    # 元メッセージは在るかもしれないのに、辿る鍵だけが読めない。
-                    # 剥がすとその範囲の知識が永久に失われる (Codex 八巡 #3)
+                    # 元メッセージは在るかもしれないのに、辿るための参照キーだけが読めない。
+                    # キューから削除するとその範囲の知識が永久に失われる (Codex 八巡 #3)
                     source_broken = True
             messages = get_messages_by_ids(conn, source_ids) if source_ids else []
 
@@ -1280,10 +1281,10 @@ def retry_extraction_backlog(
             continue
 
         # 元メッセージが**一部だけ**欠けている場合。残った分で抽出して成功に
-        # すると、欠けた分の知識が「拾い直した」顔で永久に落ちる。LLM も呼ばず
+        # すると、欠けた分の知識が「再試行に成功した」扱いで永久に欠落する。LLM も呼ばず
         # 失敗として残す —— 消えたメッセージは戻らないので、回数を重ねてやがて
-        # 上限で止まり、付箋は見えたまま残る (Codex 七巡 #2。同じ欠陥を
-        # bands 側で直したとき、この経路を検算していなかった)
+        # 上限で止まり、再試行キュー (backlog) の項目は残ったままになる (Codex 七巡 #2。
+        # 同じ欠陥を bands 側で直したとき、この経路を検証していなかった)
         missing = set(source_ids) - {m.id for m in messages}
         if missing:
             _release_backlog_entry(
@@ -1325,7 +1326,7 @@ def retry_extraction_backlog(
                     outcome="failed", db_lock=db_lock,
                 )
             except Exception:
-                # 後片付けにも失敗した = 付箋は取り置きのまま残る。次の
+                # 後片付けにも失敗した = 再試行キュー (backlog) の項目は取り置きのまま残る。次の
                 # Metabolism では取り置き中として飛ばされ、放置とみなされる
                 # までの時間が経つまで番が回らない。「次回もう一度」ではない
                 # ことをそのまま書く (Codex 六巡 #5)
@@ -1370,11 +1371,11 @@ def make_batch_callback(
         Callback function accepting
         ``(batch_messages, chronicle_entry_id, precondition=None)``。
         ``precondition`` は Memopedia へ書く直前 (トランザクションの中) に呼ばれる
-        検査で、拾い直し (:func:`retry_extraction_backlog`) が「この結果を書いて
+        検査で、再試行 (:func:`retry_extraction_backlog`) が「この結果を書いて
         よいか」を確かめるために渡す。
 
     Note:
-        失敗はここで握り潰さない。ペルソナの記憶追記が黙って落ちる穴だった
+        失敗はここで握りつぶさない。ペルソナの記憶追記がサイレントに失敗する仕様の抜け漏れだった
         (docs/issues/memopedia_writers_bypass_adapter_lock.md)。例外はそのまま
         呼び出し元 (executor.execute_plan) へ届き、あちらが「どのチャンクの
         抽出が失敗したか」を ExecutionResult に記録する。

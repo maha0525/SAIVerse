@@ -18,15 +18,15 @@ LLM provider の prompt cache を、3 つの利用モード (**標準 / 連続 /
 
 加えて、現在生きているキャッシュが**効いているか / 残り時間**をリアルタイムに可視化し、手動 extend / delete を提供する **キャッシュタイマー UI** を ChatOptions モーダル付近に常設する。
 
-タイマーに載せるのは **即時性のある情報のみ** (効いてるか / 残り秒)。累計ヒット token / 推定節約額のような**即時性のない集計値はタイマーに載せない** — それは Usage ページ (`/api/usage/*` + 既存 UI) の領分とする (理由は §1「これは何でないか」)。
+タイマーに載せるのは **即時性のある情報のみ** (効いてるか / 残り秒)。累計ヒット token / 推定節約額のような**即時性のない集計値はタイマーに載せない** — それは Usage ページ (`/api/usage/*` + 既存 UI) の担当範囲とする (理由は §1「これは何でないか」)。
 
 ### これは何でないか
 
 - head 内容の安定性を保証する仕組みではない。それは `cached_head_architecture.md` の責務
 - ペルソナの autonomous pulse (自律行動) における cache 戦略は scope 外。本機構は **chat UI からの対話** における cache 制御を扱う (自律行動連携は別 intent doc で後追い、§8 に展望のみ)
-- 累計集計 (累計ヒット token / 節約額) の表示機構ではない。これらは即時性がなく、タイマー (1-2 秒粒度の即時表示) に載せる性質ではない → **Usage ページの領分** (`/api/usage/*` に集計 API + UI が既存)。タイマーは「効いてるか / 残り時間」だけを扱う
+- 累計集計 (累計ヒット token / 節約額) の表示機構ではない。これらは即時性がなく、タイマー (1-2 秒粒度の即時表示) に載せる性質ではない → **Usage ページの担当範囲** (`/api/usage/*` に集計 API + UI が既存)。タイマーは「効いてるか / 残り時間」だけを扱う
 - provider 横断の billing 集計ダッシュボードではない
-- cache 設定の永続化機構ではない。設定はセッション (chat tab) 寿命中のみ有効、再オープンでデフォルト (= モード = 標準) に戻る
+- cache 設定の永続化機構ではない。設定はセッション (chat tab) の有効期間中のみ有効、再オープンでデフォルト (= モード = 標準) に戻る
 
 ### なぜ必要か
 
@@ -57,7 +57,7 @@ Anthropic は課金構造が Gemini と逆である:
 - **書き込み時に課金** (cache write は通常 input より割高な一度きりのコスト)
 - 保持中の **storage 課金はない** (張りっぱなしでも追加コストゼロ)
 - cached hit は通常 input より大幅に安い
-- TTL 内に同じ prefix を再送すると cache hit (安価) のまま **TTL がリセットされる = 実質「無料 extend」**。新規 write 課金を再度払わずに寿命を延ばせる
+- TTL 内に同じ prefix を再送すると cache hit (安価) のまま **TTL がリセットされる = 実質「無料 extend」**。新規 write 課金を再度払わずに有効期限 (TTL) を延長できる
 
 #### provider で最適戦略が逆転する (本機構の核心)
 
@@ -69,7 +69,7 @@ Anthropic は課金構造が Gemini と逆である:
 | 保持コスト | なし | storage 課金 (時間比例、分単位 prorated) |
 | 無料 extend | あり (再送で TTL リセット) | なし (`update` も時間課金が続く) |
 | 1 回目から割引 | ×（初回は write 課金を払う） | **○（1 回目から cached price = 1/10）** |
-| 最適戦略 | **延命が得**。安い再発話で cache を温め続け、idle 保持も無害 | **毎回 create → 即使用 → 即 delete が最安**。保持のメリットは create 遅延 (数秒) 回避のみ |
+| 最適戦略 | **有効期限の延長が得**。安い再発話で cache を有効状態に保ち続け、idle 保持も無害 | **毎回 create → 即使用 → 即 delete が最安**。保持のメリットは create 遅延 (数秒) 回避のみ |
 
 この差を理解した上で 3 モードを読むと意味が通る:
 - **標準モード** (pulse 終了 delete) は Gemini では最適解そのもの (毎 pulse create → delete で storage を最小化)。Anthropic では delete が no-op だが storage 課金が無いので害もない
@@ -97,7 +97,7 @@ Anthropic / Gemini の挙動差 (delete API の有無、storage 課金の有無�
 
 ### P4. セッション設定 (永続化しない)
 
-cache モードは chat tab 寿命中のみ有効。tab を閉じて開き直したらデフォルト (= 標準モード) に戻る。
+cache モードは chat tab の有効期間中のみ有効。tab を閉じて開き直したらデフォルト (= 標準モード) に戻る。
 理由: cache 戦略は「これから何をするか」の宣言であり、過去のセッションを引き継ぐ性質ではない。永続化するとモード設定の老朽化 (= 過去の会話用に張った設定が新会話で意図せず効く) が起きる。
 
 ### P5. orphan cache は起動時に掃除
@@ -106,7 +106,7 @@ cache モードは chat tab 寿命中のみ有効。tab を閉じて開き直し
 
 ### P6. 最適戦略は provider 依存、UI は統一
 
-§1 の通り Anthropic は延命が得・Gemini は即 delete が得と最適点が逆転する。この差は backend の TTL 戦略と「どのモードが各 provider に向くか」に反映するが、UI の操作体系 (モード選択 + タイマー + extend/delete) は provider 非依存に統一する。ユーザーに provider ごとの課金モデルを学習させない (学習コスト削減) のが統一の目的であり、最適化は backend が引き受ける。
+§1 の通り Anthropic は有効期限の延長が得・Gemini は即 delete が得と最適点が逆転する。この差は backend の TTL 戦略と「どのモードが各 provider に向くか」に反映するが、UI の操作体系 (モード選択 + タイマー + extend/delete) は provider 非依存に統一する。ユーザーに provider ごとの課金モデルを学習させない (学習コスト削減) のが統一の目的であり、最適化は backend が引き受ける。
 
 ---
 
@@ -127,7 +127,7 @@ cache の生存単位はこの pulse、もしくは pulse を跨いだ持続。
 | 用途 | 単発会話 / 短時間の質疑 / 試しに話してみる |
 | 振る舞い | **pulse 開始で cache 作成、pulse 終了で明示 delete**。TTL は異常終了時 (delete 失敗) の保険として効く |
 
-1 pulse 内の複数 LLM コールで cache hit を得るのが標準モードの主目的。pulse が終われば次の pulse で同じコンテキストを再利用する見込みがないので即座に捨てる。TTL 15 分はあくまで「delete が走らなかった時に orphan を残さない」ための保険であり、正常時の cache 寿命とは別概念。
+1 pulse 内の複数 LLM コールで cache hit を得るのが標準モードの主目的。pulse が終われば次の pulse で同じコンテキストを再利用する見込みがないので即座に捨てる。TTL 15 分はあくまで「delete が走らなかった時に orphan を残さない」ための保険であり、正常時の cache 有効期限 (TTL) とは別概念。
 
 ### 3.2. 連続モード
 
@@ -159,7 +159,7 @@ ChatOptions モーダル内に「キャッシュモード」セクションを�
 
 ### 3.5. (3 モードの外) Gemini の継続キャッシュ (高速応答モード) — 検証待ち (2026-10-11 実装)
 
-この節の仕組みは、§3.1〜§3.4 の 3 モード (chat タブ単位で選び、永続化しない) の一つではない。グローバル設定 (環境タブ) の「Gemini 自動キャッシュ」(`SAIVERSE_GEMINI_AUTO_CACHE`、`.env` に保存される) と同じ層にある、Gemini 専用の選択肢である。そのため §2 の P2 / P4 / P6 (UI 統一・永続化しない) と §6 の C1 / C2 (session 寿命・自動で消さない) は、自動キャッシュと同じくこの節には及ばない。§3.2 で「Gemini における連続モードの意味」とした「create の遅延を避ける」という役を、Gemini で具体化するのがこの節である。
+この節の仕組みは、§3.1〜§3.4 の 3 モード (chat タブ単位で選び、永続化しない) の一つではない。グローバル設定 (環境タブ) の「Gemini 自動キャッシュ」(`SAIVERSE_GEMINI_AUTO_CACHE`、`.env` に保存される) と同じ層にある、Gemini 専用の選択肢である。そのため §2 の P2 / P4 / P6 (UI 統一・永続化しない) と §6 の C1 / C2 (session 有効期間・自動で消さない) は、自動キャッシュと同じくこの節には及ばない。§3.2 で「Gemini における連続モードの意味」とした「create の遅延を避ける」という役を、Gemini で具体化するのがこの節である。
 
 #### なぜ要るか
 
@@ -188,7 +188,7 @@ n+1 回目: … / AIの返事(n-1) / ユーザーの発言(n) / (知覚) / AIの
 境目より前でも、次のことが起きると中身が変わり、キャッシュと並びの先頭が一致しなくなる。
 
 - **人格の指示文 (head) の作り直し**: Metabolism のほか、`cached_head_architecture.md` §3.6 の `refresh_on_events` (部屋の移動・スペルの切り替え・モデルの変更・システムプロンプトの編集など) と、anchor の TTL 切れ (最後の LLM 呼び出しから Gemini は既定 1200 秒、何も呼ばれなかったとき) で起きる。
-- **画像のバイトの非常弁**: 画像は既定では枚数で絞らず、すべて画像のまま送る。送る画像の合計 (base64 後の見積もり) が天井 (既定 12MB) を超える送信でだけ、古い画像を床 (既定 6MB) まで要約の文字にまとめて置き換える (`llm_clients/utils.py` の `select_embedded_attachment_keys`)。この回だけ境目より前の古い画像が文字に変わる。列の後ろに足すだけの間は、一度文字にした画像は以後も文字のままなので、弁が開かない回は前方一致が割れない (それ一枚で天井を超える画像は、他の画像を巻き込まずにその一枚だけが文字になる)。枚数の上限を env (`SAIVERSE_{PROVIDER}_ATTACHMENT_LIMIT` / `SAIVERSE_ATTACHMENT_LIMIT`) やモデル設定の `max_image_embeds` で明示した場合は、以前と同じく新しい画像が入るたびに一番古い画像が文字に変わる (`docs/issues/image_attachment_limit_breaks_cache_prefix.md`)。
+- **画像サイズ上限のフォールバック**: 画像は既定では枚数で絞らず、すべて画像のまま送る。送る画像の合計 (base64 後の見積もり) が上限 (既定 12MB) を超える送信でだけ、古い画像を下限 (既定 6MB) まで要約の文字にまとめて置き換える (`llm_clients/utils.py` の `select_embedded_attachment_keys`)。この回だけ境目より前の古い画像が文字に変わる。列の後ろに足すだけの間は、一度文字にした画像は以後も文字のままなので、フォールバックが発動しない回は前方一致が崩れない (それ一枚で上限を超える画像は、他の画像を巻き込まずにその一枚だけが文字になる)。枚数の上限を env (`SAIVERSE_{PROVIDER}_ATTACHMENT_LIMIT` / `SAIVERSE_ATTACHMENT_LIMIT`) やモデル設定の `max_image_embeds` で明示した場合は、以前と同じく新しい画像が入るたびに一番古い画像が文字に変わる (`docs/issues/image_attachment_limit_breaks_cache_prefix.md`)。
 
 #### 一往復の流れ (n 回目の Pulse)
 
@@ -203,9 +203,9 @@ n+1 回目: … / AIの返事(n-1) / ユーザーの発言(n) / (知覚) / AIの
 
 - **一致するキャッシュが無い** (会話の最初の一回、head の作り直し、新しい画像が入って古い画像が文字に変わった回、など): 「今回の境目まで」のキャッシュを先に作ってから送る。この回だけは作成の時間を待つ。古いキャッシュは、新しいキャッシュが出来た時点で消す。
 - **新しいキャッシュの作成が次の発言に間に合わない**: 古いキャッシュはまだ消していないので、それを使い、キャッシュに入っていない分を多めに送る。作成は待たない。
-- **付けたキャッシュを Gemini が使えないと返した** (サーバー側で消えた・生成の途中で失効した・見つからない、など): キャッシュは無くても返事を作れるので、その回だけキャッシュを外して (contents 全部と system_instruction を戻して) 1 回だけ送り直し、そのキャッシュは二度と使わない。ストリーミングでは、まだ何も返していないときだけ送り直す。自動キャッシュ・モデル設定の explicit cache も同じ扱い (2026-10-11 の敵対レビューの指摘で追加)。
+- **付けたキャッシュを Gemini が使えないと返した** (サーバー側で消えた・生成の途中で失効した・見つからない、など): キャッシュは無くても返事を作れるので、その回だけキャッシュを外して (contents 全部と system_instruction を戻して) 1 回だけ送り直し、そのキャッシュは二度と使わない。ストリーミングでは、まだ何も返していないときだけ送り直す。自動キャッシュ・モデル設定の explicit cache も同じ扱い (2026-10-11 の厳密レビューの指摘で追加)。
 
-保存料金は「作ったときに TTL の全額を記録し、TTL より前に消したら残りを負の記録で差し引く」予約席の約束 (v0.13) に従う。継続キャッシュは作った時点でその要求のペルソナ・建物で記録し、置き換えなどで早く消したときは残りの秒数分を差し引く。自動キャッシュの側に残る同じ形の穴は `docs/issues/gemini_auto_cache_storage_accounting_gaps.md`。
+保存料金は「作ったときに TTL の全額を記録し、TTL より前に消したら残りを負の記録で差し引く」事前計上＋早期削除時の差し引き方式 (v0.13) に従う。継続キャッシュは作った時点でその要求のペルソナ・建物で記録し、置き換えなどで早く消したときは残りの秒数分を差し引く。自動キャッシュの側に残る同じ形の仕様の抜け漏れは `docs/issues/gemini_auto_cache_storage_accounting_gaps.md`。
 
 #### 料金と速さの交換 (自動キャッシュとの違い)
 
@@ -225,7 +225,7 @@ n+1 回目: … / AIの返事(n-1) / ユーザーの発言(n) / (知覚) / AIの
 - 自動キャッシュとは一長一短なので、切り替えを作る。自動キャッシュの隣に置く。名称は「継続キャッシュ (高速応答モード)」(まはー案。§3.2 の「連続モード」との近さを示したうえで、このまま決定)。
 - 効かせるのは会話だけ。会話以外の呼び出しは、継続キャッシュを選んでいても自動キャッシュと同じ動きで送る (書き手の推奨にまはーが同意)。
 - 自動キャッシュの「応答後に何秒残すか」の設定は、そのまま残す。
-- 継続キャッシュの寿命は利用者が変えられる設定にする。既定 5 分、上限 20 分 (書き手の推奨にまはーが同意)。下限は 2 分 (実装時の補い — 失効の 30 秒前から使わなくなるので、1 分だと使える時間が 30 秒しか残らない)。
+- 継続キャッシュの有効期限 (TTL) は利用者が変えられる設定にする。既定 5 分、上限 20 分 (書き手の推奨にまはーが同意)。下限は 2 分 (実装時の補い — 失効の 30 秒前から使わなくなるので、1 分だと使える時間が 30 秒しか残らない)。
 - 画像の枚数上限はそのまま。新しい画像が入った回はキャッシュの作成を待つ (書き手の推奨にまはーが同意。上限そのものの扱いは `docs/issues/image_attachment_limit_breaks_cache_prefix.md`)。
 
 これを具体にすると次のとおり (書き手の補い):
@@ -302,7 +302,7 @@ class CacheLifecycleState:
     expires_at: float | None         # created_at + resolve_ttl_seconds(state)
 ```
 
-累計ヒット / 節約額のフィールドは持たない (タイマーに載せず Usage ページの領分 — §1)。`last_extended_at` も持たない (自動 extend がないため)。手動 extend / delete はユーザー操作で都度発火、状態は `expires_at` の更新だけで表現する。
+累計ヒット / 節約額のフィールドは持たない (タイマーに載せず Usage ページの担当範囲 — §1)。`last_extended_at` も持たない (自動 extend がないため)。手動 extend / delete はユーザー操作で都度発火、状態は `expires_at` の更新だけで表現する。
 
 **TTL は state に数値として持たない**。`mode` (+ `provider`、manual 時のみ `manual_ttl_seconds`) から翻訳関数 `resolve_ttl_seconds(state)` で都度算出する (設計原則 P1「TTL はモードの結果」)。これが doc §7 Phase 2 の「モード → TTL 翻訳ロジック」の実体:
 
@@ -366,24 +366,24 @@ backend の `/api/config/cache` endpoint と model JSON の cache 設定欄も�
 
 ### 5.2. cached_head_architecture との接続
 
-本機構は head が安定していることが前提。head が cache 安定帯にいる間だけ TTL を張る意味がある。Metabolism (= head 再構築) 発生時は cache を一旦 invalidate して再書き込みする必要がある。
+本機構は head が安定していることが前提。head のキャッシュが安定している間だけ TTL を張る意味がある。Metabolism (= head 再構築) 発生時は cache を一旦 invalidate して再書き込みする必要がある。
 
 → Metabolism dispatch hook で `CacheLifecycleState.delete()` を呼ぶ。次回 LLM コール時に新 head で再 create。
 
 **anchor (per-model) と snapshot/CacheLifecycleState (per-line) の粒度差**: `AI.METABOLISM_ANCHORS` は `{model_key: {anchor_id, updated_at, ttl_seconds}}` の **per-model** 構造。一方 head snapshot と本機構の state は **per-line** (`(persona_id, line_id)`)。1 ライン 1 モデルで両者は両立する。`METABOLISM_ANCHORS[active_model].updated_at` は **prompt cache 書き込みの真の起点** (= 最後に anchor を touch した時刻) であり、`integration.py:_resolve_anchor_ttl_state` が既にこれを読んで head pipeline の TTL 判定に使っている。本機構の `created_at` / `expires_at` もこの anchor.updated_at を起点に揃えるべき (独自の時刻起点を持たない)。
 
-**書き込み時 TTL の記録と「短縮されない」規則 (重要)**: anchor entry には `updated_at` だけでなく **キャッシュの実効 TTL = `ttl_seconds`** も記録する (`_update_anchor_for_model` / `_touch_anchor_after_llm_call`)。これがないと既存キャッシュの残り寿命を**現行設定**で再計算してしまい、5m/1h 切替のたびにタイマー・head 再capture・metabolism anchor 判定が遡及的にズレる (2026-05-25 実機で顕在化)。
+**書き込み時 TTL の記録と「短縮されない」規則 (重要)**: anchor entry には `updated_at` だけでなく **キャッシュの実効 TTL = `ttl_seconds`** も記録する (`_update_anchor_for_model` / `_touch_anchor_after_llm_call`)。これがないと既存キャッシュの残り有効期限 (TTL) を**現行設定**で再計算してしまい、5m/1h 切替のたびにタイマー・head 再capture・metabolism anchor 判定が遡及的にズレる (2026-05-25 実機で顕在化)。
 
 `ttl_seconds` の更新規則は **Anthropic の実測挙動**に従う:
 - **生きているキャッシュは短い TTL で書いても短縮されない** (2026-05-25 実測: 1h 書き込み → 5m 書き込み → 5分超経過 → 5m 書き込みでもヒット)。公式 docs はこのケースを明文化していないが、「cache は使用のたびにリフレッシュ」とは明記。
 - 書き込み時の更新規則 (モデルB、生存中の場合):
   - `ttl_seconds = max(既存, 新)` で**短縮しない**
-  - **短い書き込み (新 < 既存) は expiry ウィンドウ (`updated_at`) をスライドさせない** — 起点を維持する。1h を 5m 書き込みで延命できると過大表示になるため (1h は「1h を確立した時刻」から減り続ける)
+  - **短い書き込み (新 < 既存) は expiry ウィンドウ (`updated_at`) をスライドさせない** — 起点を維持する。1h を 5m 書き込みで有効期限を延長できると過大表示になるため (1h は「1h を確立した時刻」から減り続ける)
   - **同じか長い書き込み (新 ≥ 既存) のときだけ `updated_at` を now にリフレッシュ** (= 使用でウィンドウが延びる、自律 keep-awake の前提)
   - 完全失効後の書き込みは新 ttl / now でリセット
 - 読み手 (`_anchor_entry_ttl_seconds` / `_resolve_anchor_ttl_state` / cache-status endpoint) は記録された `ttl_seconds` を優先、無い旧 anchor のみ現行設定にフォールバック。
 
-**原則**: 「既存キャッシュの残り寿命 = 確立時の最大 TTL から計測 (短縮不可・短い書き込みでは延びない)」「次の書き込みに使う TTL = 現行設定」を分離する。タイマーは over-promise より **under-promise** を優先 (生きてると誤表示してミスする方が、切れたと誤表示するより害が大きい) ため、短い書き込みでウィンドウを延ばさない保守的なモデルを採る。
+**原則**: 「既存キャッシュの残り有効期限 (TTL) = 確立時の最大 TTL から計測 (短縮不可・短い書き込みでは延びない)」「次の書き込みに使う TTL = 現行設定」を分離する。タイマーは over-promise より **under-promise** を優先 (生きてると誤表示してミスする方が、切れたと誤表示するより害が大きい) ため、短い書き込みでウィンドウを延ばさない保守的なモデルを採る。
 
 ### 5.3. model_configs.py / claude-*.json
 
@@ -403,17 +403,17 @@ Phase 2 の「モード → TTL 翻訳」は **greenfield の新規追加では�
 
 **付け替え方針**: `_get_anchor_validity_seconds` が `manager.state.cache_ttl` を直読みしている箇所を、「該当ラインの `CacheLifecycleState` を取得 → `resolve_ttl_seconds()` で秒数化」に差し替える。これだけで a/b/c の 3 消費者すべてが per-line のモード由来 TTL を読むようになる (= 1 箇所の付け替えで波及する設計)。`_touch_anchor_after_llm_call` / anchor.updated_at の解釈 (= cache 書き込み起点) は不変、TTL の**出どころだけ**を変える。
 
-**重要な区別 (a vs b/c)**: 消費者 a (cache_control の ttl) は「**これから焼く**キャッシュの TTL」なので**現行設定**を使う。消費者 b/c (head 再capture / keep-awake) と timer は「**既に焼いた**キャッシュの残り寿命」なので、書き込み時に anchor へ記録した `ttl_seconds` を使う (§5.2)。`_get_anchor_validity_seconds` (= 現行設定) を既存キャッシュの寿命評価に流用すると遡及ズレが起きる。Phase 2 実装では b/c/timer を `_anchor_entry_ttl_seconds` (記録値優先 + 旧 anchor フォールバック) 経由に変更済み。
+**重要な区別 (a vs b/c)**: 消費者 a (cache_control の ttl) は「**これから作成する**キャッシュの TTL」なので**現行設定**を使う。消費者 b/c (head 再capture / keep-awake) と timer は「**既に作成済みの**キャッシュの残り有効期限 (TTL)」なので、書き込み時に anchor へ記録した `ttl_seconds` を使う (§5.2)。`_get_anchor_validity_seconds` (= 現行設定) を既存キャッシュの有効期限評価に流用すると遡及ズレが起きる。Phase 2 実装では b/c/timer を `_anchor_entry_ttl_seconds` (記録値優先 + 旧 anchor フォールバック) 経由に変更済み。
 
 ---
 
 ## 6. 不変条件
 
-### C1. モード設定は session 寿命中のみ有効
+### C1. モード設定は session の有効期間中のみ有効
 
 cache モードは永続化しない (P4)。`CacheLifecycleState` は in-memory only、DB に書かない。
 
-### C2. cache 寿命はモードで決まる
+### C2. cache の有効期限 (TTL) はモードで決まる
 
 - **標準モード**: pulse 終了 hook で明示 delete (Gemini)。Anthropic は no-op (TTL 任せ)
 - **連続 / マニュアルモード**: pulse 終了で何もしない、TTL 経過で自然消滅、ユーザー手動 delete も可
@@ -426,7 +426,7 @@ UI は機能を「ある / ない」で隠さず、disable 状態で見せて to
 
 ### C4. Metabolism 発生時は cache を invalidate
 
-head が変わると cache hit しなくなるため、Metabolism dispatch で必ず lifecycle controller に delete を通知する。これは「自動延命」ではなく「無駄な storage 課金を切る」操作なので C2 の例外として扱う。
+head が変わると cache hit しなくなるため、Metabolism dispatch で必ず lifecycle controller に delete を通知する。これは「有効期限の自動延長」ではなく「無駄な storage 課金を切る」操作なので C2 の例外として扱う。
 
 ### C5. orphan cleanup は起動時必須
 
@@ -434,7 +434,7 @@ head が変わると cache hit しなくなるため、Metabolism dispatch で�
 
 ### C6. 自動 extend は持たない
 
-連続モードでも extend は手動操作のみ。「TTL 残り N 分で自動延命」のようなロジックは入れない。理由: モードを選んだ時点で TTL は決まっており、それ以上延ばしたければユーザーが意図的に extend ボタンを押すべき。
+連続モードでも extend は手動操作のみ。「TTL 残り N 分で自動延長」のようなロジックは入れない。理由: モードを選んだ時点で TTL は決まっており、それ以上延ばしたければユーザーが意図的に extend ボタンを押すべき。
 
 ---
 
@@ -446,7 +446,7 @@ head が変わると cache hit しなくなるため、Metabolism dispatch で�
 - **ChatOptions モーダル内に「キャッシュタイマー」セクション** (効いてるか + 残り時間バーのみ)、`useActivityTracker` パターンで 2 秒 polling
 - 既存 `cache_enabled` + `cache_ttl` UI はそのまま残し、タイマー UI を併設
 
-**state を持たない**。タイマーは anchor から read-only で算出するため `CacheLifecycleState` は導入しない (Phase 2 へ)。**累計ヒット / 節約額はタイマーに載せない** (Usage ページの領分、§1)。extend / delete ボタンも Phase 1 では出さない (Anthropic は extend/delete が no-op のため見せても意味がない。Gemini で意味を持つ Phase 3 で追加)。
+**state を持たない**。タイマーは anchor から read-only で算出するため `CacheLifecycleState` は導入しない (Phase 2 へ)。**累計ヒット / 節約額はタイマーに載せない** (Usage ページの担当範囲、§1)。extend / delete ボタンも Phase 1 では出さない (Anthropic は extend/delete が no-op のため見せても意味がない。Gemini で意味を持つ Phase 3 で追加)。
 
 この時点ではモード抽象は導入しない (= 既存マニュアル UI のみ)。タイマー UI が単独で動くことを Anthropic で検証。
 
@@ -493,7 +493,7 @@ head が変わると cache hit しなくなるため、Metabolism dispatch で�
 
 ## 8. 未確定事項 / 検討事項
 
-### 8.1. 累計節約額は Usage ページの領分 (タイマーに載せない)
+### 8.1. 累計節約額は Usage ページの担当範囲 (タイマーに載せない)
 
 当初タイマーに「累計ヒット / 節約額」を載せる設計だったが、これらは**即時性がない** (1-2 秒粒度で更新する意味がない) ため、タイマー (即時表示) ではなく **Usage ページ**で見せる。`LLMUsageLog` (`PERSONA_ID / MODEL_ID / CACHED_TOKENS / COST_USD`) に既にデータがあり、`/api/usage/*` に集計 API も既存。節約額計算 (`cached hit token × (通常単価 - cache 単価)`) は `saiverse/model_configs.py:calculate_cost` / `get_model_pricing` を再利用できる。
 → タイマーは「効いてるか / 残り時間」のみ。累計系の Usage ページ拡張は別タスク (本 intent の scope 外)。
@@ -506,8 +506,8 @@ create 無料の確定 (v0.13) により、Gemini と Anthropic の最適戦略�
 |---|---|---|
 | 核心 | write 課金あり → **reuse 最優先** | create 無料 → **freshness 最優先** |
 | pulse 内 | cache を温存して hit を稼ぐ | 毎 LLM コールで create し直す方が中間トークンも 1/10 で得 (要 delete) |
-| pulse 間 | 延命 (無料 extend) が最安 | 保持する意味がほぼない (create 遅延回避のみ) |
-| TTL の意味 | 延命の器 (長いほど得) | 異常終了時の orphan 保険 (短い方が安全) |
+| pulse 間 | 有効期限の延長 (無料 extend) が最安 | 保持する意味がほぼない (create 遅延回避のみ) |
+| TTL の意味 | 有効期限延長の仕組み (長いほど得) | 異常終了時の orphan 保険 (短い方が安全) |
 
 現在の 3 モード (標準 / 連続 / マニュアル) は「TTL 戦略の違い」で抽象化しているが (§2 P1)、Gemini の最適解は TTL ではなく **create/delete の粒度** で決まる。同じ「標準モード」の中身が provider で全く異なる概念を指すことになり、統一抽象が形骸化する。
 
@@ -532,13 +532,13 @@ context が 1024 tokens に満たない場合、create が失敗する。標準�
 
 ### 8.5. 自律行動 (autonomous pulse) との連携 (将来展望)
 
-本 intent doc の scope 外だが、自律側には既に **Anthropic 前提**の cache 延命機構が実装済みである。
+本 intent doc の scope 外だが、自律側には既に **Anthropic 前提**の cache 有効期限延長機構が実装済みである。
 
 **既存実装 (Phase 4-e, `sea/runtime.py:_schedule_cache_ttl_pulse`)**: anchor touch 後、explicit cache モデルなら TTL 残り `cache_threshold_ratio` の時点で meta_judgment pulse を前倒し予約する。`META_JUDGMENT_CONFIG` の `keep_cache_alive` / `cache_threshold_ratio` で制御。狙いは「Anthropic の無料 extend を利用し、1h 未満の間隔で発話し続けてペルソナを常に『起きた』状態に保つ」こと。これにより、ユーザーがいつ話しかけても cache hit の格安発話になる。
 
-**自律行動の基本フロー (現行設計)**: 1h ごと 1 発話だけではまともな自律行動は不可能なため、メインラインの主タスクは**サブライン管理**とする。サブラインは元々安価なモデルで集中的に数十回ループを回し、メインラインが決めた目的を遂行する。メインラインは Anthropic で温度を保ちつつ高レベルの意思決定、サブラインは安価モデルで実行、という役割分担。
+**自律行動の基本フロー (現行設計)**: 1h ごと 1 発話だけではまともな自律行動は不可能なため、メインラインの主タスクは**サブライン管理**とする。サブラインは元々安価なモデルで集中的に数十回ループを回し、メインラインが決めた目的を遂行する。メインラインは Anthropic でキャッシュを有効期限内に保ちつつ高レベルの意思決定、サブラインは安価モデルで実行、という役割分担。
 
-**Gemini への展開で生じる差異 (未解決)**: 上記の「再発話で延命」戦略は Anthropic の無料 extend が前提。Gemini は extend が時間課金されるため同じ keep-awake パターンは経済的に成立しない (§1 の逆転)。自律側で Gemini を使う場合は「集中実行 → 即 delete」を前提とした別ポリシーが要る。これは本機構の chat-UI cache とは独立した autonomous-cache intent doc で設計する。
+**Gemini への展開で生じる差異 (未解決)**: 上記の「再発話で有効期限を延長」戦略は Anthropic の無料 extend が前提。Gemini は extend が時間課金されるため同じ keep-awake パターンは経済的に成立しない (§1 の逆転)。自律側で Gemini を使う場合は「集中実行 → 即 delete」を前提とした別ポリシーが要る。これは本機構の chat-UI cache とは独立した autonomous-cache intent doc で設計する。
 
 **両立関係**: 本機構の `ICacheController` 抽象 / pulse hook は autonomous 側からも流用可能。chat-UI 側は C6 で自動 extend を持たないが、autonomous 側は Phase 4-e の通り keep-alive を持つ — 領域 (chat UI / 自律) が違うため両立する。
 
@@ -547,7 +547,7 @@ context が 1024 tokens に満たない場合、create が失敗する。標準�
 ## 9. 関連ドキュメント
 
 - [`cached_head_architecture.md`](cached_head_architecture.md) — head 安定性 (本機構の前提、実装は `sea/head_pipeline/`)
-- `sea/runtime.py:_schedule_cache_ttl_pulse` (Phase 4-e) — 自律側の Anthropic cache 延命機構。本機構 (chat-UI cache) とは領域が異なる既存実装 (§8.4)
+- `sea/runtime.py:_schedule_cache_ttl_pulse` (Phase 4-e) — 自律側の Anthropic cache 有効期限延長機構。本機構 (chat-UI cache) とは領域が異なる既存実装 (§8.4)
 - `temp/verify_gemini_cache_billing.py` — Gemini explicit cache 実測スクリプト
 - 公式: [Gemini Context Caching](https://ai.google.dev/gemini-api/docs/caching) / [Anthropic Prompt Caching](https://docs.anthropic.com/en/docs/build-with-claude/prompt-caching)
 
@@ -559,17 +559,17 @@ context が 1024 tokens に満たない場合、create が失敗する。標準�
 - v0.14 (2026-10-11): §3.5 「Gemini の継続キャッシュ (高速応答モード)」を追加。音声会話でキャッシュの作成 (一往復 14〜27 秒) が待ち時間に乗っていたことから、まはーと設計した。キャッシュの境目は「その Pulse の履歴の中の最後の AI の返事の直後」(同じ Pulse の何回目の呼び出しでも同じ位置)、n 回目は一つ前に作ったキャッシュを使い、次の往復用のキャッシュを返事と並行して作る。キャッシュに入っていない分が通常料金になるため自動キャッシュとは一長一短で、グローバル設定でどちらか一方を選ぶ。効かせるのは会話の返事だけ。自動キャッシュの保持秒数の設定は残す (まはー判断)。
 - v0.1 (2026-05-22): 起草。Gemini explicit cache の実測 (書き込み無料 / storage 課金 / extend 可能) を受けて、3 モード抽象 + キャッシュタイマー UI + provider 統一の設計を整理。既存 ChatOptions の cache toggle はマニュアルモードの実体として温存・統合。
 - v0.2 (2026-05-22): まはー指摘で抜本修正。「pulse」を「session」と取り違えていた、自動 extend / idle delete を勝手に追加していた等の前提崩しを是正。標準モードは pulse 単位 (pulse 終了 delete)、連続モードは pulse 跨ぎ + TTL 任せ自然消滅、extend/delete は手動制御のみ、と明確化。cache key は `(persona_id, line_id)` に揃え、cached_head_architecture と整合。
-- v0.3 (2026-05-24): 既存実装の現状調査を反映。(1) **provider で最適戦略が逆転する**核心を §1 に明文化 (Anthropic = 延命が得 / 無料 extend・storage 課金なし、Gemini = 即 delete が得 / storage 時間課金・無料 extend なし)、設計原則 P6 (戦略は provider 依存・UI は統一) を追加。(2) 自律側の既存機構 Phase 4-e (`_schedule_cache_ttl_pulse`、Anthropic 無料 extend を利用した keep-awake + サブライン管理フロー) を §8.4 に追記、Gemini 展開時の戦略差を未解決事項として明示。(3) 前提 `cached_head_architecture` が `sea/head_pipeline/` として実装済みであることを反映。(4) 用語精度修正 (`extended_cache_ttl` → 実装通り `cache_control` の `ttl`)。(5) key 粒度調査を反映: DB `line_head_snapshot` PK = `(PERSONA_ID, LINE_ID)` で doc §4.2 と一致、現状 `line_id="main"` 固定 (サブライン未配線)、1 ライン 1 モデルで provider/model は属性で足りる点を §4.2 に追記。`resolve_ttl_seconds()` 翻訳関数を §4.3 に明記。anchor(per-model) と state(per-line) の共存を §5.2 に追記。既存 global TTL (`manager.state.cache_ttl` → `_get_anchor_validity_seconds`) を per-line state に付け替える作業 (3 消費者 a/b/c) を §5.4 として新設。
-- v0.13 (2026-05-30): **create 無料を AI Studio 実課金で確定** (Gemini 3.1 Pro 40k tokens create-only → input 課金ゼロ、storage 分 ≈ 2.37 円のみ / Gemini 3 Flash create+generate×2 → ≈ 1 円)。公式 caching docs / pricing と完全一致。これにより Gemini の最適戦略が確定: **毎 pulse create → 即使用 → 即 delete が最安** (1 回目から 1/10 価格、保持のメリットは create 遅延回避のみ)。旧 breakeven 1.35h は保持前提の計算で B 戦略では無意味 → 廃止。§1 Gemini 特性、§1 provider 逆転テーブル、§3.2 連続モード Gemini TTL を更新。**storage 計上を Usage に実装**: `calculate_cache_storage_cost()` (model_configs.py)、`CacheEnsureResult` (gemini_cache.py)、`record_cache_storage()` (usage_tracker.py)、runtime_llm.py 全 5 経路で `_maybe_record_cache_storage` 呼び出し。TTL 全体を予約席方式で先払い計上 (CATEGORY="cache_storage" の独立レコード)、将来の delete 時に残 TTL 分を負計上で返金する設計。pricing に `cache_storage_per_1m_tokens_per_hour` を追加 (gemini-3.5-flash-paid: $1.0)。
+- v0.3 (2026-05-24): 既存実装の現状調査を反映。(1) **provider で最適戦略が逆転する**核心を §1 に明文化 (Anthropic = 有効期限の延長が得 / 無料 extend・storage 課金なし、Gemini = 即 delete が得 / storage 時間課金・無料 extend なし)、設計原則 P6 (戦略は provider 依存・UI は統一) を追加。(2) 自律側の既存機構 Phase 4-e (`_schedule_cache_ttl_pulse`、Anthropic 無料 extend を利用した keep-awake + サブライン管理フロー) を §8.4 に追記、Gemini 展開時の戦略差を未解決事項として明示。(3) 前提 `cached_head_architecture` が `sea/head_pipeline/` として実装済みであることを反映。(4) 用語精度修正 (`extended_cache_ttl` → 実装通り `cache_control` の `ttl`)。(5) key 粒度調査を反映: DB `line_head_snapshot` PK = `(PERSONA_ID, LINE_ID)` で doc §4.2 と一致、現状 `line_id="main"` 固定 (サブライン未配線)、1 ライン 1 モデルで provider/model は属性で足りる点を §4.2 に追記。`resolve_ttl_seconds()` 翻訳関数を §4.3 に明記。anchor(per-model) と state(per-line) の共存を §5.2 に追記。既存 global TTL (`manager.state.cache_ttl` → `_get_anchor_validity_seconds`) を per-line state に付け替える作業 (3 消費者 a/b/c) を §5.4 として新設。
+- v0.13 (2026-05-30): **create 無料を AI Studio 実課金で確定** (Gemini 3.1 Pro 40k tokens create-only → input 課金ゼロ、storage 分 ≈ 2.37 円のみ / Gemini 3 Flash create+generate×2 → ≈ 1 円)。公式 caching docs / pricing と完全一致。これにより Gemini の最適戦略が確定: **毎 pulse create → 即使用 → 即 delete が最安** (1 回目から 1/10 価格、保持のメリットは create 遅延回避のみ)。旧 breakeven 1.35h は保持前提の計算で B 戦略では無意味 → 廃止。§1 Gemini 特性、§1 provider 逆転テーブル、§3.2 連続モード Gemini TTL を更新。**storage 計上を Usage に実装**: `calculate_cache_storage_cost()` (model_configs.py)、`CacheEnsureResult` (gemini_cache.py)、`record_cache_storage()` (usage_tracker.py)、runtime_llm.py 全 5 経路で `_maybe_record_cache_storage` 呼び出し。TTL 全体を事前計上＋早期削除時の差し引き方式で先払い計上 (CATEGORY="cache_storage" の独立レコード)、将来の delete 時に残 TTL 分を負計上で返金する設計。pricing に `cache_storage_per_1m_tokens_per_hour` を追加 (gemini-3.5-flash-paid: $1.0)。
 - v0.12 (2026-05-25): 実機検証で B が正しく動作 (text+media を prefix キャッシュ、tail のみ送信) と確定。残った「~10,579 非キャッシュ」は **Gemini が thought_signature をキャッシュしない + 3.5 Flash の thought preservation デフォルト ON** が原因と判明 (公式 docs 確定)。B のバグではない。マルチターン推論 ON/OFF (過去 thought_signature の剥がし) を別 issue 化。§7 M1 に追記。
 - v0.11 (2026-05-25): 実機で M1 (system_instruction のみキャッシュ) が 7651/18937 しか効かないと判明。SAIVerse の head は system_instruction と contents 先頭 (memory_weave/visual) + 会話履歴に跨り、Anthropic は末尾 `cache_control` で head+履歴をキャッシュしているのに Gemini は system しか乗せていなかった。→ **B 戦略**に変更: `system_instruction + contents[:-1]` (最新入力以外全部) をキャッシュ、リクエストは `contents[-1:]` のみ。毎ターン create (Gemini create は無料)、古い cache は TTL + cleanup(M2) で処理。`GeminiCacheController.ensure` に contents 対応、key を sys+contents 署名に。test +2。
 - v0.10 (2026-05-25): Phase 3 (Gemini explicit cache) に着手、実機検証必須のため M1-M4 に分割。**M1 実装**: `GeminiCacheController` (create/reuse、head=system_instruction をキャッシュ、min-token ガード) + `gemini.py` 統合 (cached_content を渡し system_instruction 除去) + gemini-2.5-flash/3.5-flash-paid に cache 設定 (`gemini_explicit`)。安全のため env `SAIVERSE_GEMINI_EXPLICIT_CACHE` で全体 opt-in (cleanup/pulse-delete 未実装のため)。Gemini TTL は オフ/5分/15分/30分/1時間。test +5 (controller)。§7 Phase 3 を M1-M4 に再構成。
-- v0.9 (2026-05-25): v0.8 だと 5m 書き込みのたびにタイマーが 1h にリセットされ (updated_at を毎回 now にしていた)、まはー指摘で「過大表示では」と判明。「短い書き込みが 1h キャッシュを now+1h に延命するか」は未確定 (実測は『5m では切れない』までしか証明していない)。タイマーは under-promise を優先すべき (生存と誤表示→ミスの不意打ちが最悪) ため**モデルB**を採用: 短い書き込み (新 < 既存) は window をスライドさせず起点維持、同じか長い書き込みのときだけ now にリフレッシュ。`_update_anchor_for_model` 更新、test 更新。
+- v0.9 (2026-05-25): v0.8 だと 5m 書き込みのたびにタイマーが 1h にリセットされ (updated_at を毎回 now にしていた)、まはー指摘で「過大表示では」と判明。「短い書き込みが 1h キャッシュを now+1h に延長するか」は未確定 (実測は『5m では切れない』までしか証明していない)。タイマーは under-promise を優先すべき (生存と誤表示→ミスの不意打ちが最悪) ため**モデルB**を採用: 短い書き込み (新 < 既存) は window をスライドさせず起点維持、同じか長い書き込みのときだけ now にリフレッシュ。`_update_anchor_for_model` 更新、test 更新。
 - v0.8 (2026-05-25): 実機で Anthropic の重要挙動が判明 — **生きているキャッシュは短い TTL で書いても短縮されない** (1h→5m→5分超経過→5m でもヒット)。公式 docs は当該ケース未記載だが「使用でリフレッシュ」は明記。v0.7 の「最後の書き込み TTL を記録」だと逆に 5m 書き込みで 1h キャッシュを短く誤表示してしまうため、`_update_anchor_for_model` を **生存中なら `max(既存, 新)` 維持・失効後リセット** に変更。これで「設定で 5m に下げても生きてる 1h は 1h 表示」= 実態と一致。§5.2 更新、test +3。
-- v0.7 (2026-05-25): 実機テストで判明した遡及ズレを修正。5m→1h→5m と TTL を切り替えて書き込んだ後に設定を変えると、既存キャッシュの残り時間表示が**現行設定**で再計算され遡及的にズレていた。原因は「既存キャッシュの寿命」を `_get_anchor_validity_seconds` (現行設定) で評価していたこと。修正: 書き込み時の TTL を `METABOLISM_ANCHORS[model].ttl_seconds` に記録し、timer / head 再capture / metabolism anchor 判定は記録値を読む (`_anchor_entry_ttl_seconds`、旧 anchor は現行設定にフォールバック)。「既存キャッシュ寿命=書き込み時 TTL / 次の書き込み=現行設定」を分離。§5.2 / §5.4 更新。
+- v0.7 (2026-05-25): 実機テストで判明した遡及ズレを修正。5m→1h→5m と TTL を切り替えて書き込んだ後に設定を変えると、既存キャッシュの残り時間表示が**現行設定**で再計算され遡及的にズレていた。原因は「既存キャッシュの有効期限」を `_get_anchor_validity_seconds` (現行設定) で評価していたこと。修正: 書き込み時の TTL を `METABOLISM_ANCHORS[model].ttl_seconds` に記録し、timer / head 再capture / metabolism anchor 判定は記録値を読む (`_anchor_entry_ttl_seconds`、旧 anchor は現行設定にフォールバック)。「既存キャッシュ有効期限=書き込み時 TTL / 次の書き込み=現行設定」を分離。§5.2 / §5.4 更新。
 - v0.6 (2026-05-24): まはー指摘で Phase 2 UI を是正。当初 per-persona TTL セレクタを既存 global cache UI に**併設**したため「TTL を決める口が 2 箇所」になり混乱 (「グローバル既定」表記も不可解)。→ cache 設定を **per-persona 1 箇所** (「キャッシュ: オフ/5分/1時間」) に統合、「データ送信量の管理」の重複 cache UI を削除。backend は per-persona を `{enabled, ttl}` に拡張し解決を `manager.resolve_persona_cache` に集約。§7 Phase 2 を更新。
 - v0.5 (2026-05-24): Phase 1 (read-only タイマー UI) + Phase 2 (per-persona TTL 基盤 + §5.4 配線付け替え) 実装完了を反映。まはー判断で Phase 2 から 3 モード UI / `CacheLifecycleState` を外し Phase 3 へ移動 (Anthropic 単独ではモードが 5m/1h の言い換えに潰れ、behavioral 差は Gemini で出るため)。Phase 2 は `manager._persona_cache_ttl` override + `SEARuntime._resolve_cache_ttl_str` を単一解決点に、3 消費者 a/b/c を per-persona 化。UI はタイマーに per-persona TTL セレクタを追加。§7 Phase 2/3 を再構成。
-- v0.4 (2026-05-24): まはー指摘でタイマー UI の scope を是正。**累計ヒット / 節約額はタイマーに載せない** (即時性がない → Usage ページの領分、`/api/usage/*` + `LLMUsageLog` に既存)。タイマーは「効いてるか / 残り時間」のみ。これに伴い Phase 1 を read-only (anchor から算出、state なし) に縮小、`CacheLifecycleState` 導入は Phase 2 へ移動。Phase 1 では extend/delete ボタンも出さない (Anthropic では no-op)。§1 / P3 / §4.1 / §4.3 / §4.6 / §7 / §8.1 を更新。
+- v0.4 (2026-05-24): まはー指摘でタイマー UI の scope を是正。**累計ヒット / 節約額はタイマーに載せない** (即時性がない → Usage ページの担当範囲、`/api/usage/*` + `LLMUsageLog` に既存)。タイマーは「効いてるか / 残り時間」のみ。これに伴い Phase 1 を read-only (anchor から算出、state なし) に縮小、`CacheLifecycleState` 導入は Phase 2 へ移動。Phase 1 では extend/delete ボタンも出さない (Anthropic では no-op)。§1 / P3 / §4.1 / §4.3 / §4.6 / §7 / §8.1 を更新。
 
 ### 日付別料金と保管費の見積もり（2026-10-10）
 
@@ -578,5 +578,5 @@ TTL 前払いは維持し、作成時刻から終了までに料金境界があ�
 [モデル料金の契約](model_provider_management.md#日付による料金切替2026-10-10)を参照。
 継続キャッシュは、サーバーの失効時刻から TTL 分さかのぼった区間を前払いし、
 削除成功から区間末尾までの未使用部分を同じ日付料金で返金する。時計差で削除が
-予約開始より前になった場合も、返金区間は元の予約内へ丸める。削除失敗や自然失効は返金しない。
+予約開始より前になった場合も、返金区間は元の予約内に収める。削除失敗や自然失効は返金しない。
 自動キャッシュの返金は未実装のままで、この変更で実請求との一致を保証するものではない。

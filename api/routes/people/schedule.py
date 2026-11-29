@@ -151,8 +151,8 @@ def create_schedule(
         session.close()
 
     # Phase 4-e: 作成直後に EventScheduler に push (有効なら)。
-    # W3 A12 (D7): 同期失敗は握り潰さず scheduler_synced=False で応答に明示する
-    # (HTTP は 200 のまま — DB が正典で reconciliation が回復するため)。
+    # W3 A12 (D7): 同期失敗は無視せず scheduler_synced=False で応答に明示する
+    # (HTTP は 200 のまま — DB が正で reconciliation が回復するため)。
     # register_schedule は tri-state: not_registrable (有効なのに設定不備等で
     # 予約を作れない = reconciliation でも回復不能) も False に含める。
     try:
@@ -183,7 +183,7 @@ def toggle_schedule(
         # W3 A12 (D2): 発火に影響する設定変更は同一 commit で世代 +1。
         # サーバー側インクリメント (Codex W3 第七陣) — read-modify-write だと
         # 並行する二更新が同じ世代番号を得て、reconciliation が「予約=DB 世代」
-        # の偽同期判定をする (lost update)。SQL 式なら DB が直列化して必ず別番号。
+        # の偽同期判定をする (lost update)。SQL 式なら DB が排他制御 (直列実行) して必ず別番号。
         schedule.SYNC_GENERATION = func.coalesce(PersonaSchedule.SYNC_GENERATION, 0) + 1
         session.commit()
         new_enabled = schedule.ENABLED

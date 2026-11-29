@@ -1,7 +1,7 @@
 # Intent: Live Persona Boundary — 本番ペルソナへの無承認干渉を構造的に拒否する
 
 **ステータス**: v0.1 設計ドラフト (2026-07-17、方針合意済み・実装は後回し)
-**関連**: [実行台帳](execution_ledger.md) / [Pulse 起動経路](persona_cognition/pulse_dispatch.md) / [モード別スペル権限](persona_cognition/mode_spell_permissions.md) / [仮想身体 Godot](virtual_embodiment_godot.md) / [身体表現](embodied_expression.md) / [能動入力](embodied_active_input.md) / [MCP Addon 統合](mcp_addon_integration.md)
+**関連**: [実行記録テーブル (execution_ledger)](execution_ledger.md) / [Pulse 起動経路](persona_cognition/pulse_dispatch.md) / [モード別スペル権限](persona_cognition/mode_spell_permissions.md) / [仮想身体 Godot](virtual_embodiment_godot.md) / [身体表現](embodied_expression.md) / [能動入力](embodied_active_input.md) / [MCP Addon 統合](mcp_addon_integration.md)
 
 ---
 
@@ -34,7 +34,7 @@ SAIVerse の実在するペルソナに対する入力・認知起動・記憶�
 
 事故時の本番接触は、動作していたとしても正当な検証証拠には数えない。検証は隔離環境で再現されて初めて有効とする。
 
-## 3. 現状確認で判明した構造上の穴
+## 3. 現状確認で判明した構造上の抜け漏れ
 
 2026-07-17 時点のコードでは、次が確認されている。
 
@@ -91,7 +91,7 @@ SAIVerse のデータ領域を、配置先だけでなく用途と危険度で�
 | `demo` | 公開デモ専用ペルソナ・専用 world | 許可されたシナリオ、予算、外部出力だけを許す |
 | `isolated_test` | 一時 DB・合成ペルソナ・破棄可能な検証環境 | テスト authority を許す。原則 mock/fake provider |
 
-既存の未分類 `SAIVERSE_HOME` は安全側に倒し、`live` と見なす。
+既存の未分類 `SAIVERSE_HOME` は安全側として扱い、`live` と見なす。
 
 ### 5.2 Execution Authority
 
@@ -134,7 +134,7 @@ HTTP body、`metadata`、Playbook args から dict を組み立てただけで�
 ## 7. 不変条件
 
 1. **live realm は fail-closed** — authority が無い、壊れている、期限切れ、対象不一致、検証不能のいずれも拒否する。
-2. **拒否は最初の副作用より前** — user 移動、履歴保存、台帳登録、LLM、Spell、外部送信、身体操作の前に拒否する。
+2. **拒否は最初の副作用より前** — user 移動、履歴保存、記録テーブル (`execution_ledger`) 登録、LLM、Spell、外部送信、身体操作の前に拒否する。
 3. **user role は人間または登録済み入力デバイスに由来する** — 開発機構・scheduler・agent が作った文面を user role へ変換しない。
 4. **ペルソナ本人名義は正規 Pulse に由来する** — debug script や gateway が assistant/persona 名義の記録を直接作らない。
 5. **権限は内容に束縛される** — Persona、operation、payload hash、期限、nonce、回数上限のいずれかが違えば使えない。
@@ -143,8 +143,8 @@ HTTP body、`metadata`、Playbook args から dict を組み立てただけで�
 8. **正規の自律性を壊さない** — Schedule / Autonomy / Phenomenon は、人間 utterance とは別の内部 authority で動く。
 9. **開発者向け例外は常設しない** — live test は短命 Lease、対象限定、回数・費用制限、監査付きとする。
 10. **隔離判定を環境変数一個に委ねない** — 実際に解決した home、DB、persona root、provider を照合する。
-11. **認可と実行記録を分離しない** — 許可された実行には provenance と authority ID を残し、無権限実行は台帳上も存在させない。
-12. **認可拒否を成功に変換しない** — 空配列、空文字、HTTP 200、warning のみで握り潰さず、機械判定可能な拒否として返す。
+11. **認可と実行記録を分離しない** — 許可された実行には provenance と authority ID を残し、無権限実行は記録テーブル (`execution_ledger`) 上も存在させない。
+12. **認可拒否を成功に変換しない** — 空配列、空文字、HTTP 200、warning のみでエラーを無視せず、機械判定可能な拒否として返す。
 
 ## 8. 権限モデル
 
@@ -250,12 +250,12 @@ API / Device ingress
 
 最低二か所で再検査する。
 
-1. **入力受理関所** — `handle_user_input[_stream]` の冒頭。user 移動・履歴保存より前。
-2. **実行関所** — `PulseController.submit()`。direct `run_sea_user()` / `submit_user()` を止める。
+1. **入力受理チェックポイント** — `handle_user_input[_stream]` の冒頭。user 移動・履歴保存より前。
+2. **実行チェックポイント** — `PulseController.submit()`。direct `run_sea_user()` / `submit_user()` を止める。
 
 Pulse 起動後は、検証済み authority receipt を `ExecutionRequest` / `PulseContext` に保持し、Spell、Tool、MCP、Gateway へ縮小継承する。
 
-`PulseController` より下位の private メソッドを直接呼ぶ意図的な迂回は完全には防げないが、通常の公開実行経路はすべて gate を通す。private 実行器には「テスト以外から直接呼ばない」構造と回帰検査を置く。
+`PulseController` より下位の private メソッドを直接呼ぶ意図的な迂回は完全には防げないが、通常の公開実行経路はすべて gate を通す。private executor には「テスト以外から直接呼ばない」構造と回帰検査を置く。
 
 ### 9.3 第3層: Live Test Lease
 
@@ -318,7 +318,7 @@ Lease 発行の人間確認方法は実装時に次から選ぶ。
 ### 11.2 Schedule / Autonomy / Phenomenon
 
 - HTTP request から `system_*` authority を自己申告できない。
-- server 内部の登録済み scheduler / wiring が、正典データを参照して発行する。
+- server 内部の登録済み scheduler / wiring が、基準データ (正) を参照して発行する。
 - schedule prompt や phenomenon payload は user role に偽装せず、既存の system/event provenance を保持する。
 - scheduler authority から developer authority や human authority へ昇格しない。
 
@@ -373,9 +373,9 @@ assistant/persona message は、認可済み Persona Pulse の `pulse_id` と `a
 
 本文や秘密 credential は audit log に保存しない。
 
-## 13. 実行台帳との関係
+## 13. 実行記録テーブル (execution_ledger) との関係
 
-[実行台帳](execution_ledger.md) は、**許可された不可逆実行が始まった後**の状態と記録を一致させる。本境界は、その実行を始めてよいかを決める前段である。
+[実行記録テーブル (execution_ledger)](execution_ledger.md) は、**許可された不可逆実行が始まった後**の状態と記録を一致させる。本境界は、その実行を始めてよいかを決める前段である。
 
 正しい順序:
 
@@ -393,7 +393,7 @@ Permit 検証
 
 許可済み操作では、`execution_ledger` に `authority_id` / `origin_kind` を関連付ける。これにより「実行されたが記録待ち」と「そもそも許可されなかった」を混同しない。
 
-Permit の一回限り消費と `client_message_id` の冪等性は同じ transaction / reservation 規則で整合させる。永続化失敗時に同じ正当な送信を安全に retry できる一方、同じ Permit で別 Pulse を二重起動できない状態機械を定義する。
+Permit の一回限り消費と `client_message_id` の再実行安全性 (冪等性) は同じ transaction / reservation 規則で整合させる。永続化失敗時に同じ正当な送信を安全に retry できる一方、同じ Permit で別 Pulse を二重起動できない状態機械を定義する。
 
 ## 14. Embodiment Gateway の境界
 
@@ -509,7 +509,7 @@ saiverse/security/
 - debug Pulse API
 - Embodiment Gateway ingress
 
-route ごとの if 文へ散らさず、中央 gate と authority 型を正典にする。
+route ごとの if 文へ散らさず、中央 gate と authority 型を基準仕様 (正) にする。
 
 ## 18. 段階実装
 
@@ -525,7 +525,7 @@ route ごとの if 文へ散らさず、中央 gate と authority 型を正典�
 ### Phase 2: UI 証明と owner auth
 
 - loopback を含む owner auth の整理
-- ブラウザ鍵ペアリング
+- ブラウザの署名鍵ペアリング
 - challenge / nonce / body hash
 - `/chat/send` / `/chat/utter` の Permit 消費
 - provenance 保存
@@ -619,7 +619,7 @@ route ごとの if 文へ散らさず、中央 gate と authority 型を正典�
 
 実装着手時に決める。
 
-1. ブラウザ鍵の保存を WebCrypto + IndexedDB とするか、WebAuthn credential を通常署名にも使うか。
+1. ブラウザの署名鍵の保存を WebCrypto + IndexedDB とするか、WebAuthn credential を通常署名にも使うか。
 2. 初回 device pairing を owner token 入力、QR、一回限りコードのどれにするか。
 3. Live Test Lease 発行時に Windows Hello を必須とするか。
 4. authority / permit / nonce の永続テーブルを execution ledger に統合するか、security schema として分けるか。
@@ -628,7 +628,7 @@ route ごとの if 文へ散らさず、中央 gate と authority 型を正典�
 7. paid call 上限を request 数、provider usage、推定費用のどれで強制するか。
 8. 複数ブラウザ・スマホ・HMD の owner device revoke UI。
 9. Discord 等の外部ユーザー入力を `device_utterance` ではなく、外部 identity authority としてどう表現するか。
-10. Gateway が別 process / 別 host の場合の capability 署名・鍵ローテーション。
+10. Gateway が別 process / 別 host の場合の capability 署名・キーローテーション。
 
 ## 22. 決定事項記録
 
@@ -637,7 +637,7 @@ route ごとの if 文へ散らさず、中央 gate と authority 型を正典�
 - 本番ペルソナへの無承認入力事故を受け、記憶上の規範だけでなくコード側のストッパーを設計する方針を合意。
 - 完全な侵入防止ではなく、規範を忘れた開発エージェントの通常操作を止め、突破には明示的な人間承認または境界改変を要求することを目的とする。
 - 解の骨格を **ペアリング済み UI/Device の Operation Permit + Persona Runtime Gate + Live Test Lease** の三層とする。
-- HTTP route だけでなく、persist 前と Pulse 実行前の二つのランタイム関所を必須とする。
+- HTTP route だけでなく、persist 前と Pulse 実行前の二つのランタイムチェックポイントを必須とする。
 - Schedule / Autonomy / Phenomenon は人間発話とは別の内部 authority で守り、ペルソナの正規の自律性を止めない。
 - Embodiment Gateway も authority の縮小継承先とし、direct command は Lease または隔離 realm に限定する。
-- 本書は設計正典の作成まで。実装時期は別途決定し、現時点では既存ランタイムの挙動を変更しない。
+- 本書は設計の基準仕様 (正) の作成まで。実装時期は別途決定し、現時点では既存ランタイムの挙動を変更しない。

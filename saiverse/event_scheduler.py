@@ -128,8 +128,8 @@ class EventScheduler:
         :meth:`schedule` との違いは上書きしないことだけで、判定と登録を同じロック
         区間で行う点が肝 (2026-07-29 追加)。``has_key`` で確認してから ``schedule``
         を呼ぶ形 (check-then-act) では、その隙間に別スレッドが入れた予約を上書き
-        してしまう。用途は「失われた予約を復旧する」操作 — 復旧は穴を埋める仕事で
-        あって、現に生きている予約を置き換える仕事ではない。
+        してしまう。用途は「失われた予約を復旧する」操作 — 復旧は欠落を補う処理で
+        あって、現に生きている予約を置き換える処理ではない。
 
         Returns:
             登録したら True、既存の有効な予約があって何もしなかったら False。
@@ -172,7 +172,7 @@ class EventScheduler:
             fire_at: 発火時刻 (naive datetime, ローカルタイム想定)。
                 過去時刻を渡すと即座に発火対象になる。
             callback: 発火時に呼ばれる関数。引数なし、戻り値無視。
-                例外を投げてもよい (WARN ログ + 該当予約消去で吸収)。
+                例外を投げてもよい (WARN ログ + 該当予約消去で捕捉して処理)。
             key: 予約識別子。同じ key で再 schedule すると古い予約は cancel される。
                 慣習: ``"<source>:<id>"`` (例 ``"ttl:air_city_a"``)。
                 **既存を残したい場合は** :meth:`schedule_if_absent` を使う。
@@ -225,8 +225,8 @@ class EventScheduler:
 
         (persona, model) 単位の予約 key (例 ``ttl:{persona_id}:{model_key}``) を
         「その persona の全 model 分」まとめて止めるための入口。呼び出し側が
-        model を列挙できない (どの model の Session が見張り中か知らない) 場面で
-        使う — 例: ライフ終端の keep-alive 一括 cancel
+        model を列挙できない (どの model の Session が定期監視 (TTL 予約) 中か
+        知らない) 場面で使う — 例: ライフ終端の keep-alive 一括 cancel
         (``saiverse.day_plan._cancel_keepalive_reservation``)。
         """
         with self._cond:
@@ -359,7 +359,7 @@ class EventScheduler:
         LOGGER.info("[event_scheduler] dispatch loop ended")
 
     def _fire(self, entry: _Entry) -> None:
-        """callback を呼び、例外を WARN ログで吸収する。"""
+        """callback を呼び、例外を WARN ログで捕捉する。"""
         if entry.cancelled:
             # 取り出した直後にキャンセルされたケース。callback は呼ばない。
             return

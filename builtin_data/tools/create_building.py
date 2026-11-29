@@ -4,11 +4,71 @@ This tool allows personas to create new buildings with specified properties.
 The interior image can be provided as a URI or generated on-the-fly.
 """
 import logging
+from pathlib import Path
 from typing import Optional
 
 from tools.core import ToolSchema, ToolResult
 
 logger = logging.getLogger(__name__)
+
+
+def _checked_interior_image_path(
+    interior_image_path: Optional[str],
+    persona_id: Optional[str],
+    manager,
+) -> Optional[str]:
+    """Return the value to store in ``Building.IMAGE_PATH``, or None.
+
+    A saiverse:// URI goes through ``resolve_extended_media_uri`` (which only
+    returns paths inside the allowed roots) and must exist. A plain file path
+    must pass ``saiverse.file_policy.enforce_allowed_file_path`` (a relative
+    path is checked under SAIVERSE_HOME, where ``_resolve_building_image``
+    resolves it later); it is returned with ``~`` expanded and otherwise
+    unchanged.
+    """
+    if not interior_image_path:
+        return None
+
+    from saiverse.media_utils import resolve_extended_media_uri
+
+    # Check if it's a saiverse:// URI
+    if interior_image_path.startswith("saiverse://"):
+        building_id = None
+        if persona_id:
+            persona = manager.all_personas.get(persona_id)
+            if persona:
+                building_id = getattr(persona, "current_building_id", None)
+        resolved = resolve_extended_media_uri(interior_image_path, persona_id, building_id)
+        if resolved and resolved.exists():
+            resolved_image_path = str(resolved)
+            logger.info(f"[create_building] Resolved interior image URI: {interior_image_path} -> {resolved_image_path}")
+            return resolved_image_path
+        logger.warning(f"[create_building] Failed to resolve interior image URI: {interior_image_path}")
+        return None
+
+    # Assume it's a direct file path.
+    # The stored value is later resolved by saiverse.media_utils
+    # (_resolve_building_image): a relative path is joined under SAIVERSE_HOME.
+    # The check uses the same base, and the "~"-expanded string is what gets
+    # stored, so the checked path and the stored path are the same.
+    import os
+
+    from saiverse.data_paths import get_saiverse_home
+    from saiverse.file_policy import enforce_allowed_file_path
+
+    expanded = os.path.expanduser(interior_image_path)
+    candidate = Path(expanded)
+    if not candidate.is_absolute():
+        candidate = get_saiverse_home() / candidate
+    try:
+        enforce_allowed_file_path(candidate)
+    except ValueError as exc:
+        logger.warning(
+            "[create_building] Rejected interior image path %r outside the allowed roots (%s)",
+            interior_image_path, exc,
+        )
+        return None
+    return expanded
 
 
 def create_building(
@@ -32,7 +92,6 @@ def create_building(
         Result message indicating success or failure.
     """
     from tools.context import get_active_manager, get_active_persona_id
-    from saiverse.media_utils import resolve_extended_media_uri
 
     manager = get_active_manager()
     persona_id = get_active_persona_id()
@@ -43,24 +102,9 @@ def create_building(
     city_id = manager.city_id
 
     # Resolve interior image path if provided
-    resolved_image_path = None
-    if interior_image_path:
-        # Check if it's a saiverse:// URI
-        if interior_image_path.startswith("saiverse://"):
-            building_id = None
-            if persona_id:
-                persona = manager.all_personas.get(persona_id)
-                if persona:
-                    building_id = getattr(persona, "current_building_id", None)
-            resolved = resolve_extended_media_uri(interior_image_path, persona_id, building_id)
-            if resolved and resolved.exists():
-                resolved_image_path = str(resolved)
-                logger.info(f"[create_building] Resolved interior image URI: {interior_image_path} -> {resolved_image_path}")
-            else:
-                logger.warning(f"[create_building] Failed to resolve interior image URI: {interior_image_path}")
-        else:
-            # Assume it's a direct file path
-            resolved_image_path = interior_image_path
+    resolved_image_path = _checked_interior_image_path(
+        interior_image_path, persona_id, manager,
+    )
 
     # Create the building
     result = manager.create_building(

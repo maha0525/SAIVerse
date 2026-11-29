@@ -10,11 +10,11 @@ v0.2.x までの Memopedia は、抽出器 (``entity_extractor``) が抽出し�
 ## 何を判定しているのか
 
 **判定の目的は「誰が書いたか」ではない。「ユーザーとして本文に残しておかないと
-まずいものかどうか」である** (まはー裁定 2026-08-05、intent §5.2)。
+まずいものかどうか」である** (まはーの設計決定 2026-08-05、intent §5.2)。
 
 記法の判定が実際に効いているのも著者ではなく形のほうで、地の文・太字・入れ子・
 コードフェンスを本文に残すのは「人が書いたから」ではなく **Fragment (1 行 1 件)
-の器に収まらないから**。著者は代理指標であって目的ではない。
+のデータ構造に収まらないから**。著者は代理指標であって目的ではない。
 
 そのうえで、記法は片側にしか効かない:
 
@@ -43,7 +43,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 LOGGER = logging.getLogger(__name__)
 
-#: 指紋を作るときの区切り (値の境界を潰さないため)
+#: 比較用ハッシュを作るときの区切り (値の境界を潰さないため)
 SEP = b"\x00"
 END = b"\x01"
 
@@ -97,7 +97,7 @@ class FragmentDraft:
         編集来歴に ``entity_extractor`` の追記として現れる。**確証あり**。
     ``notation``
         来歴に無く、記法が同じというだけ。**確証なし** —— この段の行は
-        自動では変換せず、1 行ずつユーザーが決める (まはー裁定 2026-08-05)。
+        自動では変換せず、1 行ずつユーザーが決める (まはーの設計決定 2026-08-05)。
     """
 
     content: str
@@ -138,7 +138,7 @@ class LinePlan:
             来歴が「抽出器が足した行」だと裏づけたもの。確証あり。
         ``pending``
             来歴に無く、記法だけが根拠のもの。**ユーザーが 1 行ずつ決める**
-            (まはー裁定 2026-08-05)。機械は決めない。
+            (まはーの設計決定 2026-08-05)。機械は決めない。
         ``date_heading``
             日付見出し。ブロックの中身が全部出ていったら消える。
         ``body``
@@ -157,7 +157,7 @@ class LinePlan:
 class BodySplit:
     """1 ページぶんの判定結果。
 
-    三段 (まはー裁定 2026-08-05):
+    三段 (まはーの設計決定 2026-08-05):
 
     1. 来歴に ``entity_extractor`` の追記として現れる行 → :attr:`fragments`
     2. 来歴に無いが記法が同じ行 → :attr:`pending`
@@ -209,11 +209,11 @@ class BodySplit:
 
         1. Fragment へ移す行
         2. 中身が全部出ていったブロックの日付見出し
-        3. **その見出しの直上に連なる空白行の帯** —— 各見出しは自分の直上の
-           空白帯 (前のブロックとの区切り。空白・全角空白だけの行を含み、
-           連続していれば複数行) を所有していて、見出しが消えるときは帯ごと
-           消える。ファイル先頭のブロックでは、先頭に積まれた空白行がその帯に
-           あたる。見出しが残るなら帯もそのまま残る
+        3. **その見出しの直上に連なる空白行の塊** —— 各見出しは自分の直上の
+           空白行区間 (前のブロックとの区切り。空白・全角空白だけの行を含み、
+           連続していれば複数行) を所有していて、見出しが消えるときは空白行区間ごと
+           消える。ファイル先頭のブロックでは、先頭に積まれた空白行がその区間に
+           あたる。見出しが残るなら空白行区間もそのまま残る
 
         3 を一緒に抜くのが要点 (まはー 2026-08-06)。抜いたあとで「残った文字列が
         空っぽか」を判定する後始末をやると、「空っぽとは何か」を定義する羽目に
@@ -253,9 +253,9 @@ class BodySplit:
         """保留行の決定を織り込んで本文を組み立てる。
 
         **抜く行を除いて、原文の行をそのまま連結するだけ。** 改行コードの変換も、
-        空行の畳み込みも、前後の空行の除去も、空になったかどうかの判定もしない。
-        整形を混ぜると「文字を移すだけ」という約束が崩れ、しかも逐語の検算では
-        捕まらない (Codex 指摘 2026-08-05)。
+        空行の圧縮も、前後の空行の除去も、空になったかどうかの判定もしない。
+        整形を混ぜると「文字を移すだけ」という約束が崩れ、しかも逐語の検証では
+        検出できない (Codex 指摘 2026-08-05)。
 
         Args:
             decisions: 行番号 → ``"fragment"`` / ``"body"``。**既定は本文に残す** ——
@@ -301,7 +301,7 @@ def _strip_bullet(line: str) -> str:
     """``- 本文`` から本文だけを取り出す (逐語。要約も補完もしない)。
 
     **末尾は削らない。** Markdown では行末の空白 2 つが改行の意味を持つ。
-    ``strip()`` で丸ごと落とすと、原文と Fragment が食い違うのに逐語の検算は
+    ``strip()`` で丸ごと落とすと、原文と Fragment が食い違うのに逐語の検証は
     通ってしまう (Codex 指摘 2026-08-05)。落とすのは行頭の字下げと箇条書き記号だけ。
     """
     body = line.lstrip()[1:]
@@ -479,7 +479,7 @@ def split_page_body(
 CONVERSION_SOURCE = "body_to_fragment"
 
 #: Chronicle のページは対象外。Fragment が ``chronicle_entry_id`` で *指す先*
-#: であって、Fragment を持つ側ではない。物語文を行へ刻むと文脈が壊れる。
+#: であって、Fragment を持つ側ではない。物語文を行単位に分割すると文脈が壊れる。
 _EXCLUDED_CATEGORIES = ("chronicle",)
 
 _HUNK_HEADER = re.compile(r"^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@")
@@ -489,11 +489,11 @@ _MACHINE_EDIT_SOURCES = ("entity_extractor",)
 
 
 def init_body_conversion_table(conn: sqlite3.Connection) -> None:
-    """変換の実行記録テーブルを冪等に用意する。
+    """変換の実行記録テーブルを、再実行しても安全 (冪等) に用意する。
 
     「どの実行が何を作ったか」を持つのはこの表だけ。取り消しはここを見る。
     変換前の本文は編集来歴 (``memopedia_page_edit_history``) が持つので、
-    この表には持たせない (真実の置き場をひとつにする)。
+    この表には持たせない (データの正本をひとつにする)。
     """
     conn.execute(
         """
@@ -536,8 +536,8 @@ def _target_pages(conn: sqlite3.Connection) -> List[tuple]:
     一覧で線を引くと、新しいカテゴリが増えるたびに漏れる (Codex 指摘 2026-08-05)。
 
     Chronicle は例外的に名指しで外す。Fragment が ``chronicle_entry_id`` で
-    *指す先* であって Fragment を持つ側ではなく、物語文を行へ刻むと文脈が壊れる。
-    trunk (カテゴリの根っこ) も中身を持たない器なので外す。
+    *指す先* であって Fragment を持つ側ではなく、物語文を行単位に分割すると文脈が壊れる。
+    trunk (カテゴリルート) も中身を持たないコンテナなので外す。
     """
     holes = ",".join("?" for _ in _EXCLUDED_CATEGORIES)
     sources = ",".join("?" for _ in _MACHINE_EDIT_SOURCES)
@@ -560,10 +560,10 @@ def _target_pages(conn: sqlite3.Connection) -> List[tuple]:
 
 
 def _line_key(text: str) -> str:
-    """検算用の行キー。箇条書きは ``- 本文`` の形に均す。
+    """検証用の行キー。箇条書きは ``- 本文`` の形に揃える。
 
     本文に残る行は原文のまま、Fragment 側は中身だけを持つ。同じ記述を同じキーで
-    数えないと、書きぶりの揺れが「行が消えた・現れた」として検算に出てしまう。
+    数えないと、書きぶりの揺れが「行が消えた・現れた」として検証に出てしまう。
     """
     stripped = text.strip()
     if MACHINE_BULLET.match(stripped):
@@ -572,7 +572,7 @@ def _line_key(text: str) -> str:
 
 
 def _record_lines(bucket: Dict[str, int], text: str) -> None:
-    """検算用に記述行を数える。日付見出しは器なので数えない。"""
+    """検証用に記述行を数える。日付見出しは入れ物なので数えない。"""
     for line in (text or "").splitlines():
         if not line.strip() or _date_heading(line):
             continue
@@ -664,7 +664,7 @@ def attested_machine_lines(conn: sqlite3.Connection) -> Dict[str, Dict[str, int]
     ありにするため。集合で持つと、人が複製した 2 つ目や、削除後に人が書き直した
     行まで自動変換されてしまう (Codex 指摘 2026-08-05)。
 
-    ⚠ ``edit_source`` が示すのは **編集がどの口から入ったか** であって、その文章を
+    ⚠ ``edit_source`` が示すのは **編集がどの経路から入ったか** であって、その文章を
     誰が書いたかではない。実機 aifi の ``manual_ui`` 編集は、抽出器と同じ日付ブロック
     形式の内容を一括で流し込んでいた。だから確証に数えるのは
     ``entity_extractor`` の追記だけで、他の経路で入った行は
@@ -684,10 +684,10 @@ def attested_machine_lines(conn: sqlite3.Connection) -> Dict[str, Dict[str, int]
 
 
 def assert_ledger_is_usable(conn: sqlite3.Connection) -> None:
-    """変換台帳に、ページや指紋を持たない行が無いことを確かめる。
+    """変換記録テーブルに、ページや比較用ハッシュを持たない行が無いことを確かめる。
 
     ``page_id`` / ``digest`` は後から足した列なので、古いビルドで作られた行は
-    NULL になりうる。NULL を黙って読み飛ばすと「移動済み」を数え落として、
+    NULL になりうる。NULL をエラーを出さずに読み飛ばすと「移動済み」を数え落として、
     ユーザーが書き直した行を抽出器由来と誤認する (Codex 指摘 2026-08-05)。
     """
     broken = conn.execute(
@@ -712,10 +712,10 @@ def _digest_of(text: str) -> str:
 
 
 def _page_digest(title: str, summary: str, content: str, is_deleted: Any) -> str:
-    """取り消しが上書きする範囲ぜんぶの指紋。
+    """取り消しが上書きする範囲ぜんぶの比較用ハッシュ。
 
     本文だけを見ていると、変換後にタイトルや要約だけを直した編集を競合と
-    見なせず、取り消しがそれを黙って戻してしまう (Codex 指摘 2026-08-05)。
+    見なせず、取り消しがそれをエラーを出さずに元へ戻してしまう (Codex 指摘 2026-08-05)。
     復元する値は全部ここに含める。
     """
     return _digest_of(
@@ -726,16 +726,16 @@ def _page_digest(title: str, summary: str, content: str, is_deleted: Any) -> str
 
 
 def _already_moved_out(conn: sqlite3.Connection) -> Dict[str, Dict[str, int]]:
-    """ページごとに、この変換がすでに本文の外へ出した記述の指紋と回数。
+    """ページごとに、この変換がすでに本文の外へ出した記述の比較用ハッシュと回数。
 
     来歴の回数は「抽出器がこれまでに何回足したか」の累計で、いまの本文のどの行に
     対応するかを持たない。一度変換したあとユーザーが同じ文字列を本文へ書き直すと、
     来歴 1 回・本文 1 行となって自動変換されてしまう (Codex 指摘 2026-08-05)。
 
-    数える先は **変換台帳に記録した移動分だけ**。現存する Fragment の本文を
+    数える先は **変換記録テーブルに記録した移動分だけ**。現存する Fragment の本文を
     数えると、手で作った Fragment まで移動分として差し引き、逆に変換後に
-    Fragment の本文が編集されると差し引けなくなる。台帳は移した時点の指紋を
-    持つので、あとで中身が編集されても移動の実績は揺るがない。
+    Fragment の本文が編集されると差し引けなくなる。記録テーブルは移した時点の
+    比較用ハッシュを持つので、あとで中身が編集されても移動の実績は揺るがない。
 
     ただし **消された Fragment は「外に出したまま」ではない**。一般の rollback や
     手動削除のあと本文に戻った記述を、移動済みとして数え落とさないよう、いま
@@ -786,7 +786,7 @@ def _partition_drafts(
 
     同じページに、同じ本文・両立する日付 (同じ日付か、日付なし) の Fragment が
     既にあれば、新しくは作らず **本文から抜くだけ** にする。記憶は既に Fragment 側に
-    あるので、ユーザーとして失うものは無い (まはー裁定 2026-08-05:
+    あるので、ユーザーとして失うものは無い (まはーの設計決定 2026-08-05:
     本質は「本文に残しておかないとまずいものかどうか」)。
 
     既存 Fragment 1 つが照合に使えるのは 1 回だけ —— 同じ行が 2 回観測されて
@@ -878,12 +878,12 @@ def _block_view(split: BodySplit) -> List[Dict[str, Any]]:
 
 
 def _ledger_state(conn: sqlite3.Connection) -> List[tuple]:
-    """指紋に含める変換台帳の状態。
+    """状態スナップショットに含める変換記録テーブルの状態。
 
     **Fragment がいま存在するかも含める。** 差し引き (:func:`_already_moved_out`)
     は現存する Fragment に紐づく行だけを数えるので、下見のあとに Fragment が
-    消されると判定が変わる。指紋がそれを見ていないと、保留だった行が確証あり
-    として無承認で変換される (Codex 指摘 2026-08-05)。
+    消されると判定が変わる。比較用ハッシュがそれを見ていないと、保留だった行が
+    確証ありとして無承認で変換される (Codex 指摘 2026-08-05)。
     """
     return conn.execute(
         "SELECT c.run_id, c.kind, c.ref_id, COALESCE(c.page_id, ''), "
@@ -901,10 +901,10 @@ def _fingerprint_of(
     ledger: Optional[List[tuple]] = None,
     frag_index: Optional[Dict[str, Dict[Tuple[str, Optional[str]], List[str]]]] = None,
 ) -> str:
-    """読み取ったその行そのものから指紋を作る。
+    """読み取ったその行そのものから比較用ハッシュを作る。
 
-    別 SELECT で取り直すと、下見が読んだ状態と指紋の状態がずれる —— 返した
-    指紋は新しいのに画面の中身は古い、という食い違いが起こる
+    別 SELECT で取り直すと、下見が読んだ状態とスナップショットの状態がずれる ——
+    返した比較用ハッシュは新しいのに画面の中身は古い、という食い違いが起こる
     (Codex 指摘 2026-08-05)。
     """
     digest = hashlib.sha256()
@@ -919,8 +919,8 @@ def _fingerprint_of(
             digest.update(SEP)
         # 既にある Fragment は「新しく作るか、既存へ寄せるか」の判定に効く。
         # 下見のあとで Fragment が増減したら、選んだ行の行き先が変わりうるので
-        # 再下見を要求する (台帳に載らない移行期の Fragment は _ledger_state では
-        # 捕まらない)。
+        # 再下見を要求する (記録テーブルに載らない移行期の Fragment は
+        # _ledger_state では捕まらない)。
         for (text, frag_date), ids in sorted(
             (frag_index or {}).get(page_id, {}).items(),
             key=lambda kv: (kv[0][1] or "", kv[0][0]),
@@ -928,7 +928,7 @@ def _fingerprint_of(
             digest.update(f"{len(ids)}:{frag_date or ''}:{text}".encode("utf-8"))
             digest.update(SEP)
         digest.update(END)
-    # 既に外へ出した分は判定に効くので、台帳が変われば指紋も変わるべき
+    # 既に外へ出した分は判定に効くので、記録テーブルが変われば比較用ハッシュも変わるべき
     for row in ledger or ():
         digest.update(("|".join(str(v) for v in row)).encode("utf-8"))
         digest.update(SEP)
@@ -936,10 +936,10 @@ def _fingerprint_of(
 
 
 def conversion_fingerprint(conn: sqlite3.Connection) -> str:
-    """判定の入力すべての指紋 (対象ページの本文 **と** 来歴の裏づけ **と** 台帳)。
+    """判定の入力すべての比較用ハッシュ (対象ページの本文 **と** 来歴の裏づけ **と** 記録テーブル)。
 
     下見と実行の間に本文が変われば、ユーザーが選んだ行番号は別の行を指しうる。
-    本文が同じでも来歴や台帳が変われば「確証あり / 保留」の振り分けが変わり、
+    本文が同じでも来歴や記録テーブルが変われば「確証あり / 保留」の振り分けが変わり、
     ユーザーが「本文に残す」と決めた行が確証あり側へ回って勝手に変換される。
     """
     return _fingerprint_of(
@@ -965,8 +965,8 @@ def preview_conversion(
     init_body_conversion_table(conn)
     assert_ledger_is_usable(conn)
 
-    # 下見の結果と指紋は **同じ一読み** から作る。途中でページが増えたり本文が
-    # 変わったりすると、返す指紋と画面の中身が別々の状態を指す。
+    # 下見の結果と比較用ハッシュは **同じ一読み** から作る。途中でページが増えたり本文が
+    # 変わったりすると、返す比較用ハッシュと画面の中身が別々の状態を指す。
     own_snapshot = not conn.in_transaction
     if own_snapshot:
         conn.execute("BEGIN DEFERRED")
@@ -976,7 +976,7 @@ def preview_conversion(
         frag_index = _existing_fragment_index(conn)
         rows = _target_pages(conn)
         # 画面の「全 N ページ中」の分母。生きているページ全部 (変換対象外も含む)。
-        # trunk はカテゴリの器でありユーザーの目に「ページ」として映らないので外す
+        # trunk はカテゴリのコンテナでありユーザーの目に「ページ」として映らないので外す
         total_page_count = conn.execute(
             "SELECT COUNT(*) FROM memopedia_pages "
             "WHERE (is_deleted = 0 OR is_deleted IS NULL) "
@@ -1096,18 +1096,18 @@ def apply_conversion(
 
     来歴が裏づけた行はそのまま Fragment にする。記法だけが根拠の保留行は、
     ``decisions`` で ``"fragment"`` と明示されたものだけを Fragment にする ——
-    **判断がない保留行は本文に残す**。機械が代わりに決めない (まはー裁定)。
+    **判断がない保留行は本文に残す**。機械が代わりに決めない (まはーの設計決定)。
 
     **全ページを単一トランザクションで書く。** 途中で失敗したら 1 ページも
     変わっていない状態へ戻す —— ページごとに確定していくと、失敗した変換の
     残骸が本文と Fragment に散る (Codex 指摘 2026-08-05)。
 
     Args:
-        expected_fingerprint: 下見が返した指紋。判定の入力が変わっていれば、
+        expected_fingerprint: 下見が返した比較用ハッシュ。判定の入力が変わっていれば、
             ユーザーが選んだ行番号が別の行を指しうるので実行しない。
 
     Raises:
-        ValueError: 逐語の検算に失敗した / 指紋が食い違う / 指紋が無い場合。
+        ValueError: 逐語の検証に失敗した / 比較用ハッシュが食い違う / 比較用ハッシュが無い場合。
     """
     from sai_memory.memopedia.storage import generate_diff, record_page_edit
 
@@ -1144,7 +1144,7 @@ def apply_conversion(
     conn.execute("BEGIN IMMEDIATE")
     try:
         # 書き込みロックを取ってから、判定の入力がまだ同じかを取り直して確かめる。
-        # 検算とロック取得の間に割り込まれると、確かめた姿と違う本文へ書いてしまう。
+        # 検証とロック取得の間に割り込まれると、確かめた姿と違う本文へ書いてしまう。
         if conversion_fingerprint(conn) != expected_fingerprint:
             raise ValueError(
                 "実行直前に対象ページの本文か編集来歴が変わりました"
@@ -1192,7 +1192,7 @@ def apply_conversion(
 
             for draft in to_create:
                 frag_id = str(uuid.uuid4())
-                # 列の並びは storage.create_fragment と同じ。あちらが正典で、ここは
+                # 列の並びは storage.create_fragment と同じ。あちらが基準仕様 (正) で、ここは
                 # 一括変換を 1 トランザクションに収めるための同型の書き込み。
                 conn.execute(
                     "INSERT INTO memopedia_fragments "
@@ -1210,7 +1210,7 @@ def apply_conversion(
                 frag_n += 1
             for draft, existing_id in dedup:
                 # 同じ内容の Fragment が既にある行 (移行期の二重書き込み)。新しくは
-                # 作らず、本文から抜いた事実だけを台帳に刻む。ref_id は寄せた先の
+                # 作らず、本文から抜いた事実だけを記録テーブルに書き込む。ref_id は寄せた先の
                 # 既存 Fragment —— 取り消しは本文の復元だけ行い、この Fragment には
                 # 触らない (変換が作ったものではないから)。
                 conn.execute(
@@ -1252,7 +1252,7 @@ def _edited_fragments(
 
     Fragment の編集はページの編集来歴に残らないので、来歴だけを見ていると
     「後続の編集は無い」と判断して、編集内容ごと消してしまう
-    (Codex 指摘 2026-08-05)。作った時点の指紋と突き合わせる。
+    (Codex 指摘 2026-08-05)。作った時点の比較用ハッシュと突き合わせる。
     """
     edited: List[Dict[str, Any]] = []
     for row in rows:
@@ -1263,7 +1263,7 @@ def _edited_fragments(
             "SELECT content FROM memopedia_fragments WHERE id = ?", (ref_id,)
         ).fetchone()
         if current is None:
-            # 既に消えている。取り消しで復元できないので、黙って進めない。
+            # 既に消えている。取り消しで復元できないので、無視して進めない。
             edited.append({"fragment_id": ref_id, "content": None, "missing": True})
             continue
         if _digest_of(current[0] or "") != digest:
@@ -1276,10 +1276,10 @@ def _later_edits(
 ) -> List[Dict[str, Any]]:
     """変換より後に本文が変わったページを洗う。
 
-    判定の軸は **「変換が書いた姿の指紋」と現在の値の突き合わせ**。編集来歴を
+    判定の軸は **「変換が書いた状態の比較用ハッシュ」と現在の値の突き合わせ**。編集来歴を
     数える方式に頼らないのは、``Memopedia.update_page`` がページ更新と来歴を別々に
     commit するため、その隙間では「本文は変わったのに来歴が無い」状態が成立する
-    から (Codex 指摘 2026-08-05)。他所の記帳の仕方に取り消しの安全を預けない。
+    から (Codex 指摘 2026-08-05)。他所の記録の書き方に取り消しの安全を預けない。
 
     来歴は補助として併記する (誰が触ったかが分かると判断しやすい)。
     """
@@ -1472,7 +1472,7 @@ def revert_conversion(
                 commit=False,
             )
             # 変換対象は必ず is_deleted=0 のページなので、変換前の姿へ戻すとは
-            # 閉架も解くこと。ここを落とすと、force で戻したページが本文だけ
+            # 閉架も解くこと。ここを漏らすと、force で戻したページが本文だけ
             # 復元されて一覧から消えたまま残る (Codex 指摘 2026-08-05)。
             conn.execute(
                 "UPDATE memopedia_pages "

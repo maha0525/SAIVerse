@@ -1291,7 +1291,7 @@ class ItemService:
             entry["slot_number"] = location.get("slot_number")
             # 入れ物の中身の描画にも「最近触られた順」の上限があるので、部屋直下と
             # 同じ軸 (置き場所の更新時刻) をここでも載せる
-            # (docs/intent/room_item_display_cap.md 設計 1、2026-09-11 第三回裁定)。
+            # (docs/intent/room_item_display_cap.md 設計 1、2026-09-11 第三回設計決定)。
             entry["location_updated_at"] = location.get("updated_at")
             item_type = (item.get("type") or "").lower()
             if item_type == "bag":
@@ -1383,7 +1383,7 @@ class ItemService:
 
         参照は同一性（short_id）で行う。スロット（位置）は locator であって
         同一性ではないため参照には使わない（intent reference_addressing I5）。
-        ``persona_id`` / ``building_id`` は呼び出し側の文脈保持のため残すが、
+        ``persona_id`` / ``building_id`` は呼び出し側のコンテキスト保持のため残すが、
         short_id は世界全体で一意なので解決には使わない。
         UUID 形式はそのまま返す（後方互換）。
         """

@@ -1,45 +1,45 @@
-"""極小 run の隣人吸収 (docs/issues/arasuji_tiny_run_absorption.md、2026-08-31 裁定).
+"""極小 run の隣接あらすじへの統合 (absorption) (docs/issues/arasuji_tiny_run_absorption.md、2026-08-31 設計決定).
 
-歯抜け被覆 (編纂済みに挟まれた孤立メッセージ) が作る極小 run (材料 0.5U 未満)
-に単独の LLM 編纂を走らせると、材料が薄すぎて参考文脈からの借用 = 捏造あらすじが
-生まれる (裁定の実証記録は issue)。本モジュールはその機械化:
+断続的な要約漏れ (要約済みに挟まれた孤立メッセージ) が作る極小 run (材料 0.5U 未満)
+に単独の LLM 要約生成を走らせると、材料が薄すぎて参考コンテキストからの借用 = 捏造あらすじが
+生まれる (設計決定の実証記録は issue)。本モジュールはその自動化:
 
 - **検出** (:func:`split_plan_for_absorption`): 整列計画 (plan_alignment) の
   チャンクから材料 0.5U 未満のもの = 極小 run を選り分ける。閾値は
-  ``target_chars // 2`` で導出する (U はチャンク計画と同じ物差し — 裁定 2)。
-- **計画** (:func:`plan_absorption`): 極小 run ごとに開く隣人 Lv1 を
+  ``target_chars // 2`` で導出する (U はチャンク計画と同じ基準 — 設計決定 2)。
+- **計画** (:func:`plan_absorption`): 極小 run ごとに展開する隣接 Lv1 を
   **後ろ (新しい側) → 居なければ同じスレッドの前側**の順で割り当て、同じ
-  隣人に割り当たった run を一つの item に束ねる (機構 D、
-  docs/intent/chronicle_coverage_gaps.md — 開き直しと再生成は隣人 1 個に
-  つき必ず一回)。隣人自体が極小なら、合計材料が 0.5U に届くまでさらに
-  後ろへ連鎖する。両方向とも隣人が居ない run は、発話 (実会話フィルタ) を
+  隣接 Lv1 に割り当たった run を一つの item にまとめる (機構 D、
+  docs/intent/chronicle_coverage_gaps.md — 展開と再生成は隣接 Lv1 1 個に
+  つき必ず一回)。隣接 Lv1 自体が極小なら、合計材料が 0.5U に届くまでさらに
+  後ろへ連鎖する。両方向とも隣接 Lv1 が無い run は、発話 (実会話フィルタ) を
   含むなら通常の生成へ回して独立の一次あらすじにし
   (``standalone_chunks`` — 機構 E)、発話ゼロ (機構の記録だけ) なら自動では
-  書かせず件数だけ数える (``silent_runs`` — 解消はユーザー操作に返す)。
-- **末尾の端数は anchor 引き戻しの対象** (裁定 5 改訂 — 「見送り」の概念は
-  廃止): 後ろに編纂済みが何も無い末尾の極小 run 群
-  (:func:`uncovered_tail_zone`) は、境界の anchor 行を run の最古まで引き
-  戻して提示窓の中へ戻す — 窓の中にあれば §16-1 の不変条件は満たされる
-  (LLM 不要の帳簿操作)。引き戻しの実行は sea 層
-  (sea/coverage_repair.run_tail_rewind — anchor 行は world DB にある) で、
+  書かせず件数だけ数える (``silent_runs`` — 解消はユーザー操作に委ねる)。
+- **末尾の端数はアンカーの巻き戻し (run_tail_rewind) の対象** (設計決定 5 改訂 — 「スキップ」の概念は
+  廃止): 後ろに要約済みが何も無い末尾の極小 run 群
+  (:func:`uncovered_tail_zone`) は、境界のアンカー (SessionAnchor) 行を run の最古まで巻き
+  戻して提示ウィンドウの中へ戻す — ウィンドウの中にあれば §16-1 の不変条件は満たされる
+  (LLM 不要の記録テーブル操作)。巻き戻しの実行は sea 層
+  (sea/coverage_repair.run_tail_rewind — アンカー行は world DB にある) で、
   本モジュールは対象の検出だけを持つ。
-- **実行** (:func:`run_absorption`): 隣人を開き直し (source の生ログに戻し)、
+- **実行** (:func:`run_absorption`): 隣接 Lv1 を展開し (source の生ログに戻し)、
   run と合わせた連続範囲で新しい Lv1 を生成して差し替える。生成が先・削除が後
-  (storage.regenerate_entry と同じ generate-then-swap) — LLM 失敗時は旧が無傷。
-- **上位の連鎖再生成** (裁定 3・4): 差し替えた Lv1 の先祖 (Lv2+) は
-  ``content_stale`` の印を親子帳簿の更新と同時に受け、「その上位の被覆範囲から
+  (storage.regenerate_entry と同じ generate-then-swap) — LLM 失敗時は旧エントリが無傷。
+- **上位の連鎖再生成** (設計決定 3・4): 差し替えた Lv1 の上位エントリ (Lv2+) は
+  ``content_stale`` の印を親子関連テーブルの更新と同時に受け、「その上位の要約対象範囲から
   時系列が抜けた時点」で本文を再生成する (:func:`regenerate_upper_entry` —
   id は変えず本文だけ更新するので、親子リンクは常に整合し、失敗しても
-  「本文だけ古い」で止まる)。ジョブ末尾で未 flush の先祖を全部 flush する。
-- **未完了の可視化** (裁定 6): 吸収の仕事が始まる前に arasuji_progress へ
-  「repair_incomplete」の印を置き、全部 (吸収 + flush) が済んでから外す。
-  途中で落ちれば印が残り、Chronicle タブの帯が「前回の処理が完了していません」
-  を出す。再実行は processed_ids (吸収済みの run は新エントリの source) と
-  ``content_stale`` の走査で続きから直る。
+  「本文だけ古い」状態で止まる)。ジョブ末尾で未 flush の上位エントリを全部 flush する。
+- **未完了の可視化** (設計決定 6): 短チャンクの統合 (absorption) の処理が始まる前に arasuji_progress へ
+  「repair_incomplete」の印を置き、全部 (統合 + flush) が済んでから外す。
+  途中で落ちれば印が残り、Chronicle タブの警告バナーが「前回の処理が完了していません」
+  を出す。再実行は processed_ids (統合済みの run は新エントリの source) と
+  ``content_stale`` の走査で続きから修復される。
 
-適用範囲は**再編纂経路のみ** (裁定 5): generate_chronicle の全量計画
+適用範囲は**Chronicle 再生成経路のみ** (設計決定 5): generate_chronicle の全量計画
 (compile_groups=None = API repair モード) と build_arasuji スクリプト。
-通常の Metabolism 畳み (退場範囲の編纂) には入れない。
+通常の Metabolism 圧縮 (古い会話の圧縮 (eviction) 範囲の Chronicle 生成) には入れない。
 """
 
 from __future__ import annotations
@@ -63,16 +63,16 @@ from sai_memory.arasuji.storage import (
 
 LOGGER = logging.getLogger(__name__)
 
-#: 単独編纂を止める閾値の分母 (X = U / 2 = 0.5U — 2026-08-31 まはー裁定 2)。
+#: 単独での Chronicle 生成を止める閾値の分母 (X = U / 2 = 0.5U — 2026-08-31 まはーによる設計決定 2)。
 TINY_RUN_DIVISOR = 2
 
 
 class AbsorptionError(RuntimeError):
-    """吸収・連鎖再生成の失敗 (LLM 応答空・帳簿更新失敗など)。
+    """短チャンクの統合 (absorption)・連鎖再生成の失敗 (LLM 応答空・DB 記録更新失敗など)。
 
-    呼び出し側 (generate_chronicle / スクリプト) は status="failed" に写像する。
+    呼び出し側 (generate_chronicle / スクリプト) は status="failed" として扱う。
     確定済みの差し替えはそのまま残り、再実行は processed_ids と content_stale
-    走査で続きから進む (冪等)。
+    走査で続きから進む (再実行しても安全 / 冪等)。
     """
 
 
@@ -86,7 +86,7 @@ def split_plan_for_absorption(
 ) -> tuple:
     """整列計画を (通常チャンクの計画, 極小チャンク列) に分ける。
 
-    _plan_run は run 末尾の端数を直前のチャンクへ吸収するため、U 未満で閉じた
+    _plan_run は run 末尾の端数を直前のチャンクへ統合するため、U 未満で閉じた
     チャンクは「run 全体が U 未満で単独チャンクになったもの」だけ — つまり
     「チャンク材料 < 0.5U」⟺「run 材料 < 0.5U」が成り立つ (検出はチャンク粒度
     でよい)。返す計画の total_unprocessed は元のまま (件数表示の意味を変えない)。
@@ -104,11 +104,11 @@ def split_plan_for_absorption(
 
 @dataclass
 class AbsorptionItem:
-    """吸収 1 件 = 開く隣人 1 組 + そこへ合流する極小 run 群。
+    """短チャンクの統合 (absorption) 1 件 = 展開する隣接あらすじ 1 組 + そこへ合流する極小 run 群。
 
-    機構 D (chronicle_coverage_gaps): 計画の単位は「開く隣人ごと」。前の穴から
-    後ろの隣人として割り当たった run も、後ろの穴から前側の隣人として割り
-    当たった run も、同じ item の材料に入る — 開き直しと再生成は隣人 1 個に
+    機構 D (chronicle_coverage_gaps): 計画の単位は「展開する隣接あらすじごと」。前の要約欠損区間から
+    後ろの隣接あらすじとして割り当たった run も、後ろの要約欠損区間から前側の隣接あらすじとして割り
+    当たった run も、同じ item の材料に入る — 展開と再生成は隣接あらすじ 1 個に
     つき必ず一回。
     """
 
@@ -121,25 +121,25 @@ class AbsorptionItem:
 
 @dataclass
 class AbsorptionPlan:
-    """吸収の計画 (決定論・LLM なし)。見積もりと実行が同じ数を共有する。"""
+    """短チャンクの統合 (absorption) の計画 (決定論・LLM なし)。見積もりと実行が同じ数を共有する。"""
 
     items: List[AbsorptionItem] = field(default_factory=list)
-    #: anchor 引き戻しの対象 (末尾の未被覆 run 群の message id、正典順)。
+    #: アンカーの巻き戻し (run_tail_rewind) の対象 (末尾の要約漏れ run 群の message id、正規順)。
     #: 実行は sea 層 (run_tail_rewind) — LLM ゼロなので llm_calls に入らない。
     rewind_run_ids: List[str] = field(default_factory=list)
-    #: 引き戻し先 (rewind_run_ids の正典順最古のメッセージ id)。
+    #: 巻き戻し先 (rewind_run_ids の正規順最古のメッセージ id)。
     rewind_first_message_id: Optional[str] = None
-    #: 機構 E: 両方向とも吸収先が無く、発話 (実会話フィルタ) を含む run。
-    #: 通常の生成 (参考文脈つき) で独立の一次あらすじにする — 呼び出し側が
+    #: 機構 E: 両方向とも統合先が無く、発話 (実会話フィルタ) を含む run。
+    #: 通常の生成 (参考コンテキストつき) で独立の一次あらすじにする — 呼び出し側が
     #: :func:`merge_standalone_chunks` で整列計画へ合流させる。llm_calls には
     #: 数えない (合流先の計画が数える — 二重計上しない)。
     standalone_chunks: List[Any] = field(default_factory=list)
-    #: 機構 E: 両方向とも吸収先が無く、発話ゼロ (機構の記録だけ) の run の数。
-    #: 自動では書かせない — 解消は第二段の修復 UI (ユーザー操作) に返す。
+    #: 機構 E: 両方向とも統合先が無く、発話ゼロ (機構の記録だけ) の run の数。
+    #: 自動では書かせない — 解消は第二段の修復 UI (ユーザー操作) に委ねる。
     silent_runs: int = 0
     #: 同、メッセージ数 (完了報告の「残り K 件」— 機構 G)。
     silent_message_count: int = 0
-    #: 再生成が見込まれる上位 (吸収で汚れる先祖 + 既存の content_stale)。
+    #: 再生成が見込まれる上位エントリ (短チャンク統合で更新が必要になる上位 + 既存の content_stale)。
     stale_upper_ids: List[str] = field(default_factory=list)
 
     @property
@@ -154,17 +154,17 @@ class AbsorptionPlan:
 def merge_standalone_chunks(
     plan: AlignmentPlan, absorption_plan, ordered_messages: Sequence,
 ) -> AlignmentPlan:
-    """吸収できない発話あり run (機構 E) を通常の整列計画へ合流させる。
+    """統合できない発話あり run (機構 E) を通常の整列計画へ合流させる。
 
     executor は計画のチャンクを時系列順で処理する前提なので、合流後も先頭
-    メッセージの**正典順** (created_at, rowid) で並べ直す。Message は rowid を
+    メッセージの**正規順 (基準仕様)** (created_at, rowid) で並べ直す。Message は rowid を
     持たないので、rowid の代わりに ``ordered_messages`` (plan_alignment に
-    渡したのと同じ、正典順の編纂候補列) の位置で同一秒を分ける — created_at
+    渡したのと同じ、正規順の Chronicle 生成候補列) の位置で同一秒を分ける — created_at
     だけで並べると、同一秒のメッセージが大量に並ぶインポート環境 (本設計の
     主対象) で既存チャンクと standalone の順序が崩れ、実行順と付記範囲の計算
     (チャンク順前提) が時系列とずれる (Codex 二巡採用 3)。
 
-    ``absorption_plan`` が None (吸収を見送った回) や standalone が空の回は
+    ``absorption_plan`` が None (短チャンク統合をスキップした回) や standalone が空の回は
     計画をそのまま返す。
     """
     if absorption_plan is None or not absorption_plan.standalone_chunks:
@@ -194,7 +194,7 @@ def _load_messages(conn: sqlite3.Connection, message_ids: Sequence[str]):
 def item_material_message_ids(
     item: "AbsorptionItem", neighbors: Sequence[ArasujiEntry],
 ) -> List[str]:
-    """吸収 1 件の材料のメッセージ id = run の生ログ + 開き直す隣人の source。
+    """短チャンク統合 (absorption) 1 件の材料のメッセージ id = run の生ログ + 展開する隣接あらすじの source。
 
     実行 (:func:`run_absorption`) が再生成と Fragment 抽出に渡す範囲。見積もり
     (estimate.py) も同じ関数で範囲を決め、抽出が実際に送る字数を数える。
@@ -208,7 +208,7 @@ def item_material_message_ids(
 def estimate_item_extraction_chars(
     conn: sqlite3.Connection, item: "AbsorptionItem",
 ) -> int:
-    """吸収 1 件の Fragment 抽出が送る会話の字数 (見積もり用、読むだけ)。"""
+    """短チャンク統合 (absorption) 1 件の Fragment 抽出が送る会話の字数 (見積もり用、読み取りのみ)。"""
     from sai_memory.memory.entity_extractor import extraction_input_chars
     neighbors = [
         e for e in (get_entry(conn, eid) for eid in item.absorbed_entry_ids)
@@ -222,8 +222,8 @@ def estimate_item_extraction_chars(
 def list_stale_upper_ids(conn: sqlite3.Connection) -> List[str]:
     """content_stale の印を持つ上位エントリ id (level 昇順 → end_time 昇順)。
 
-    前回の吸収ジョブが flush 前に落ちた場合の拾い直し口 — 親子リンクは差し替え
-    時点で整合済みなので、残る仕事は本文の再生成だけ。
+    前回の短チャンク統合ジョブが flush 前に落ちた場合の再試行対象 — 親子リンクは差し替え
+    時点で整合済みなので、残る処理は本文の再生成だけ。
     """
     try:
         rows = conn.execute(
@@ -246,29 +246,29 @@ def uncovered_tail_zone(
     *,
     window_thread_id: Optional[str] = None,
 ) -> tuple:
-    """末尾の未被覆帯 = anchor 引き戻しの対象、の検出 (純関数)。
+    """末尾の未要約区間 = アンカーの巻き戻し (run_tail_rewind) の対象、の検出 (純関数)。
 
-    帯 (zone) は、編纂候補列 (ordered_messages) の**極小 run のメッセージだけ
-    から成る最長の末尾** — つまり「その後ろに編纂済みも通常 run も何も無い」
-    極小 run 群。run は processed / thread 境界でしか切れないので、帯に
+    末尾の未要約区間 (zone) は、Chronicle 生成候補列 (ordered_messages) の**極小 run のメッセージだけ
+    から成る最長の末尾** — つまり「その後ろに要約済みも通常 run も何も無い」
+    極小 run 群。run は processed / thread 境界でしか切れないので、この区間に
     部分的に掛かる run は構造上存在しない (丸ごと入るか入らないか)。
 
-    引き戻しの根拠 (裁定 5 改訂): この帯は止め線 (境界の anchor) まで未編纂が
-    続く末尾の端数で、隣は提示窓 — anchor を帯の最古まで引き戻せば帯は窓の
+    巻き戻しの根拠 (設計決定 5 改訂): この区間は境界位置 (アンカー) まで未要約が
+    続く末尾の端数で、隣は提示ウィンドウ — アンカーを区間の最古まで巻き戻せば区間はウィンドウの
     中に入り、§16-1 の不変条件が LLM ゼロで満たされる。
 
-    **帯は提示窓が読むスレッドの行だけから作る** (``window_thread_id``)。窓
-    (get_messages_from_id) は anchor の位置以降を**そのスレッドの行だけ**読む
-    ので、別スレッドの行へ anchor を戻しても、その行は窓に入らない — 吸収
+    **末尾の未要約区間は提示ウィンドウが読むスレッドの行だけから作る** (``window_thread_id``)。ウィンドウ
+    (get_messages_from_id) はアンカーの位置以降を**そのスレッドの行だけ**読む
+    ので、別スレッドの行へアンカーを戻しても、その行はウィンドウに入らない — 短チャンク統合
     からも外され、どこにも入らないまま「直すものなし」に見える (2026-11-17、
     取り込んだ別スレッドの極小 run が時刻の新しい側に来る形で隔離テストで
-    確認)。別スレッドの極小 run は帯に入れず、通常どおり同じスレッドの隣人へ
-    吸収される。None = スレッドを区別しない (窓を持たない CLI 用 — CLI は
-    引き戻しを実行しない)。
+    確認)。別スレッドの極小 run はこの区間に入れず、通常どおり同じスレッドの隣接あらすじへ
+    統合される。None = スレッドを区別しない (ウィンドウを持たない CLI 用 — CLI は
+    巻き戻しを実行しない)。
 
     Returns:
-        ``(zone_run_ids, first_message_id, zone_chunk_indices)``。帯が無ければ
-        ``([], None, set())``。zone_run_ids は正典順。
+        ``(zone_run_ids, first_message_id, zone_chunk_indices)``。対象区間が無ければ
+        ``([], None, set())``。zone_run_ids は正規順。
     """
     membership: Dict[str, int] = {}
     for idx, chunk in enumerate(tiny_chunks):
@@ -303,47 +303,47 @@ def plan_absorption(
     excluded_entry_ids: FrozenSet[str] = frozenset(),
     window_thread_id: Optional[str] = None,
 ) -> AbsorptionPlan:
-    """極小 run の吸収を「開く隣人ごと」に計画する。決定論・LLM なし。
+    """極小 run の短チャンク統合 (absorption) を「展開する隣接あらすじごと」に計画する。決定論・LLM なし。
 
     二段で計画する (機構 D、docs/intent/chronicle_coverage_gaps.md):
 
-    1. **割り当て**: 各極小 run に開く隣人を割り当てる — 後ろ (新しい側) の
-       隣人 → 居なければ**同じスレッドの前側**の隣人。スレッド境界の停止は
+    1. **割り当て**: 各極小 run に展開する隣接あらすじを割り当てる — 後ろ (新しい側) の
+       隣接あらすじ → 居なければ**同じスレッドの前側**の隣接あらすじ。スレッド境界での停止は
        両向きで維持 (別スレッドの発話を一つの一次あらすじに合体させない)。
-    2. **束ね**: 同じ隣人に割り当たった run を一つの item に束ねる。開き直しと
-       再生成は隣人 1 個につき必ず一回 — 前から来た run も後ろから来た run も
+    2. **統合**: 同じ隣接あらすじに割り当たった run を一つの item にまとめる。展開と
+       再生成は隣接あらすじ 1 個につき必ず一回 — 前から来た run も後ろから来た run も
        同じ item の材料に入る (旧 ``absorbed_global`` の「後から来た方を break
-       で諦めさせる」は、既存 item への相乗りに置き換え — 見送りを新たに
+       で諦めさせる」は、既存 item への合流に置き換え — スキップを新たに
        生まない)。
 
-    どちらの向きにも隣人が居ない run は (機構 E):
+    どちらの向きにも隣接あらすじが無い run は (機構 E):
 
     - 発話 (storage の実会話フィルタ ``_conversation_exclusion``) を 1 件でも
       含むなら ``standalone_chunks`` へ — 通常の生成で独立の一次あらすじに
       する (呼び出し側が :func:`merge_standalone_chunks` で整列計画へ合流)。
     - 発話ゼロ (機構の記録だけ) なら ``silent_runs`` に数えるだけで自動では
-      書かせない — 解消は第二段の修復 UI (ユーザー操作) に返す。
+      書かせない — 解消は第二段の修復 UI (ユーザー操作) に委ねる。
 
     Args:
-        conn: persona memory.db (読むだけ)。
+        conn: persona memory.db (読み取り専用)。
         tiny_chunks: split_plan_for_absorption が選り分けた極小チャンク。
-        ordered_messages: 編纂候補の全列 (plan_alignment に渡したのと同じ、
-            正典順)。隣人の探索はこの並びを歩く。
+        ordered_messages: Chronicle 生成候補の全列 (plan_alignment に渡したのと同じ、
+            正規順)。隣接あらすじの探索はこの並びを走査する。
         processed_ids: 既に一次あらすじの source になっている id 集合。
         excluded_entry_ids: 圧縮区間として提示中の digest id 集合。提示中の
-            エントリは開き直せない。
+            エントリは展開できない。
 
-    連鎖の停止規則 (吸収は連続範囲しか作らない):
+    連鎖の停止規則 (統合は連続範囲しか作らない):
 
     - 提示中 (excluded) のエントリに当たったら止まる。
     - **スレッドが変わったら止まる** (§3 の thread 境界)。
     - 親境界 (parent_id の変化) を跨がない (Codex レビュー 2026-08-31 採用 3)。
-    - source が一部欠けた隣人は**開いてよい** (機構 F — 生存分 + 穴の材料で
-      再生成する。欠けは WARNING で可視化)。「処理済みメッセージに被覆 Lv1 が
+    - source が一部欠けた隣接あらすじは**展開してよい** (機構 F — 生存分 + 要約欠損区間の材料で
+      再生成する。欠けは WARNING で可視化)。「処理済みメッセージに対応する Lv1 が
       引けない」停止は別の防御で、従来どおり残す。
-    - **末尾の未被覆帯 (uncovered_tail_zone) は吸収の対象外** — anchor 引き
-      戻しの対象として ``rewind_run_ids`` に載せる (裁定 5 改訂)。帯は
-      ``window_thread_id`` (提示窓が読むスレッド) の行だけから作る —
+    - **末尾の未要約区間 (uncovered_tail_zone) は短チャンク統合の対象外** — アンカーの巻き
+      戻し (run_tail_rewind) の対象として ``rewind_run_ids`` に載せる (設計決定 5 改訂)。この区間は
+      ``window_thread_id`` (提示ウィンドウが読むスレッド) の行だけから作る —
       :func:`uncovered_tail_zone` 参照。
     """
     from sai_memory.arasuji.generator import material_chars
@@ -367,7 +367,7 @@ def plan_absorption(
             membership[m.id] = idx
 
     consumed: Set[int] = set()
-    # 末尾の未被覆帯は吸収の walk に入れない — anchor 引き戻しの対象 (LLM ゼロ)。
+    # 末尾の未要約区間は短チャンク統合の走査に入れない — アンカー巻き戻し (run_tail_rewind) の対象 (LLM ゼロ)。
     zone_ids, zone_first, zone_indices = uncovered_tail_zone(
         tiny_chunks, ordered, window_thread_id=window_thread_id,
     )
@@ -386,7 +386,7 @@ def plan_absorption(
     sources_cache: Dict[str, List[Any]] = {}
 
     def _neighbor_sources(entry: ArasujiEntry) -> List[Any]:
-        """隣人の**生存している** source メッセージ (機構 F — 欠けは開く側へ倒す)。"""
+        """隣接あらすじの**生存している** source メッセージ (機構 F — 一部欠損があっても展開する側として扱う)。"""
         if entry.id not in sources_cache:
             sources = _load_messages(conn, entry.source_ids)
             missing = len({str(s) for s in entry.source_ids}) - len(sources)
@@ -404,8 +404,8 @@ def plan_absorption(
         entries = get_entries_covering_messages(conn, [message_id])
         entry = entries[0] if entries else None
         if entry is None:
-            # この防御は撤去しない (機構 F の対象外): 被覆の帳簿そのものが
-            # 引けない状態で開き直すと、どの範囲を差し替えるかが決められない。
+            # この防御は撤去しない (機構 F の対象外): 要約対応付けの DB 記録そのものが
+            # 引けない状態で展開すると、どの範囲を差し替えるかが決められない。
             LOGGER.warning(
                 "[absorption] processed message %s has no covering lv1 "
                 "entry; it cannot serve as an absorption neighbor", message_id,
@@ -477,7 +477,7 @@ def plan_absorption(
         if unassigned_ids else set()
     )
 
-    # --- 段 2: 開く隣人ごとに一つの item へ束ねる ---
+    # --- 段 2: 展開する隣接あらすじごとに一つの item へまとめる ---
     for idx in tiny_ordered:
         if idx in consumed:
             continue
@@ -486,7 +486,7 @@ def plan_absorption(
         eid = assignment.get(idx)
 
         if eid is None:
-            # 機構 E: 両方向とも吸収先が無い。
+            # 機構 E: 両方向とも統合先が無い。
             consumed.add(idx)
             if any(m.id in real_utterance_ids for m in chunk.messages):
                 plan.standalone_chunks.append(chunk)
@@ -508,10 +508,10 @@ def plan_absorption(
             continue
 
         if eid in absorbed_global:
-            # 割り当て先が既に別 item で開かれている — 相乗り (機構 D:
-            # 見送りを新たに生まない)。通常は _absorb の claim が先に消費
+            # 割り当て先が既に別 item で展開されている — 既存 item への合流 (機構 D:
+            # スキップを新たに生まない)。通常は _absorb の claim が先に消費
             # するので、ここへ来るのは防御。万一 item が引けない形 (想定外)
-            # は、二重に開く item を作らず機構 E の受け皿へ倒す。
+            # は、二重に展開する item を作らず機構 E へフォールバックする。
             item = item_by_entry.get(eid)
             consumed.add(idx)
             if item is not None:
@@ -559,8 +559,8 @@ def plan_absorption(
             covered.update(str(s) for s in e.source_ids)
             material += sum(material_chars(s) for s in _neighbor_sources(e))
             _mark_dirty_chain(e)
-            # この隣人に割り当たった run は全部この item へ (相乗り) —
-            # span の内側の穴も、前側から来た run も、後ろから来た run も。
+            # この隣人に割り当たった run は全部この item へ合流させる —
+            # span の内側の欠損区間も、前側から来た run も、後ろから来た run も対象。
             for j in runs_by_entry.get(e.id, ()):
                 _claim_run(j)
 
@@ -580,9 +580,9 @@ def plan_absorption(
         _claim_run(idx)
         _absorb(entry)
 
-        # 開いた範囲 (隣人の span + claim 済み run) の直後から後ろへ歩く。
-        # 隣接の極小 run は閾値と無関係にすくい取り (2026-08-31 検収指摘の
-        # 挙動を維持)、0.5U の閾値が縛るのは「さらに先の別の隣人へ連鎖
+        # 展開した範囲 (隣接あらすじの span + claim 済み run) の直後から後ろへ走査する。
+        # 隣接の極小 run は閾値と無関係に取り込み (2026-08-31 検収指摘の
+        # 挙動を維持)、0.5U の閾値が制限するのは「さらに先の別の隣接あらすじへ連鎖
         # するか」だけ。
         i = _max_pos() + 1
         while i < len(ordered):
@@ -592,10 +592,10 @@ def plan_absorption(
                 continue
             if m.id in processed_ids:
                 if material >= threshold:
-                    break  # 0.5U に達した — さらに先の隣人へは連鎖しない
+                    break  # 0.5U に達した — さらに先の隣接あらすじへは連鎖しない
                 nxt = _covering_entry(m.id)
                 if nxt is None:
-                    break  # 被覆 Lv1 が引けない (この防御は維持)
+                    break  # 要約元の Lv1 が取得できない (この防御は維持)
                 if nxt.id in excluded_entry_ids:
                     LOGGER.info(
                         "[absorption] neighbor %s is presented as a folded "
@@ -620,20 +620,20 @@ def plan_absorption(
             j = membership.get(m.id)
             if j is not None:
                 if j in consumed:
-                    break  # 別 item / 帯の run — 連続範囲はここまで
+                    break  # 別 item または末尾の未要約区間の run — 連続範囲はここまで
                 other = tiny_chunks[j]
                 if getattr(other.messages[0], "thread_id", None) != thread:
                     break
                 _claim_run(j)
                 i = position.get(other.messages[-1].id, i) + 1
                 continue
-            break  # 通常 run / 未知の未編纂 — 連続範囲はここまで
+            break  # 通常 run / 未知の Chronicle 未生成区間 — 連続範囲はここまで
 
         run_ids = [
             m.id for j in item_runs for m in tiny_chunks[j].messages
         ]
-        # 相乗り (span 内の穴・前側から来た run) で追加順が時系列と一致しなく
-        # なるので、正典順に整えてから item にする。
+        # 既存 item への合流 (span 内の欠損区間・前側から来た run) で追加順が時系列と
+        # 一致しなくなるため、基準の時系列順に整えてから item にする。
         run_ids.sort(key=lambda mid: position.get(mid, 0))
         item = AbsorptionItem(
             run_message_ids=run_ids,
@@ -661,17 +661,17 @@ def plan_absorption(
 
 
 # ---------------------------------------------------------------------------
-# 未完了の印 (arasuji_progress の器を使う — 再起動を跨いで残る最小の印)
+# 未完了の印 (arasuji_progress を保存先として使う — 再起動を跨いで残る最小の印)
 # ---------------------------------------------------------------------------
 
 REPAIR_INCOMPLETE_PROGRESS_ID = "repair_incomplete"
 
-#: 印は理由ごとに別の行 (Codex 二巡採用 1 — 繋ぎ直し失敗の印を吸収の
-#: 未完了の印から分離する)。一行に相乗りさせると、吸収の no_work が
-#: 「仕事ゼロ = 完了」で印を外すとき、無関係な reconnect の残債まで一緒に
-#: 消える。clear は自分の理由の行だけを消し、is_repair_incomplete (読み手)
-#: はどの理由でも True のまま。"absorption" の行 id は旧来のままなので、
-#: 既存 DB に残っている印もそのまま吸収の印として読める。
+#: 印は理由ごとに別の行に分ける (Codex 二巡採用 1 — 繋ぎ直し失敗の印を
+#: 短チャンクの統合 (absorption) の未完了の印から分離する)。1 行に同居させると、
+#: absorption の no_work が「処理対象ゼロ = 完了」で印を外すとき、無関係な
+#: reconnect の未完了状態まで一緒に消える。clear は自身の理由の行だけを消し、
+#: is_repair_incomplete (参照側) はどの理由でも True のまま。"absorption" の
+#: 行 id は旧来のままなので、既存 DB に残っている印もそのまま absorption の印として読める。
 _REPAIR_REASON_IDS = {
     "absorption": REPAIR_INCOMPLETE_PROGRESS_ID,
     "reconnect": "repair_incomplete_reconnect",
@@ -701,9 +701,9 @@ def set_repair_incomplete(
 def clear_repair_incomplete(
     conn: sqlite3.Connection, *, reason: str = "absorption",
 ) -> None:
-    """自分の理由の印**だけ**を消す — 他の理由の残債は残す。
+    """自身の理由の印**だけ**を消す — 他の理由の未完了分は残す。
 
-    吸収 (run_absorption) は no_work / flush 完了で "absorption" を、
+    短チャンクの統合 (run_absorption) は no_work / flush 完了で "absorption" を、
     繋ぎ直し (bands.run_band_overflow) は reconnect が例外なく走り切った回に
     "reconnect" を消す。
     """
@@ -715,13 +715,13 @@ def clear_repair_incomplete(
 
 
 def is_repair_incomplete(conn: sqlite3.Connection) -> bool:
-    """前回の補修の仕事が完了していないか (UI の帯・cost-estimate 応答用)。
+    """前回の修復処理が完了していないか (画面の警告バナー・cost-estimate 応答用)。
 
-    理由 (吸収 / 繋ぎ直し) を問わず、どれか一つでも印が残っていれば True —
-    帯の「前回の処理が完了していません。再実行してください」はどの残債にも
-    同じ促しでよい。印の行に加えて content_stale の残骸も見る — 印だけを
-    信じると、印の書き込みより後・flush より前に落ちた稀な並びで嘘の
-    「完了」になる。
+    理由 (短チャンク統合 / 繋ぎ直し) を問わず、どれか一つでも印が残っていれば True —
+    警告バナーの「前回の処理が完了していません。再実行してください」はどの未完了分にも
+    同じ表示でよい。印の行に加えて content_stale の残りも確認する — 印だけを
+    見ると、印の書き込みより後・flush より前に異常終了した稀なケースで誤って
+    「完了」と判定される。
     """
     reason_ids = tuple(_REPAIR_REASON_IDS.values())
     placeholders = ", ".join("?" for _ in reason_ids)
@@ -756,15 +756,15 @@ def regenerate_upper_entry(
     """Lv2 以上のエントリの本文を、子エントリの content 列から再生成する。
 
     材料 = source_ids が指す子エントリの content (時系列順)。プロンプトは
-    既存のレベル昇格 (bands._build_consolidation_prompt) を再利用する —
-    新しいプロンプトは発明しない (裁定 3 の実装指示)。
+    既存の上位要約への統合 (bands._build_consolidation_prompt) を再利用する —
+    新しいプロンプトは作らない (設計決定 3 の実装指示)。
 
-    id は変えない (親子リンクを揺らさない)。成功時に content と span 系の
-    metadata を更新し、``content_stale`` の印と古い埋め込みを外す。
+    id は変えない (親子リンクを維持する)。成功時に content と span 系の
+    metadata を更新し、``content_stale`` の印と古い埋め込みを削除する。
 
     Returns:
         True = 再生成した / もう対象が無い (エントリ消失・空の親の解体)。
-        False = LLM 失敗・本文空 (印は残る — 再実行で続きから直る)。
+        False = LLM 失敗・本文空 (印は残る — 再実行時に続きから修復する)。
         None = 子集合が生成中に変わった (並行操作)。書き込みは破棄し、印も
         残る — 呼び出し側 (_flush_pending_uppers) は pending に残して次の
         flush で現況から再試行する (Codex レビュー 2026-08-31 採用 5)。
@@ -810,20 +810,20 @@ def regenerate_upper_entry(
             delete_entry_and_update_parent(conn, entry.id)
             return True
         if len(children) != len(set(stored_ids)):
-            # 死んだ source id の脱落 (Codex 五巡 H2): stale の後に子が消えた
-            # 形。そのまま進むと本文は生存子から作られるのに source_ids に
-            # 死んだ id が残り、stale だけが消える。生成の前に帳簿を生存子で
-            # 引き直す (source_ids / span / counts —
-            # refresh_ancestor_bookkeeping の一枚の規則。既に付いている
-            # content_stale はそのまま残る)。
+            # 削除済み source id の除外 (Codex 五巡 H2): stale の後に子が消えた
+            # ケース。そのまま進むと本文は生存子から作られるのに source_ids に
+            # 削除済み id が残り、stale だけが消える。生成の前に管理情報
+            # (source_ids / span / counts — refresh_ancestor_bookkeeping の
+            # 単一規則。既に付いている content_stale はそのまま残る) を
+            # 生存子で更新し直す。
             from sai_memory.arasuji.storage import refresh_ancestor_bookkeeping
             refresh_ancestor_bookkeeping(conn, [entry.id], mark_stale=False)
             entry = get_entry(conn, entry.id)
             if entry is None:
                 return True
         children.sort(key=lambda c: (c.start_time or 0, c.end_time or 0))
-        # 子集合の指紋 (LLM の間の並行変更の検出 — 書き込み直前に読み直して
-        # 照合)。引き直し後の stored 集合と比較する。
+        # 子集合の状態スナップショット (LLM 実行中の並行変更を検出するため、書き込み直前に
+        # 読み直して照合する)。更新後の stored 集合と比較する。
         fingerprint = tuple(str(s) for s in entry.source_ids)
 
         origins = _digest_origins(conn, [c.id for c in children])
@@ -852,10 +852,10 @@ def regenerate_upper_entry(
         if row is None:
             return True
         meta = _parse_chronicle_meta(row[3])
-        # 指紋照合 (Codex レビュー 2026-08-31 採用 5): LLM の間に子集合が
-        # 変わっていたら (吸収 swap / 並行 API 操作)、古い子から書いた本文で
-        # 上書きせず、stale の印も残す — pending 経由で次の flush が現況から
-        # 語り直す。
+        # 状態スナップショット照合 (Codex レビュー 2026-08-31 採用 5): LLM 実行中に子集合が
+        # 変わっていたら (短チャンク統合の差し替え / 並行 API 操作)、古い子から作った
+        # 本文で上書きせず、stale の印も残す — pending 経由で次の flush 時に現況から
+        # 再生成する。
         current = tuple(str(s) for s in (meta.get("source_ids") or []))
         if current != fingerprint:
             LOGGER.info(
@@ -890,7 +890,7 @@ def regenerate_upper_entry(
 def _delete_embedding_rows(
     conn: sqlite3.Connection, entry_ids: Sequence[str],
 ) -> None:
-    """arasuji_embeddings の道連れ削除 (本文が変わった / 消えたエントリの分)。"""
+    """arasuji_embeddings の連動削除 (本文が変わった / 消えたエントリの分)。"""
     ids = [str(e) for e in entry_ids if e]
     if not ids:
         return
@@ -909,11 +909,11 @@ def _delete_embedding_rows(
 def _mark_ancestors_stale(
     conn: sqlite3.Connection, parent_ids: Sequence[str],
 ) -> List[str]:
-    """親 (と先祖) の帳簿を現況の子から引き直し、content_stale の印を付ける。
+    """親 (と先祖) の管理情報を現況の子から更新し直し、content_stale の印を付ける。
 
-    帳簿の整合が本文の再生成より先 (裁定): source_ids / span 系はここで確定し、
-    本文だけが「古い」状態で flush を待つ。実体は
-    storage.refresh_ancestor_bookkeeping (Codex 五巡 H1 で手動削除の追随と
+    管理情報の整合が本文の再生成より先 (設計決定): source_ids / span 系はここで
+    確定し、本文だけが「古い」状態で flush を待つ。実体は
+    storage.refresh_ancestor_bookkeeping (Codex 五巡 H1 で手動削除への追随と
     共用化 — あちらは mark_stale=False)。
     """
     from sai_memory.arasuji.storage import refresh_ancestor_bookkeeping
@@ -929,9 +929,9 @@ def list_broken_parent_ids(conn: sqlite3.Connection) -> List[str]:
     食い違う。
     """
     try:
-        # 検出は SQL 一発 (Codex 二巡 R5 — 親×子の点照会ループを json_each +
-        # NOT EXISTS に畳む)。存在検査は互換 VIEW (arasuji_entries) に対して
-        # 行う — get_entry と同じ「chronicle カテゴリ・未削除」の意味論。
+        # 検出は SQL 1 回で行う (Codex 二巡 R5 — 親×子の個別照会ループを json_each +
+        # NOT EXISTS にまとめる)。存在検査は互換 VIEW (arasuji_entries) に対して
+        # 行う — get_entry と同じ「chronicle カテゴリ・未削除」の仕様。
         rows = conn.execute(
             """
             SELECT DISTINCT a.id
@@ -976,14 +976,14 @@ def list_sweep_regen_ids(conn: sqlite3.Connection) -> List[str]:
 
 
 def _sweep_broken_parents(conn: sqlite3.Connection) -> List[str]:
-    """存在しない子 id を指す上位 (Lv2+) を検出し、現況の子から引き直す。
+    """存在しない子 id を指す上位 (Lv2+) を検出し、現況の子から更新し直す。
 
     非原子な差し替え (storage 層は 1 操作 1 commit — 単一 tx 化は層の作り直しに
-    なるため却下、Codex レビュー 2026-08-31 採用 1) の残骸と、**素の
+    なるため却下、Codex レビュー 2026-08-31 採用 1) の中断残りや、**素の
     delete_entry** (UI の個別削除 API が使う — 親の source_ids から子を外さ
-    ない) が残す死んだ子 id の受け皿。壊れた親は :func:`_mark_ancestors_stale`
-    と同じ規則で帳簿を引き直して content_stale を付け (子ゼロなら解体)、後段の
-    flush が本文を語り直す。冪等 — 壊れた親が無ければ何も書かない。
+    ない) が残す削除済み子 id への対策。不整合な親は :func:`_mark_ancestors_stale`
+    と同じ規則で管理情報を更新し直して content_stale を付け (子ゼロなら削除)、
+    後段の flush で本文を再生成する。再実行しても安全 (冪等) — 不整合な親が無ければ何も書かない。
     """
     broken = list_broken_parent_ids(conn)
     if broken:
@@ -998,23 +998,24 @@ def _sweep_broken_parents(conn: sqlite3.Connection) -> List[str]:
 
 
 def _sweep_dead_message_sources(conn: sqlite3.Connection) -> Dict[str, List[str]]:
-    """Lv1 の source_ids から、消えたメッセージを指す id を落とす。
+    """Lv1 の source_ids から、消えたメッセージを指す id を除外する。
 
     :func:`_sweep_broken_parents` の **Lv1 → メッセージ版** (2026-09-01 まはー
-    裁定)。片側だけ受け皿があるのは非対称だった: UI の削除は「上位あらすじ →
+    の設計決定)。片側だけ対策があるのは非対称だった: UI の削除は「上位あらすじ →
     消えた下位あらすじ」も「Lv1 → 消えたメッセージ」も同じように参照を直さ
-    ないのに、掃除は前者にしか無かった。
+    ないのに、クリーンアップは前者にしか無かった。
 
-    孤児参照そのものは被覆計算に効かないが、吸収の再開検査 (
-    :func:`plan_absorption` の「missing source messages」) を落とす。落ちると
-    その隣の未被覆断片は永久に取り残される (本番で実害)。掃いた後は source が
-    全生存になるので、同じ隣人が次の計画で開き直せる。
+    孤児参照そのものは要約済み範囲の判定に影響しないが、短チャンク統合の再開検査 (
+    :func:`plan_absorption` の「missing source messages」) でエラーになる。
+    失敗するとその隣の要約漏れ断片が永久に取り残される (本番で実害)。
+    削除した後は source がすべて生存状態になるため、同じ隣人を次の計画で
+    再統合して作り直せる。
 
-    処置は storage.prune_dead_message_sources (LLM ゼロの帳簿補修 — 本文には
-    触らない)。書き換えた Lv1 の親は、子の counts が変わった分だけ帳簿が
-    ずれるので ``mark_stale=False`` で引き直す (手動削除の追随と同じ規則 —
-    本文の語り直しは起こさないので、見積もりの LLM 回数は変わらない)。
-    冪等 — 孤児が無ければ何も書かない。
+    処置は storage.prune_dead_message_sources (LLM を使わない管理情報の修復 —
+    本文には触らない)。書き換えた Lv1 の親は、子の counts が変わった分だけ
+    管理情報がずれるので ``mark_stale=False`` で更新し直す (手動削除への追随と
+    同じ規則 — 本文の再生成は起こさないので、見積もりの LLM 回数は変わらない)。
+    再実行しても安全 (冪等) — 孤児参照が無ければ何も書かない。
     """
     from sai_memory.arasuji.storage import (
         prune_dead_message_sources,
@@ -1053,16 +1054,16 @@ class AbsorptionResult:
     skipped_items: int = 0
     #: 隣のあらすじへ合流した run メッセージの数 (完了報告の内訳 — 機構 G)。
     absorbed_run_message_count: int = 0
-    #: skip の結果**未被覆のまま残った** run メッセージの数 (機構 G の「残り」)。
-    #: 冪等スキップ (run が既に被覆済みで仕事が無かった) は含まない — あれは
-    #: 完了であって残りではない。部分被覆の skip は未被覆分だけを数える。
+    #: スキップの結果**要約漏れとして残った** run メッセージの数 (機構 G の「残り」)。
+    #: 冪等スキップ (再実行安全: run が既に要約済みで処理対象が無かった) は含まない — それは
+    #: 完了であって残りではない。一部要約済みのスキップでは要約漏れ分だけを数える。
     skipped_run_message_count: int = 0
-    #: 同、理由別の内訳 {理由: メッセージ数}。完了報告のログ・台帳用。
+    #: 同、理由別の内訳 {理由: メッセージ数}。完了報告のログ・DB 記録用。
     skipped_reasons: Dict[str, int] = field(default_factory=dict)
     cancelled: bool = False
 
     def note_skipped_uncovered(self, reason: str, count: int) -> None:
-        """skip で未被覆のまま残ったメッセージ数を理由つきで積む (機構 G)。"""
+        """スキップで要約漏れとして残ったメッセージ数を理由つきで加算する (機構 G)。"""
         if count <= 0:
             return
         self.skipped_run_message_count += count
@@ -1077,7 +1078,7 @@ def _repoint_fragments(
 ) -> None:
     """memopedia_fragments.chronicle_entry_id を旧→新へ付け替える (消さない)。
 
-    UPDATE / commit より前に attempted_ids へ対象を控える。commit が確定後に
+    UPDATE / commit より前に attempted_ids へ対象を記録しておく。commit 確定後に
     例外を返しても、呼び出し側が条件付きで復元できる。テーブルの無い DB は空。
     """
     try:
@@ -1127,8 +1128,8 @@ def _repoint_fragments_back(
         if is_missing_table_error(exc):
             return
         # 巻き戻しは best-effort — ここで raise すると取り下げ (_withdraw) まで
-        # 止まる。握らず WARNING で可視化だけする (R3 の趣旨は「黙って成功の
-        # 顔をしない」)。捕捉は DatabaseError の幅で (Codex 十二巡 Q2) —
+        # 止まる。例外を無視せず WARNING で記録だけする (R3 の趣旨は「エラーを
+        # 出さずに成功扱いしない」)。捕捉は DatabaseError の範囲で (Codex 十二巡 Q2) —
         # OperationalError だけだと他の DB 例外が撤去処理ごと止める。
         LOGGER.warning(
             "[absorption] fragment repoint rollback failed (target=%s); "
@@ -1140,13 +1141,13 @@ def _repoint_fragments_back(
 def _list_run_unannexed_batches(
     conn: sqlite3.Connection, run_message_ids: Sequence[str],
 ) -> List[Any]:
-    """吸収する run に属する未付記の消費バッチ (知覚のまとめ・残した行の両方)。
+    """統合対象の run に属する未付記の消費バッチ (知覚のまとめ・残した行の両方)。
 
-    run は一度もあらすじに編纂されていない区間なので、その区間で消費された
-    バッチもまだどこにも付記されていない。吸収の材料に入れないと、run の生ログ
-    だけが合体エントリへ畳まれ、その区間の知覚 (とリアルタイム情報・自動想起を
-    残した行) が材料から漏れる (persist_realtime_and_recall.md 経緯 — Codex
-    一巡目 #5。種類を問わない既存の欠陥)。
+    run は一度も Chronicle 生成されていない区間なので、その区間で消費された
+    バッチもまだどこにも付記されていない。統合の材料に入れないと、run の生ログ
+    だけが統合エントリへ要約・圧縮され、その区間の知覚 (とリアルタイム情報・
+    自動想起を残した行) が材料から漏れる (persist_realtime_and_recall.md 経緯 —
+    Codex 一巡目 #5。種類を問わない既存の欠陥)。
 
     属する判定:
 
@@ -1156,8 +1157,8 @@ def _list_run_unannexed_batches(
     - 境界キーの無い古い行は、``consumed_at`` が run の最初と最後のメッセージの
       時刻の間 (両端を含む) にある。
 
-    どちらにも当たらない行は、次の通常の編纂の一括回収 (``recover_before``) が
-    引き取る。表の無い DB は空。
+    どちらにも当たらない行は、次の通常の Chronicle 生成時の一括回収 (``recover_before``)
+    で処理する。表の無い DB は空。
     """
     from sai_memory.perception_buffer import list_unannexed_batches
 
@@ -1182,7 +1183,7 @@ def _list_run_unannexed_batches(
         candidates = list_unannexed_batches(conn, since=lo)
     except sqlite3.OperationalError as exc:
         if not is_missing_table_error(exc):
-            raise  # ロック等は fail-closed (材料ゼロの顔にしない)
+            raise  # ロック等は fail-closed (材料ゼロ扱いにはしない)
         return []
     out = []
     for b in candidates:
@@ -1199,8 +1200,9 @@ def _unmark_batches_by_id(
 ) -> int:
     """id 指定で、``entry_id`` への付記印だけを未付記に戻す (確定する)。
 
-    吸収した run 自身のバッチへ打った印の巻き戻し用。現帰属が ``entry_id`` の
-    行だけを戻す — 別の書き手が他の帰属へ動かした行は書き換えない。
+    短チャンクの統合 (absorption) で対象にした run 自身のバッチへ打った印の
+    巻き戻し用。現帰属が ``entry_id`` の行だけを戻す — 別の書き手が他の帰属へ
+    動かした行は書き換えない。
     """
     if not batch_ids:
         return 0
@@ -1235,8 +1237,8 @@ def _repoint_batches(
     return cur.rowcount
 
 
-#: 指紋 CAS 棄却 (並行変更) の同一上位エントリへの再試行上限 (1 ジョブあたり)。
-#: 競合が続く限り item ごとの flush が同じエントリへ LLM を撃ち続けると、
+#: 状態スナップショット CAS 棄却 (並行変更) の同一上位エントリへの再試行上限 (1 ジョブあたり)。
+#: 競合が続く限り item ごとの flush が同じエントリへ LLM 呼び出しを繰り返すと、
 #: 見積もりを超えて課金が伸びる (Codex 二巡 R2)。超過分は content_stale の
 #: まま次回のジョブへ延期する。
 _UPPER_CONFLICT_RETRY_LIMIT = 2
@@ -1248,9 +1250,9 @@ def _covered_run_count(
 ) -> int:
     """run の message id のうち、既にいずれかの Lv1 の source になっている数。
 
-    ``exclude_entry_id``: 数えから外すエントリ。確定直前の再検査 (R1) は
-    生成済みの自分の合体エントリを渡す — 除外しないと自分の source を
-    「別経路の被覆」と誤認して全 merge が自分を取り下げる。
+    ``exclude_entry_id``: カウントから外すエントリ。確定直前の再検査 (R1) では
+    生成済みの自身の統合エントリを渡す — 除外しないと自身の source を
+    「別経路による要約済み」と誤認してすべての統合処理を取り下げてしまう。
     """
     ids = [str(m) for m in run_ids]
     if not ids:
@@ -1280,11 +1282,11 @@ def _flush_pending_uppers(
     db_lock: Optional[Any],
     conflict_counts: Optional[Dict[str, int]] = None,
 ) -> None:
-    """pending の上位のうち被覆範囲を抜けたものを再生成する (level 昇順・1 回ずつ)。
+    """pending の上位エントリのうち対象範囲を過ぎたものを再生成する (level 昇順・1 回ずつ)。
 
     ``before_start=None`` はジョブ末尾の全 flush。失敗 (False) は
-    AbsorptionError — 「親子リンクは整合・本文だけ古い」で止まり、印
-    (content_stale / repair_incomplete) が残って再実行が続きを拾う。
+    AbsorptionError — 「親子リンクは整合・本文だけ古い」状態で止まり、印
+    (content_stale / repair_incomplete) が残って再実行時に続きから修復される。
     """
     candidates = []
     # 候補選定の読みも錠の内側 (Codex 八巡)。再生成本体 (regenerate_upper_entry)
@@ -1309,9 +1311,9 @@ def _flush_pending_uppers(
         if outcome is None:
             # 並行変更との競合 — pending に残して次の flush で現況から再試行。
             # ただし 1 ジョブの再試行は上限まで (Codex 二巡 R2 — 競合が続く限り
-            # 同じエントリへ LLM を撃ち続けると見積もりを超える)。超過したら
+            # 同じエントリへ LLM 呼び出しを繰り返すと見積もりを超える)。超過したら
             # content_stale のまま次回のジョブへ延期する (印と未完了マーカーが
-            # 残り、帯が再実行を促す)。
+            # 残り、画面の警告バナーで再実行を促す)。
             if conflict_counts is not None:
                 count = conflict_counts.get(entry.id, 0) + 1
                 conflict_counts[entry.id] = count
@@ -1343,25 +1345,25 @@ def run_absorption(
     batch_callback: Optional[Callable] = None,
     progress_callback: Optional[Callable[[str, int, int], None]] = None,
 ) -> AbsorptionResult:
-    """吸収の計画を実行する (LLM あり)。
+    """短チャンクの統合 (absorption) 計画を実行する (LLM あり)。
 
-    plan=None または items 空でも呼んでよい — その場合は前回の未完了
-    (content_stale の残り) の flush だけを行う。仕事が何も無ければ印にも
+    plan=None または items 空でも呼んでよい — その場合は前回の未完了分
+    (content_stale の残り) の flush だけを行う。処理対象が何も無ければ印にも
     触らずに返る。
 
-    途中失敗は AbsorptionError / LLMError として上がる。確定済みの差し替えは
-    残り、repair_incomplete の印が立ったままになる — 再実行が続きから直す。
+    途中失敗は AbsorptionError / LLMError として送出する。確定済みの差し替えは
+    残り、repair_incomplete の印が付いたままになる — 再実行時に続きから修復する。
 
-    ``progress_callback(phase, done, total)`` は画面へ進行を伝えるための任意の
-    フック (2026-09-01)。この関数は run 一件ごとに LLM を呼ぶので、実機では
+    ``progress_callback(phase, done, total)`` は画面へ進行状況を伝えるための任意の
+    フック (2026-09-01)。この関数は run 1 件ごとに LLM を呼ぶため、実機では
     ここだけで数分〜数十分かかる — 呼び出し側が何も報告しないと、本編
-    (execute_plan) の進捗だけを見ている画面が「(0/N) のまま凍った」ように
+    (execute_plan) の進捗だけを見ている画面が「(0/N) のまま止まった」ように
     見える。粒度は粗く、``phase`` は:
 
-    - ``"absorb"`` ... 極小 run の合体 (done = 何件目 / total = 計画の件数)
-    - ``"regenerate"`` ... ジョブ末尾の上位あらすじ語り直し (total = 対象数)
+    - ``"absorb"`` ... 極小 run の統合 (done = 何件目 / total = 計画の件数)
+    - ``"regenerate"`` ... ジョブ末尾の上位あらすじ再生成 (total = 対象数)
 
-    フックの例外は呼び出し側の責任 — ここでは捕まえない (握り潰すと、報告が
+    フックの例外は呼び出し側の責任 — ここでは捕捉しない (無視すると、報告処理が
     壊れていることに誰も気づけない)。
     """
     from sai_memory.arasuji.generator import generate_level1_arasuji
@@ -1379,7 +1381,7 @@ def run_absorption(
     with (db_lock or nullcontext()):
         # 整合性検査 (Codex レビュー 2026-08-31 採用 1): 非原子な差し替えの
         # crash 残骸や素の delete_entry が残した「死んだ子 id を指す親」を、
-        # 走る前に冪等に引き直して flush の対象に載せる。
+        # 実行前に再実行しても安全 (冪等) に修正して flush の対象に載せる。
         _sweep_broken_parents(conn)
         # 同じ理由 (素の削除が参照を直さない) の Lv1 側 — 消えたメッセージを
         # 指す source_ids を落として、隣人が再び開けるようにする。
@@ -1387,18 +1389,18 @@ def run_absorption(
         pending: Set[str] = set(list_stale_upper_ids(conn))
         no_work = not items and not pending
         if no_work:
-            # 仕事ゼロ = 未完了状態は残っていない。前回の印が残っていたら外す
+            # 処理対象ゼロ = 未完了状態は残っていない。前回の印が残っていたら外す
             # (ローカルレビュー 2026-08-31 L1 — フェーズ 3 の例外などで
-            # 「差し替え確定・stale ゼロ」のまま印だけ残ると、帯の「前回の
-            # 処理が完了していません」が永久表示になり、再実行しても no-op で
-            # 消えない)。
+            # 「差し替え確定・stale ゼロ」のまま印だけ残ると、画面の警告バナーの
+            # 「前回の処理が完了していません」が消えなくなり、再実行しても no-op で
+            # 解除されない)。
             clear_repair_incomplete(conn)
         else:
             set_repair_incomplete(conn)
     if no_work:
         return result
 
-    # 指紋 CAS 棄却の再試行回数 (1 ジョブあたり — Codex 二巡 R2)。
+    # 状態スナップショット CAS 棄却の再試行回数 (1 ジョブあたり — Codex 二巡 R2)。
     conflict_counts: Dict[str, int] = {}
 
     for index, item in enumerate(items):
@@ -1409,24 +1411,24 @@ def run_absorption(
         if progress_callback:
             progress_callback("absorb", index + 1, len(items))
 
-        # flush: この item の開始時刻より手前で被覆範囲が閉じた上位を先に
-        # 語り直す (裁定 4 — 後続の Lv1 生成の「これまでの流れ」を新しくする)。
+        # flush: この item の開始時刻より手前で要約対象範囲が閉じた上位を先に
+        # 再生成する (設計決定 4 — 後続の Lv1 生成の「これまでの流れ」を最新化する)。
         _flush_pending_uppers(
             conn, client, pending, result,
             before_start=item.start_at, persona_id=persona_id, db_lock=db_lock,
             conflict_counts=conflict_counts,
         )
 
-        # 冪等スキップ (Codex レビュー 2026-08-31 採用 2 — 全 id で判定):
+        # 冪等スキップ (再実行安全 / Codex レビュー 2026-08-31 採用 2 — 全 id で判定):
         # run の**全部**が既にいずれかの Lv1 の source なら前回の実行が完了
-        # している = skip。**一部だけ**被覆済み (crash 残骸・並行変更) なら、
-        # 中途半端な材料で合体を強行せず item を破棄して警告する — 残りは
-        # 次回の補修が現況から再計画する。
+        # している = skip。**一部だけ**要約済み (異常終了の残り・並行変更) なら、
+        # 中途半端な材料で統合を強行せず item を破棄して警告する — 残りは
+        # 次回の修復時に現況から再計画する。
         run_ids = [str(m) for m in item.run_message_ids]
         with (db_lock or nullcontext()):
             covered = _covered_run_count(conn, run_ids)
         if covered == len(set(run_ids)):
-            # 冪等スキップ — run は既に被覆済み (前回の実行が完了している)。
+            # 冪等スキップ (再実行安全) — run は既に要約済み (前回の実行が完了している)。
             # 残りには数えない。
             result.skipped_items += 1
             continue
@@ -1446,8 +1448,8 @@ def run_absorption(
         # 材料の DB 読み取りは錠の内側 (Codex 七巡 K1 — 共有 conn の読みを
         # 他 writer の書き込みと交錯させない)。LLM は錠の外。
         with (db_lock or nullcontext()):
-            # 開き直す隣人のスナップショット (CAS の基準)。消えていたら世界が
-            # 変わっている — この item は見送り、次回の再計画に任せる。
+            # 再統合する隣人のスナップショット (CAS の基準)。消えていたら状況が
+            # 変わっている — この item はスキップし、次回の再計画に任せる。
             snapshots: List[ArasujiEntry] = []
             run_batches: List[Any] = []
             missing = False
@@ -1473,7 +1475,7 @@ def run_absorption(
                     except sqlite3.OperationalError as exc:
                         if not is_missing_table_error(exc):
                             raise  # ロック等は fail-closed (Codex 二巡 R3)
-                        batches = []  # 知覚台帳の無い DB (旧テスト等)
+                        batches = []  # 知覚記録テーブルの無い DB (旧テスト等)
                     old_batches[entry.id] = batches
                     # 材料の形は付記 (executor.collect_annex_items) と同じ
                     # 一枚を通す。
@@ -1481,8 +1483,8 @@ def run_absorption(
                         item for item in (batch_material_item(b, conn) for b in batches)
                         if item is not None
                     )
-                # 吸収する run 自身の未付記バッチも材料に入れ、確定と同じ
-                # 帳簿の付け替え (フェーズ 1) で合体エントリへ付記する。
+                # 統合対象の run 自身の未付記バッチも材料に入れ、確定と同じ
+                # 記録情報の付け替え (フェーズ 1) で統合エントリへ付記する。
                 run_batches = _list_run_unannexed_batches(conn, run_ids)
                 extra_items.extend(
                     item for item in (batch_material_item(b, conn) for b in run_batches)
@@ -1499,10 +1501,10 @@ def run_absorption(
             continue
         if len(messages) < len(set(material_ids)):
             # 機構 F (chronicle_coverage_gaps): 材料の一部が DB に無くても
-            # 生存分で進める — 「開かない」柵は計画側と実行側の両方から撤去。
-            # 読めないメッセージの最有力の由来はユーザー自身のログ削除で、
-            # 開き直しで削除分があらすじから消えるのは削除の完遂 (2026-09-08
-            # まはー裁定)。全滅 (生存ゼロ) だけは生成の材料が無いので skip。
+            # 生存分で進める — 統合を止める制限は計画側と実行側の両方から撤去。
+            # 読めないメッセージの主な原因はユーザー自身のログ削除であり、
+            # 再生成によって削除分があらすじから消えるのは削除の完了処理 (2026-09-08
+            # まはーの設計決定)。全滅 (生存ゼロ) だけは生成の材料が無いので skip。
             missing_count = len(set(material_ids)) - len(messages)
             if not messages:
                 result.skipped_items += 1
@@ -1524,8 +1526,8 @@ def run_absorption(
         messages.sort(key=lambda m: (m.created_at or 0))
 
         # 生成が先 (旧隣人は生きたまま)。失敗したら何も失わずに止まる。
-        # 文脈の読み取りと保存 (create/commit) は generator 側が db_lock の
-        # 内側で行う (K1) — LLM 呼び出しだけが錠の外。
+        # コンテキストの読み取りと保存 (create/commit) は generator 側が db_lock の
+        # 内側で行う (K1) — LLM 呼び出しだけがロックの外。
         new_entry = generate_level1_arasuji(
             client, conn, messages,
             persona_id=persona_id,
@@ -1538,11 +1540,11 @@ def run_absorption(
             )
 
         def _withdraw() -> None:
-            # 撤去も錠の内側 (Codex 八巡 — 削除は複数 UPDATE + commit の列)。
-            # 無条件では消さない (Codex 九巡 M1): 生成直後の素の状態
-            # (親なし・未統合・content 一致) から変わっていたら、別の書き手が
-            # 採用した形跡 — 壊さずに残し、次回補修の再計画に任せる。重い
-            # 指紋機構は作らない — 条件はこの一点だけ (まはー裁定)。
+            # 撤去もロックの内側で行う (Codex 八巡 — 削除は複数 UPDATE + commit の連続)。
+            # 無条件では消さない (Codex 九巡 M1): 生成直後の初期状態
+            # (親なし・未統合・content 一致) から変わっていたら、別の処理が
+            # 参照した可能性がある — 壊さずに残し、次回修復の再計画に任せる。重い
+            # 比較用ハッシュ機構は作らない — 条件はこの一点だけ (まはーの設計決定)。
             try:
                 with (db_lock or nullcontext()):
                     current = get_entry(conn, new_entry.id)
@@ -1593,7 +1595,7 @@ def run_absorption(
             continue
 
         # --- 差し替え。フェーズ 1 (可逆): Fragment と付記印の付け替え。 ---
-        # 成功件数ではなく試行対象を控える — commit 後に例外が返っても
+        # 成功件数ではなく試行対象を記録しておく — commit 後に例外が返っても
         # rollback だけでは戻らない確定済みの帰属を、撤去より先に復元する。
         attempted_fragments: List[tuple] = []  # (old_id, [fragment_ids])
         attempted_batches: List[tuple] = []    # (old_id, [batch_ids])
@@ -1602,10 +1604,10 @@ def run_absorption(
         recheck_conflict = False
         recheck_covered = 0
         with (db_lock or nullcontext()):
-            # 確定直前の run 被覆再検査 (Codex 二巡 R1): Beat ロックは本番内の
-            # 並走を直列化するが、CLI (ロック外プロセス) との同時実行は塞がない。
-            # LLM の間に run が別経路で被覆されていたら、この合体は二重被覆に
-            # なる — 取り下げて次回の再計画に任せる。
+            # 確定直前の run 要約状態再検査 (Codex 二巡 R1): Beat ロックは本番内の
+            # 並行処理を排他制御（直列実行）するが、CLI (ロック外プロセス) との同時実行は
+            # 防がない。LLM 実行中に run が別経路で要約済みになっていたら、この統合は
+            # 二重要約になる — 取り下げて次回の再計画に任せる。
             recheck_covered = _covered_run_count(
                 conn, run_ids, exclude_entry_id=new_entry.id,
             )
@@ -1631,11 +1633,11 @@ def run_absorption(
                             raise AbsorptionError(
                                 f"perception stamp repoint mismatch for {snap.id}"
                             )
-                    # 吸収した run 自身の未付記バッチ (材料に入れたもの) に、
-                    # 合体エントリへの付記印を打つ。付記の一点
-                    # (mark_batches_annexed — 部屋の様子の置き直しと同じ tx) を
-                    # 通し、ここで確定する。材料にした数と印を打てた数が違えば
-                    # (並行する編纂が先に引き取った等) 二重被覆になるので、
+                    # 統合した run 自身の未付記バッチ (材料に入れたもの) に、
+                    # 統合エントリへの付記印を付ける。付記の一点
+                    # (mark_batches_annexed — 部屋の様子を戻す処理と同じ tx) を
+                    # 通し、ここで確定する。材料にした数と印を付けた数が違えば
+                    # (並行する Chronicle 生成が先に処理した等) 二重要約になるため、
                     # 全体を巻き戻す。
                     run_batch_ids = [int(b.id) for b in run_batches]
                     if run_batch_ids:
@@ -1658,8 +1660,8 @@ def run_absorption(
                     # 未確定の UPDATE を明示的に巻き戻す (Codex 十二巡 Q2)。
                     # ``conn.commit()`` 自体が失敗した回は、付け替えが
                     # トランザクションに残ったまま下の巻き戻し (と撤去) の
-                    # commit に相乗りして確定する — Fragment / 付記印が撤去済み
-                    # の合体エントリを指す。錠の内側で行う。
+                    # commit に便乗して確定する — Fragment / 付記印が撤去済み
+                    # の統合エントリを指す。ロックの内側で行う。
                     try:
                         conn.rollback()
                     except Exception:
@@ -1689,7 +1691,7 @@ def run_absorption(
         if recheck_conflict:
             _withdraw()
             result.skipped_items += 1
-            # 別経路が被覆した分は残りではない — 未被覆の残余だけ数える。
+            # 別経路が要約済みにした分は残りではない — 要約漏れの残余だけ数える。
             result.note_skipped_uncovered(
                 "concurrently_covered", len(set(run_ids)) - recheck_covered,
             )
@@ -1705,8 +1707,8 @@ def run_absorption(
 
         # --- フェーズ 2 (確定): 旧隣人の削除。 ---
         # delete_entry_and_update_parent が親の source_ids からの除去・
-        # recall_edges・埋め込みの道連れ削除まで面倒を見る。途中失敗は
-        # 二重被覆 (旧新の共存) で止まる — 被覆の穴は開けない。
+        # recall_edges・埋め込みの連動削除まで処理する。途中失敗は
+        # 二重要約 (旧新の共存) で止まる — 要約の欠損区間は作らない。
         parent_ids: List[str] = []
         for snap in snapshots:
             if snap.parent_id and snap.parent_id not in parent_ids:
@@ -1730,8 +1732,8 @@ def run_absorption(
                     conn, new_entry.id, parent_ids[0],
                 ):
                     # 親が並行操作で消えていた — regenerate_entry の親消失時と
-                    # 同じく、root 直下の未束ねとして残す (兄弟と整合。
-                    # ローカルレビュー 2026-08-31 L2 — 黙って握らない)。
+                    # 同じく、root 直下の未統合状態として残す (兄弟と整合。
+                    # ローカルレビュー 2026-08-31 L2 — エラーを出さずに無視しない)。
                     LOGGER.warning(
                         "[absorption] parent %s disappeared before linking "
                         "the merged entry %s; leaving it unconsolidated at "
@@ -1783,8 +1785,8 @@ def run_absorption(
     )
 
     # 全部済んだ — content_stale が残っていないことを確かめてから印を外す。
-    # 判定と clear は同じ錠の中で原子的に (Codex 八巡 — 間に別 writer が
-    # stale を足すと、付いたばかりの印ごと「完了」の顔で消える)。
+    # 判定と clear は同じロックの中で原子的に (Codex 八巡 — 間に別 writer が
+    # stale を足すと、付いたばかりの印ごと「完了」扱いで消えてしまう)。
     with (db_lock or nullcontext()):
         if not list_stale_upper_ids(conn):
             clear_repair_incomplete(conn)

@@ -1,19 +1,19 @@
-"""per_persona MCP のツール一覧を、頭 (Pulse / Beat の始まり) で取り直す一手。
+"""per_persona MCP のツール一覧を、先頭 (Pulse / Beat の始まり) で取り直す処理。
 
-設計の正典は docs/intent/mcp_addon_integration.md §I。要点だけ:
+設計の基準仕様は docs/intent/mcp_addon_integration.md §I。要点だけ:
 
-- ツール一覧の真実はサーバー側にあり、証言できるのは **そのペルソナ自身の鍵で
-  張った生きた接続** だけ。起動時に代表者の鍵を借りて一括登録する discovery は
-  廃止された。
-- 接続を張るのは **Pulse の頭** (``connect=True``)。一覧を聞き直すのは
-  **Beat の頭** (``connect=False`` — 生きている接続の上でだけ)。
+- ツール一覧の真実はサーバー側にあり、取得元として信頼できるのは **そのペルソナ自身の
+  認証キーで張ったアクティブな接続** だけ。起動時に代表者の認証キーを借りて一括登録する
+  discovery は廃止された。
+- 接続を張るのは **Pulse の先頭** (``connect=True``)。一覧を聞き直すのは
+  **Beat の先頭** (``connect=False`` — アクティブな接続の上でのみ)。
 - 並びは必ず「取得 → 検知 → 消費 (flush) → 生成」。検知が消費より後だと、
   一覧の変動が知覚バッファに積まれたまま次の Beat まで読まれない。
 
 この関数を置く理由は、Pulse root が 2 つあること (run_meta_user と
 run_work_session)。片方だけに取得を書くと、もう片方は接続ゼロのまま head を
-組む — 実際に作業セッションが素通しだった (Codex レビュー 2026-08-10)。
-以後 Pulse root を増やすときは、この 1 行を頭に置けば済む。
+組む — 実際に作業セッション側で未取得のまま通過していた (Codex レビュー 2026-08-10)。
+以後 Pulse root を増やすときは、この 1 行を先頭に置けば済む。
 """
 
 import logging
@@ -42,20 +42,20 @@ def refresh_mcp_tools_at_head(
         persona: 対象ペルソナ (``persona_id`` を持つもの)。
         manager: SAIVerseManager (検知器へ渡す。None 可)。
         building_id: 検知の基準となる現在地。None なら検知は行わない
-            (差分は次に building が確定した頭で拾われる)。
-        connect: True = Pulse 頭 (無ければ接続を張る) / False = Beat 頭
-            (生きている接続の上でだけ聞き直す)。
+            (差分は次に building が確定した開始時に拾われる)。
+        connect: True = Pulse 先頭 (無ければ接続を張る) / False = Beat 先頭
+            (アクティブな接続の上でのみ聞き直す)。
         notify: 変化を検知器 (``inject_diff_notifications``) へ渡すか。
             直後に無条件の検知フェーズが走る呼び出し元 (run_meta_user) だけ
             False にする — 同じ検知を二重に走らせないため。
         model_key: その回の実行 model。検知の窓判定 (Chronicle 無効ペルソナの
             提示窓は (ペルソナ, model) ごと) に使うので、ExecutionContext を
-            持つ呼び出し元 (Pulse root / Beat 頭) は必ず渡す — 落とすと常に
+            持つ呼び出し元 (Pulse root / Beat 先頭) は必ず渡す — 省略すると常に
             標準 model の窓で判定される (2026-09-06 二巡目修正 2)。
 
     Returns:
         このペルソナのツール所属が変わったら True。例外は投げない
-        (取得の失敗で Pulse を止めない — 失敗は次の頭で再試行される)。
+        (取得の失敗で Pulse を止めない — 失敗は次の開始時に再試行される)。
     """
     persona_id = str(getattr(persona, "persona_id", "") or "")
     if not persona_id:

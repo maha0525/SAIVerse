@@ -1,32 +1,32 @@
-"""Chronicle 束ね — レベル別の並び + 予算超過で畳む一本規則 (docs/intent/arasuji_levels.md).
+"""Chronicle 上位要約への統合 (consolidation) — レベル別の並び + 予算超過で圧縮する統一規則 (docs/intent/arasuji_levels.md).
 
-旧「字数発火・質量選抜」(一本の列 + 比率10倍/卒業5倍/治療/非常弁) を
-2026-07-28 に世代交代した。設計正典は docs/intent/arasuji_levels.md。
+旧「字数発火・質量選抜」(一本の列 + 比率10倍/卒業5倍/治療/緊急フォールバック) を
+2026-07-28 に世代交代した。基準仕様 (正) は docs/intent/arasuji_levels.md。
 
 概念:
 
-- **並び** = 同じレベルの未束ね (unconsolidated) ノードを時系列に並べたもの。
+- **並び** = 同じレベルの未統合 (unconsolidated) ノードを時系列に並べたもの。
   レベルごとに独立の並びを持つ (レベル混在の一本列は廃止)。
 - **予算** = 並びごとの「上限」と「残す量」の 2 つの数 (字数 = digest テキスト
   自体の長さ)。合計字数が上限を超えたら発火し、古い側を「残す量」に収まる
-  まで切り取って 1 個の親に畳み、1 つ上のレベルの並びへ送る。
+  まで切り取って 1 個の親に圧縮し、1 つ上のレベルの並びへ送る。
   上限と残す量の差がバッファ — 発火は「たまに・まとめて」が正しい
-  (少しずつ畳む形は提示を頻繁に変えて LLM キャッシュを壊す)。
-- **レベル分離** = 畳んだ結果は自分の並びに戻らず 1 つ上へ行く。同じ内容が
+  (少しずつ圧縮する形は提示を頻繁に変えて LLM キャッシュを壊す)。
+- **レベル分離** = 圧縮した結果は自分の並びに戻らず 1 つ上へ行く。同じ内容が
   再要約される回数はこの構造だけで log 有限になる (無限圧縮の防止)。
-- メンバーの大きさ (被覆 coverage_chars) は**判定に使わない**。被覆は
-  「あらすじ → 元の体験」を辿る錨・統計としてだけ記録し続ける (intent §3-5)。
+- メンバーの大きさ (coverage_chars) は**判定に使わない**。coverage_chars は
+  「あらすじ → 元の体験」を辿る紐づけ・統計としてだけ記録し続ける (intent §3-5)。
 - 材料には各項目の**種別** (あらすじ / 生ログ断片) を明示して LLM に渡す —
   イレギュラーな混入があっても機構も LLM も壊れないため (intent §3-4)。
 
 判定はすべて決定論 — LLM が決めるのはあらすじ本文だけ。
 
 原子性: 親 INSERT + 子 mark_consolidated を**単一トランザクション**で確定し、
-tx 内で全子が未束ねのままかを再検査する (並走ジョブが同じ子列を束ねた場合は
+tx 内で全子が未統合のままかを再検査する (並走ジョブが同じ子列を統合した場合は
 放棄)。
 
 :func:`plan_band_overflow` は同じ計画ロジックの dry 実行 — LLM を呼ばずに
-束ね回数 (連鎖含む) を予測する。
+上位要約への統合 (consolidation) 回数 (連鎖含む) を予測する。
 """
 
 from __future__ import annotations
@@ -50,55 +50,55 @@ from sai_memory.arasuji.storage import (
 
 LOGGER = logging.getLogger(__name__)
 
-#: run_band_overflow **1 回の呼び出し**で走らせる LLM コール (束ね) の上限。
-#: generate_chronicle はチャンク確定のたびに呼び、走行の最後は承認済み予算が
-#: 残っている限り呼び直すので、走行全体では確認ゲートで承認された dry 予測
-#: 件数 (max_folds) まで束ねが積み上がる (束ねだけの走行も同じ — 1 回きり
-#: だとここで頭打ちになる。呼び直しは呼び出し側の責務、2026-09-09)。
+#: run_band_overflow **1 回の呼び出し**で走らせる LLM コール (上位要約への統合: consolidation) の上限。
+#: generate_chronicle はチャンク確定のたびに呼び、実行の最後は承認済み予算が
+#: 残っている限り呼び直すので、実行全体では確認ステップで承認された dry 予測
+#: 件数 (max_folds) まで統合が積み上がる (統合だけの実行も同じ — 1 回きり
+#: だとこの上限で止まる。呼び直しは呼び出し側の責務、2026-09-09)。
 DEFAULT_MAX_CONSOLIDATIONS_PER_RUN = 3
 
 #: レベル 1 以上の各並びの予算 — 上限 (これを超えたら発火)。intent §9。
 BAND_CHAR_LIMIT = 5_000
 
-#: レベル 1 以上の各並びの予算 — 残す量 (畳み後にこの字数まで残す)。
+#: レベル 1 以上の各並びの予算 — 残す量 (圧縮後にこの字数まで残す)。
 #: 上限との差がバッファ = 発火間隔。intent §9。
 BAND_CHAR_KEEP = 2_500
 
 #: 計画時の親あらすじ字数の見込み (LLM 指示は 5〜8 文 ≒ 500 字)。
 EST_PARENT_CHARS = 500
 
-#: 畳み 1 回の材料の上限 — 畳み範囲に入る子エントリの本文字数の合計
-#: (2026-09-08 まはー裁定)。U = 一次あらすじ 1 個が標準で覆う材料の字数
+#: 圧縮 1 回の材料の上限 — 圧縮範囲に入る子エントリの本文字数の合計
+#: (2026-09-08 まはー設計決定)。U = 一次あらすじ 1 個が標準で対象とする材料の字数
 #: (alignment.DEFAULT_TARGET_CHARS = 1 万字) の半分。半分にするのは、
 #: あらすじは既に圧縮された文章で、同じ字数でも生の会話より多くの出来事を
-#: 運ぶため — 親 1 本に握らせる量を生会話の U と同格にしない。子 1 本
+#: 運ぶため — 親 1 本にまとめる量を生会話の U と同格にしない。子 1 本
 #: 300〜800 字の実態で親 1 本あたり子 7〜15 本になり、旧設計 (W4 前) の
-#: 「Lv1 を 10 本で Lv2 一本」と同じ粒感に戻る。恒常運転 (あふれたらすぐ
-#: 畳む) では区間が小さく効かないが、全量補修・大量インポートの一括編纂では
-#: 区間が巨大になり、上限なしだと (a) 数十本を 1 個の親に握らせる粗い上位
-#: あらすじができ、(b) dry 計画が「巨大区間 = 畳み 1 回」と数えて補修の
-#: 束ね予算が枯渇する (2026-09-08 実機で確認)。
+#: 「Lv1 を 10 本で Lv2 一本」と同じ粒度に戻る。恒常運転 (あふれたらすぐ
+#: 圧縮する) では区間が小さく効かないが、全量修復・大量インポートの一括 Chronicle 生成では
+#: 区間が巨大になり、上限なしだと (a) 数十本を 1 個の親にまとめる粗い上位
+#: あらすじができ、(b) dry 計画が「巨大区間 = 圧縮 1 回」と数えて修復の
+#: 統合 (consolidation) 予算が枯渇する (2026-09-08 実機で確認)。
 FOLD_MATERIAL_CHAR_LIMIT = DEFAULT_TARGET_CHARS // 2
 
 
 def estimate_leaf_chars(kind: str, messages: Sequence, digest_text) -> int:
     """extra_leaves の第4要素 (これから確定するチャンクの digest 字数見込み)。
 
-    dry 予測と実行の乖離を抑える: LLM 束ねの出力長は未知 (≒500字)。
+    dry 予測と実行の乖離を抑える: LLM による上位要約への統合 (consolidation) の出力長は未知 (≒500字)。
     完全一致は原理的に無理 — 見積もりのズレは発火閾値の境界でしか効かない。
     """
     return EST_PARENT_CHARS
 
 
 def _max_consolidations_per_run() -> int:
-    """run_band_overflow **1 回の呼び出し**あたりの LLM コール上限 (安全弁)。
+    """run_band_overflow **1 回の呼び出し**あたりの LLM コール上限 (安全制限)。
 
-    env 名の ``PER_RUN`` は互換のため残しているが、単位は Metabolism の走行
+    env 名の ``PER_RUN`` は互換のため残しているが、単位は Metabolism の実行
     ではなく run_band_overflow の呼び出し。generate_chronicle は確定した
-    チャンクごとに呼ぶので、大量編纂 1 走行の束ねの総数は承認済みの dry
-    予測件数 (``max_folds`` の累計) まで届く (2026-09-03 まはー裁定 — 走行
-    全体を 3 回で切ると大量編纂で階層が育たず、挟み込みの目的が果たせない。
-    コストの上限は確認ゲートが担い、この env は 1 回の呼び出しだけを縛る)。
+    チャンクごとに呼ぶので、大量 Chronicle 生成 1 回の統合 (consolidation) 総数は承認済みの dry
+    予測件数 (``max_folds`` の累計) まで届く (2026-09-03 まはー設計決定 — 実行
+    全体を 3 回で切ると大量 Chronicle 生成で階層が育たず、中間まとめの目的が果たせない。
+    コストの上限は確認ステップが担い、この env は 1 回の呼び出しだけを制限する)。
     """
     import os
     raw = os.getenv("SAIVERSE_CHRONICLE_MAX_BAND_CONSOLIDATIONS_PER_RUN")
@@ -120,7 +120,7 @@ _COVERAGE_FALLBACK_RATIO = 10
 
 
 def backfill_coverage(conn: sqlite3.Connection) -> int:
-    """coverage_chars の無い既存 entry に被覆字数を刻む。
+    """coverage_chars の無い既存 entry に要約対象字数を記録する。
 
     - level 1: source_ids → messages.content 長合計 (欠損 source は引けた分
       のみ。全滅時は content 長 × 10 の圧縮率近似)。
@@ -129,10 +129,10 @@ def backfill_coverage(conn: sqlite3.Connection) -> int:
     - source / 子の**一部でも**引けなかった entry には ``coverage_estimated``
       マーカーを付ける (過小評価の可能性を観測可能にする)。
 
-    冪等 (coverage_chars が入っている entry はスキップ)。LLM なし。
+    再実行しても安全 (冪等: coverage_chars が入っている entry はスキップ)。LLM なし。
     戻り値 = 埋めた entry 数。
 
-    metadata の read-modify-write を並走書き込み (束ねの is_consolidated
+    metadata の read-modify-write を並走書き込み (上位要約への統合時の is_consolidated
     更新等) と競合させないため、全体を **BEGIN IMMEDIATE の単一 tx** で行う。
     """
     filled = 0
@@ -249,10 +249,10 @@ class _RowItem:
     start_time: Optional[int]
     end_time: Optional[int]
     entry: Optional[ArasujiEntry] = None  # dry の模擬ノードでは None
-    #: 直前のノードとの間に「未統合の下位レベルノード」が居る = 畳み範囲は
-    #: この手前で切れる (跨ぐとその下位ノードが親の被覆範囲に内包されて
-    #: 孤児化する)。未編纂の生ログ (穴) はもう境界にしない — 統合は穴を
-    #: 跨ぎ、穴は材料への不明期間の注記として LLM に明示する
+    #: 直前のノードとの間に「未統合の下位レベルノード」がある = 圧縮範囲は
+    #: この手前で切れる (跨ぐとその下位ノードが親の対象期間に内包されて
+    #: 孤児化する)。Chronicle 未生成の生ログ (要約の欠損区間) はもう境界にしない — 統合は欠損区間を
+    #: 跨ぎ、欠損区間は材料への不明期間の注記として LLM に明示する
     #: (docs/intent/chronicle_coverage_gaps.md 機構 A・B、2026-09-08)。
     gap_before: bool = False
 
@@ -262,22 +262,22 @@ class _RowItem:
 
 
 def _load_rows(conn: sqlite3.Connection) -> Dict[int, List[_RowItem]]:
-    """レベル別の並び = {level: 未束ねノードの時系列列}。
+    """レベル別の並び = {level: 未統合ノードの時系列列}。
 
-    - 孤児 (**自分より上位**の entry の被覆範囲に真に内包される未束ねノード)
-      は並びから外す — 畳むと同じ体験を二重に覆うため。回収は
-      :func:`reconnect_contained_orphans` (統合の実行経路の保守ステップ) が
+    - 孤児 (**自分より上位**の entry の対象期間 (coverage) に真に内包される未統合ノード)
+      は並びから外す — 圧縮すると同じ体験を二重に覆うため。回収処理は
+      :func:`reconnect_contained_orphans` (統合の実行経路の保守ステップ) で
       内包する上位へ繋ぎ直す (chronicle_coverage_gaps 機構 C、2026-09-08)。
       同レベルの entry に内包されるだけのもの (期間 0 秒の一括インポート産
-      Lv1 等) は孤児ではなく、通常の並びに立つ (重複被覆は別課題 —
+      Lv1 等) は孤児ではなく、通常の並びに置く (重複要約は別課題 —
       docs/issues/lv1_source_ids_duplicates_and_orphans.md)。
     - どこかのモデルの提示コンテキストで digest 表示中 (圧縮区間) のエントリも
-      **区別しない** — 字数の勘定にも畳み対象にも入り、境界にもならない
+      **区別しない** — 字数の計上にも圧縮対象にも入り、境界にもならない
       (docs/intent/chronicle_consolidation_veto_removal.md 機構 A、
-      2026-09-27)。提示は視点であって共有の記録に拒否権を持たない: 束ねは
-      子の本文を書き換えない (親の追加と統合済み印だけ) ので、表示中の digest
-      のバイト列は束ねの前後で変わらない。同じ期間の二重提示は、帯の組み直し
-      (節目) の側が受ける。
+      2026-09-27)。提示は視点であって共有の記録の統合を止めない: 上位要約への統合 (consolidation) は
+      子の本文を書き換えない (親の追加と統合済みフラグのみ) ので、表示中の digest
+      のバイト列は統合の前後で変わらない。同じ期間の二重提示は、末尾の未要約区間の組み直し
+      (節目) の側が引き受ける。
     """
     from sai_memory.arasuji.storage import _ENTRY_COLUMNS, _row_to_entry
 
@@ -293,12 +293,12 @@ def _load_rows(conn: sqlite3.Connection) -> Dict[int, List[_RowItem]]:
     ).fetchall()
     coverage = _coverage_index(conn)
 
-    # 孤児判定用: chronicle entry の被覆範囲 (level つき — 判定は
+    # 孤児判定用: chronicle entry の対象期間 (level つき — 判定は
     # 「自分より上位に内包されるか」だけを見る)。絞り込みは
     # :func:`reconnect_contained_orphans` の親候補と**同じ** (trunk・削除済み・
-    # Track 時代の行を除く) — ここだけ広いと、繋ぎ直しが親にできないページ
-    # (例: 削除済み) に内包されたエントリが、並びから外れたまま誰にも回収
-    # されない (勘定の一致、2026-09-08)。
+    # Track 時代の行を除く) — ここだけ広いと、繋ぎ直しで親にできないエントリ
+    # (例: 削除済み) に内包されたエントリが、並びから外れたまま回収されずに
+    # 残る (計上条件の一致、2026-09-08)。
     ranges = conn.execute(
         "SELECT id, json_extract(metadata, '$.level'), "
         "json_extract(metadata, '$.start_time'), "
@@ -328,9 +328,9 @@ def _load_rows(conn: sqlite3.Connection) -> Dict[int, List[_RowItem]]:
 def _edge_source_rowid(
     conn: sqlite3.Connection, entry: Optional[ArasujiEntry], *, newest: bool,
 ) -> Optional[int]:
-    """entry の境界側 source メッセージの rowid (正典順序の端点)。
+    """entry の境界側 source メッセージの rowid (基準順序 (正) の端点)。
 
-    messages の正典順序は ``(created_at, rowid)`` の辞書式なので、境界「秒」
+    messages の基準順序 (正) は ``(created_at, rowid)`` の辞書式なので、境界「秒」
     だけでは端点を厳密に表せない。lv1 entry なら source_ids から端の
     メッセージの rowid を引けるので、その created_at が entry の境界時刻と
     一致するときだけ rowid を返す (不一致 = 境界秒に source が無い = 秒比較へ
@@ -356,19 +356,19 @@ def _edge_source_rowid(
 def _mark_uncompiled_gaps(
     conn: sqlite3.Connection, level: int, row: List[_RowItem],
 ) -> None:
-    """隣接ノード間に「まだこのレベルまで上がってきていない体験」が居る境界へ
+    """隣接ノード間に「まだこのレベルまで上がってきていない体験」がある境界へ
     印を付ける。見るのは **未統合の下位レベルノード** (level < このレベル、
     区間に重なる範囲) だけ:
 
     - レベル2 以上の並びでは、間の生ログが一次あらすじ化された「直後」も
       まだレベル2 に上がっていない — その一次あらすじを跨いで上位親を作ると
-      親の被覆時間範囲に内包されて孤児化する (Codex レビュー 2026-07-28
+      親の対象時間範囲 (coverage) に内包されて孤児化する (Codex レビュー 2026-07-28
       二巡 high1)。これは「もう Lv1 になっていて統合待ち」の一時状態で、
-      順に畳めば自然に解消する。
+      順に圧縮すれば自然に解消する。
 
-    かつては「未編纂の編纂対象メッセージ (穴)」も境界だったが、2026-09-08 に
-    廃止した — 止めても穴の中身は語られず、統合の停止 = 帯の肥大 = ユーザーの
-    API 料金だけが実在した。統合は穴を跨ぎ、穴は :func:`_hole_between` が
+    かつては「Chronicle 未生成の生成対象メッセージ (要約の欠損区間)」も境界だったが、2026-09-08 に
+    廃止した — 止めても欠損区間の中身は語られず、統合の停止によって同レベル要約のグループ (band) が肥大化し、ユーザーの
+    API 料金だけが増え続けた。統合は欠損区間を跨ぎ、欠損区間は :func:`_hole_between` が
     件数・期間つきで検出して材料への注記になる
     (docs/intent/chronicle_coverage_gaps.md 機構 A・B)。
     """
@@ -399,16 +399,16 @@ def _hole_between(
     prev: Optional[ArasujiEntry],
     nxt: Optional[ArasujiEntry],
 ) -> Optional[Tuple[int, int, int]]:
-    """隣接する材料の間の穴 = 未編纂の編纂対象メッセージの (件数, 最古, 最新)。
+    """隣接する材料の間の要約の欠損区間 = Chronicle 未生成の生成対象メッセージの (件数, 最古, 最新)。
 
-    穴が無ければ None。統合の材料組成 (:func:`_build_consolidation_prompt`)
-    が、穴の位置に決定論の不明期間の一行を挟むために使う
-    (chronicle_coverage_gaps 機構 B — 穴を隠して地続きの材料を渡すと、LLM が
+    欠損区間が無ければ None。統合の材料組成 (:func:`_build_consolidation_prompt`)
+    が、欠損区間の位置に決定論の不明期間の一行を挟むために使う
+    (chronicle_coverage_gaps 機構 B — 欠損区間を隠して地続きの材料を渡すと、LLM が
     偽の連続を書く)。
 
-    区間の端点は正典順序 ``(created_at, rowid)`` のキーセットで見る
+    区間の端点は基準順序 (正) ``(created_at, rowid)`` のキーセットで見る
     (:func:`_edge_source_rowid`)。rowid を引けない側は秒の閉区間 (保守側 =
-    偽の穴は注記を 1 行増やすだけで、材料を欠けさせる向きの誤りではない)。
+    偽の欠損区間判定は注記を 1 行増やすだけで、材料を欠けさせる向きの誤りではない)。
     """
     from sai_memory.memory.storage import chronicle_eligibility_filter
 
@@ -452,13 +452,13 @@ def _hole_between(
 
 
 def _is_orphan(entry: ArasujiEntry, ranges: Sequence[Tuple]) -> bool:
-    """**自分より上位** (level が大きい) の entry の被覆範囲に真に内包されるか
+    """**自分より上位** (level が大きい) の entry の対象期間 (coverage) に真に内包されるか
     (少なくとも片側が strict)。
 
     同レベルの entry に内包されるだけのものは孤児にしない — 通常の並びに
-    立って統合される (重複被覆は別課題 —
+    入って統合される (重複要約は別課題 —
     docs/issues/lv1_source_ids_duplicates_and_orphans.md)。上位に内包される
-    孤児は :func:`reconnect_contained_orphans` が繋ぎ直して回収する
+    孤児は :func:`reconnect_contained_orphans` で繋ぎ直して回収する
     (chronicle_coverage_gaps 機構 C、2026-09-08)。
     """
     if entry.start_time is None or entry.end_time is None:
@@ -478,12 +478,12 @@ def _is_orphan(entry: ArasujiEntry, ranges: Sequence[Tuple]) -> bool:
 def reconnect_contained_orphans(conn: sqlite3.Connection) -> List[str]:
     """上位に内包された未統合エントリを、繋ぎ直しが起きなくなるまで走査する。
 
-    実体は :func:`_reconnect_pass` (1 パスにつき縁組 1 件)。パスで包むのは、
-    縁組後の親帳簿の引き直しで親の期間が変わるため — 親候補の範囲はパス頭の
-    スナップショットなので、続行すると次の孤児が古い期間で判定される (縮んだ
-    親への誤縁組・広がった親の拾い損ねの両方が起きうる)。縁組のたびに読み
-    直す。縁組した子は is_consolidated=1 で候補から消えるためパスごとに単調
-    減少し、必ず停止する (上限は暴走の安全弁 — 超過分は次回の走査が拾う)。
+    実体は :func:`_reconnect_pass` (1 パスにつき繋ぎ直し 1 件)。パスで包むのは、
+    繋ぎ直し後の親 DB 記録の更新で親の期間が変わるため — 親候補の範囲はパス先頭の
+    スナップショットなので、続行すると次の孤児が古い期間で判定される (期間が短くなった
+    親への誤紐づけ・広がった親の拾い損ねの両方が起きうる)。繋ぎ直しのたびに読み
+    直す。繋ぎ直した子は is_consolidated=1 で候補から消えるためパスごとに単調
+    減少し、必ず停止する (上限は暴走防止の安全制限 — 超過分は次回の走査で処理する)。
     """
     reconnected: List[str] = []
     for _ in range(50):
@@ -497,27 +497,27 @@ def reconnect_contained_orphans(conn: sqlite3.Connection) -> List[str]:
 def _reconnect_pass(conn: sqlite3.Connection) -> List[str]:
     """上位に内包された未統合エントリを、その上位の子として繋ぎ直す (1 パス分)。
 
-    後から埋まった穴の一次あらすじ (や補修が作った後発エントリ) が、既存の
-    上位あらすじの被覆期間に真に内包されると、孤児として統合の並びから
+    後から埋まった要約の欠損区間の一次あらすじ (や修復処理が作った後発エントリ) が、既存の
+    上位あらすじの対象期間 (coverage) に真に内包されると、孤児として統合の並びから
     永久に除外されていた (chronicle_coverage_gaps 機構 C がこれの根治)。
-    帳簿の操作は三点一組:
+    DB 記録の更新操作は三点一組:
 
     1. 内包する**最下層**の上位 (直近の親候補。同 level なら期間の狭い方) から
        最上位までを content_stale に回す
-       (storage.refresh_ancestor_bookkeeping mark_stale=True — 吸収の
-       _mark_ancestors_stale と同じ一枚の規則)。次の統合/補修の流れの
-       stale flush が上位を語り直す — 新しい再生成機構は作らない。
+       (storage.refresh_ancestor_bookkeeping mark_stale=True — 短チャンクの統合 (absorption) の
+       _mark_ancestors_stale と同じ統一規則)。次の統合/修復の流れの
+       stale flush が上位を再生成する — 新しい再生成機構は作らない。
     2. その上位の source_ids へ子の id を追加。
     3. 子の is_consolidated を立てて未統合の並びから外す
        (storage.add_to_parent_source_ids が 2・3 を一度に行う)。
 
-    順序は stale が先 (fail-safe): stale が先なら、縁組が失敗しても上位が
-    一回余分に語り直されるだけ (stale flush は冪等)。縁組が先だと、stale の
+    順序は stale が先 (fail-safe): stale が先なら、繋ぎ直しが失敗しても上位が
+    一回余分に再生成されるだけ (stale flush は再実行しても安全 / 冪等)。繋ぎ直しが先だと、stale の
     失敗で子は並びから消えたのに上位が永久に古いまま残る (次回の走査は
     is_consolidated=0 しか見ない)。
 
     実行場所は統合の実行経路 (:func:`run_band_overflow` の冒頭) — _load_rows
-    (読み) の中では書かない。冪等 (孤児が無ければ何も書かない)。LLM なし。
+    (読み) の中では書かない。再実行しても安全 (冪等: 孤児が無ければ何も書かない)。LLM なし。
 
     Returns:
         繋ぎ直した entry id のリスト。
@@ -569,9 +569,9 @@ def _reconnect_pass(conn: sqlite3.Connection) -> List[str]:
         if best is None:
             continue
         parent_id = best[1]
-        # stale (refresh) を先、縁組 (add) を後 — stale が先なら、縁組が失敗
-        # しても上位が一回余分に語り直されるだけ (stale flush は冪等)。縁組が
-        # 先だと、stale の失敗で子は並びから消えたのに上位が永久に古いまま
+        # stale (refresh) を先、親への紐づけ (add) を後 — stale が先なら、紐づけが失敗
+        # しても上位が一回余分に再生成されるだけ (stale flush は再実行しても安全 / 冪等)。
+        # 紐づけが先だと、stale の失敗で子は並びから消えたのに上位が永久に古いまま
         # 残る (次回の走査は is_consolidated=0 しか見ない)。
         refresh_ancestor_bookkeeping(conn, [parent_id], mark_stale=True)
         if not add_to_parent_source_ids(conn, entry.id, parent_id):
@@ -582,14 +582,14 @@ def _reconnect_pass(conn: sqlite3.Connection) -> List[str]:
                 entry.id[:8], parent_id[:8],
             )
             continue
-        # 縁組成功後にもう一度引き直す (Codex 二巡採用 2 — 帳簿の即時整合):
+        # 繋ぎ直し成功後にもう一度更新する (Codex 二巡採用 2 — DB 記録の即時整合):
         # add は source_ids / parent_id / is_consolidated しか書かないので、
-        # 親の期間 (start/end)・件数系の派生値は引き直すまで新しい子を含ま
+        # 親の期間 (start/end)・件数系の派生値は再計算するまで新しい子を含ま
         # ない。次の stale flush を待つ間、診断や次の繋ぎ直しの内包判定が
         # 古い期間で行われるのを防ぐ。この 2 回目が失敗しても、最初の
-        # refresh で stale は立っている — flush が拾うので fail-safe は
-        # 崩れない (例外は上へ抜けて reconnect の未完了の印になり、次回が
-        # 冪等にやり直す)。
+        # refresh で stale は立っている — flush が処理するため fail-safe は
+        # 崩れない (例外は上へ抜けて reconnect の未完了フラグとなり、次回に
+        # 再実行しても安全 (冪等) にやり直す)。
         refresh_ancestor_bookkeeping(conn, [parent_id], mark_stale=True)
         reconnected.append(entry.id)
         LOGGER.info(
@@ -597,12 +597,12 @@ def _reconnect_pass(conn: sqlite3.Connection) -> List[str]:
             "%s; ancestors marked stale for the next flush",
             entry.id[:8], entry.level, parent_id[:8],
         )
-        # 1 パスにつき縁組は 1 件で切り上げる (Codex 三巡目): 直前の引き直しで
+        # 1 パスにつき紐づけは 1 件で切り上げる (Codex 三巡目): 直前の繋ぎ直しで
         # 親の期間は変わりうる (実子の合算が宣言より狭ければ**縮む**)。この
-        # パスの ranges は頭のスナップショットなので、続行すると 2 件目以降が
-        # 古い期間で判定され、縮んだ親への誤縁組すら起きうる。公開側のパス
+        # パスの ranges は開始時点のスナップショットなので、続行すると 2 件目以降が
+        # 古い期間で判定され、縮んだ親への誤った紐づけすら起きうる。公開側のパス
         # ループが読み直して続きを処理する — 孤児は普段ゼロ〜数件なので
-        # 1 件ごとの再読みのコストは無視できる。
+        # 1 件ごとの再読み込みのコストは無視できる。
         break
     return reconnected
 
@@ -614,44 +614,44 @@ def _reconnect_pass(conn: sqlite3.Connection) -> List[str]:
 
 @dataclass
 class _Fold:
-    """計画された 1 畳み — level の並びの古い側 items を 1 個の親にする。"""
+    """計画された 1 回の圧縮 — level の並びの古い側 items を 1 個の親にする。"""
 
     level: int
     items: List[_RowItem]
 
 
 def _plan_fold_for_level(row: Sequence[_RowItem]) -> Optional[List[_RowItem]]:
-    """並び 1 本の発火判定と畳み範囲の決定。
+    """並び 1 本の発火判定と圧縮範囲の決定。
 
     合計字数が上限を超えたら、新しい側に「残す量」だけを残して、古い側の
-    連続部分を畳み範囲にする。
+    連続部分を圧縮範囲にする。
 
-    勘定の主語 (2026-09-27、chronicle_consolidation_veto_removal 機構 A):
+    計上の対象 (2026-09-27、chronicle_consolidation_veto_removal 機構 A):
     上限と残す量はどちらも**並びの全ノード**の字数で数える — どこかのモデルの
-    窓が digest で提示中のノードも含む。残す量の目的は「いちばん新しい体験を
+    コンテキストで digest として提示中のノードも含む。残す量の目的は「いちばん新しい体験を
     細かいまま保つ」ことで、新しさは木と時間の性質であって提示状態の性質では
     ない。
 
-    範囲が跨げない境界は gap_before (間に未統合の下位レベルノードが居る =
+    範囲が跨げない境界は gap_before (間に未統合の下位レベルノードがある =
     跨ぐと孤児化) の 1 種類だけ。提示中の圧縮区間は境界ではない (旧・境界①は
-    同日に廃止)。境界で刻んだ区間のうち、
-    **2 件以上ある最古の区間**を畳む。最古の区間が 1 件でも、その先の区間は
-    独立に畳める (先頭だけを見て打ち切ると、一時的な境界の手前 1 件が
-    その後ろの過予算区間を永久に人質に取る — Codex レビュー 2026-07-28 high3)。
+    同日に廃止)。境界で区切った区間のうち、
+    **2 件以上ある最古の区間**を圧縮する。最古の区間が 1 件でも、その先の区間は
+    独立に圧縮できる (先頭だけを見て打ち切ると、一時的な境界の手前 1 件が
+    その後ろの予算超過区間を永久に停滞させる — Codex レビュー 2026-07-28 high3)。
 
-    どの区間も 2 件未満なら畳まない (1 個を 1 個に要約し直すのは無意味 —
+    どの区間も 2 件未満なら圧縮しない (1 個を 1 個に要約し直すのは無意味 —
     次の到着か境界の解消を待つ)。
 
     選んだ区間は先頭 (古い側) から材料の合計字数が
     :data:`FOLD_MATERIAL_CHAR_LIMIT` を超えない範囲に切り詰める (ただし最低
-    2 本は必ず含める — 2 本未満に切ると過大な子が永久に畳まれず滞留する)。
-    切り詰めで残った分は :func:`_plan_folds` の次周が拾う (2026-09-08
-    まはー裁定 — 理由は定数のコメント)。
+    2 本は必ず含める — 2 本未満に切ると過大な子が永久に圧縮されず滞留する)。
+    切り詰めで残った分は :func:`_plan_folds` の次周で処理する (2026-09-08
+    まはー設計決定 — 理由は定数のコメント)。
     """
     total_chars = sum(i.chars for i in row)
     if total_chars <= BAND_CHAR_LIMIT:
         return None
-    # 新しい側から「残す量」ぶんを確保し、その手前までが畳み範囲の候補。
+    # 新しい側から「残す量」ぶんを確保し、その手前までが圧縮範囲の候補。
     keep = 0
     cut = len(row)
     for i in range(len(row) - 1, -1, -1):
@@ -660,7 +660,7 @@ def _plan_fold_for_level(row: Sequence[_RowItem]) -> Optional[List[_RowItem]]:
         keep += row[i].chars
         cut = i
     prefix = row[:cut]
-    # 境界 (gap_before) で連続区間に刻む。
+    # 境界 (gap_before) で連続区間に分割する。
     segments: List[List[_RowItem]] = []
     current: List[_RowItem] = []
     for item in prefix:
@@ -687,10 +687,10 @@ def _plan_fold_for_level(row: Sequence[_RowItem]) -> Optional[List[_RowItem]]:
 
 
 def _plan_folds(rows: Dict[int, List[_RowItem]]) -> List[_Fold]:
-    """全レベルの畳み計画 (連鎖含む) — 実行と dry 予測が共有する決定論。
+    """全レベルの圧縮計画 (連鎖含む) — 実行と dry 予測が共有する決定論。
 
-    レベル昇順に処理する。畳んだ親 (字数 EST_PARENT_CHARS 見込み) を 1 つ上の
-    並びの末尾に加えてから上のレベルを判定するので、連鎖 (レベル1 の畳みが
+    レベル昇順に処理する。圧縮した親 (字数 EST_PARENT_CHARS 見込み) を 1 つ上の
+    並びの末尾に加えてから上のレベルを判定するので、連鎖 (レベル1 の圧縮が
     レベル2 を溢れさせる) も計画に含まれる。
 
     rows は破壊的に更新される (呼び出し側は使い捨てにすること)。
@@ -712,7 +712,7 @@ def _plan_folds(rows: Dict[int, List[_RowItem]]) -> List[_Fold]:
                 start_time=min(starts) if starts else None,
                 end_time=max(ends) if ends else None,
             )
-            # 畳んだのは必ずしも並びの先頭ではない (境界で刻んだ最古の区間)。
+            # 圧縮したのは必ずしも並びの先頭ではない (境界で区切った最古の区間)。
             # 同一オブジェクトを取り除く。
             fold_ids = {id(i) for i in fold}
             row[:] = [i for i in row if id(i) not in fold_ids]
@@ -732,7 +732,7 @@ def plan_band_overflow(
     extra_leaves: Optional[Sequence[Sequence]] = None,
     pending_source_ids: Optional[Set[str]] = None,
 ) -> int:
-    """束ねの発生回数 (連鎖含む) を LLM なしで予測する。
+    """上位要約への統合 (consolidation) の発生回数 (連鎖含む) を LLM なしで予測する。
 
     :func:`run_band_overflow` と同じ計画 (:func:`_plan_folds`) を共有する。
     実行と同じく、提示中の圧縮区間による除外は無い (機構 A、2026-09-27)。
@@ -740,7 +740,7 @@ def plan_band_overflow(
     Args:
         extra_leaves: これから確定する新チャンク (レベル1) の
             ``(coverage_chars, start_time, end_time[, est_chars])`` 列。
-            並びに加算して予測する (確認ゲートは実行前に呼ぶため)。
+            並びに加算して予測する (確認ステップは実行前に呼ぶため)。
         pending_source_ids: 旧設計 (連続性ギャップ判定) の名残り。現設計では
             使わない — 呼び出し側互換のため受け取るだけ。
 
@@ -755,20 +755,20 @@ def plan_band_overflow_detail(
     *,
     extra_leaves: Optional[Sequence[Sequence]] = None,
 ) -> Tuple[int, List[int]]:
-    """:func:`plan_band_overflow` に、束ねに伴う Fragment 抽出の見込みを添える。
+    """:func:`plan_band_overflow` に、上位要約への統合 (consolidation) に伴う Fragment 抽出の見込みを添える。
 
-    実行 (:func:`run_band_overflow`) は束ねを確定した直後、子のうち旧設計の
+    実行 (:func:`run_band_overflow`) は統合を確定した直後、子のうち旧設計の
     恒等圧縮 (digest_origin="identity") の entry にだけ Fragment 抽出を
     走らせる (:func:`_fire_identity_fragment_callbacks`)。抽出は 1 子につき
-    LLM 1 回なので、見積もりも同じ計画から「どの子が畳まれるか」を数える
+    LLM 1 回なので、見積もりも同じ計画から「どの子が圧縮されるか」を数える
     (見積もりと実行が同じ計画から数える — import_chronicle_offer.md 不変条件 1)。
 
     Returns:
-        ``(束ねの LLM コール回数, 抽出が送る会話の字数の列 (恒等圧縮の子ごと))``。
+        ``(統合の LLM コール回数, 抽出が送る会話の字数の列 (恒等圧縮の子ごと))``。
         列の長さが抽出の LLM コール回数。字数は実行と同じく子の元メッセージを
         読み、抽出のプロンプトと同じ組み立てで数える
-        (entity_extractor.extraction_input_chars — 被覆字数は長い機構名義の
-        行を縮めた後の字数なので使わない)。dry の模擬ノード (これから確定する
+        (entity_extractor.extraction_input_chars — 要約対象字数 (coverage_chars) は長い機構名義の
+        行を短縮した後の字数なので使わない)。dry の模擬ノード (これから確定する
         新チャンク) は恒等圧縮ではないので数えない。
     """
     from sai_memory.memory.entity_extractor import extraction_input_chars
@@ -812,7 +812,7 @@ def _dry_rows(
 
 
 # ---------------------------------------------------------------------------
-# 束ねの実行
+# 上位要約への統合 (consolidation) の実行
 # ---------------------------------------------------------------------------
 
 
@@ -827,9 +827,9 @@ def _build_consolidation_prompt(
     恒等圧縮などで生ログ断片が並びに残っていても、LLM が「あらすじの列に
     会話の断片が混ざっている」ことを理解して前後の文脈に織り込めるように。
 
-    材料の間に穴 (未編纂の編纂対象メッセージ) があれば、その位置に決定論の
+    材料の間に要約の欠損区間 (Chronicle 未生成の生成対象メッセージ) があれば、その位置に決定論の
     不明期間の一行を挟み、地続きに繋げない指示を足す (chronicle_coverage_gaps
-    機構 B — 穴を隠すと LLM が偽の連続を書く。統合は穴を跨ぐ (機構 A) ので、
+    機構 B — 欠損区間を隠すと LLM が偽の連続を書く。統合は欠損区間を跨ぐ (機構 A) ので、
     正直に明示するのがここ)。
     """
     from sai_memory.arasuji.context import get_episode_context_for_timerange
@@ -906,7 +906,7 @@ def _build_consolidation_prompt(
 def _all_children_unconsolidated(
     conn: sqlite3.Connection, entry_ids: Sequence[str],
 ) -> bool:
-    """全子がまだ未束ねか (束ね tx 内の再検査)。"""
+    """全子がまだ未統合か (上位要約への統合 (consolidation) tx 内の再検査)。"""
     for eid in entry_ids:
         row = conn.execute(
             "SELECT json_extract(metadata, '$.is_consolidated') "
@@ -943,13 +943,13 @@ def _fire_identity_fragment_callbacks(
 ) -> None:
     """恒等圧縮の子の Fragment 抽出 (既存データ互換)。
 
-    旧設計の恒等圧縮は生ログのまま一次あらすじの席にいたので、束ねで**初めて
+    旧設計の恒等圧縮は生ログのまま一次あらすじの位置にいたので、上位要約への統合 (consolidation) で**初めて
     要約に変わる**この瞬間が「生ログが要約に置き換わる瞬間に一度だけ抽出」の
-    実行点。LLM 束ね済みの子の範囲は既に抽出済みなので走らせない (Fragment
+    実行点。LLM 統合済みの子の範囲は既に抽出済みなので走らせない (Fragment
     の重複と参照切れを避ける)。chronicle_entry_id は恒等圧縮の子自身。
 
-    失敗しても残りの子と束ねは続けるが、失敗を消さない —— 束ねが確定した子は
-    二度と「初めて要約に変わる瞬間」を迎えないので、この抽出は自動では回収
+    失敗しても残りの子と統合処理は続けるが、失敗を消さない —— 統合が確定した子は
+    二度と「初めて要約に変わる瞬間」を迎えないので、この抽出は自動では再回収
     されない。``extraction_failures`` に entry id を積んで呼び出し元へ返す
     (docs/issues/memopedia_writers_bypass_adapter_lock.md)。
     """
@@ -968,10 +968,10 @@ def _fire_identity_fragment_callbacks(
             missing = set(entry.source_ids) - {m.id for m in messages}
             if missing:
                 # 元メッセージが欠けている。残った分だけで抽出すると、欠けた分の
-                # 知識が「抽出済み」の顔で落ちる (この子が要約に変わる瞬間は
-                # 二度と来ない)。部分的な成功にせず失敗として扱い、付箋へ回す
-                # —— 元メッセージが本当に消えていれば、拾い直しが「辿れない」
-                # として正直に剥がす (Codex 六巡 #6)
+                # 知識が「抽出済み」扱いで抜けてしまう (この子が要約に変わる瞬間は
+                # 二度と来ない)。部分的な成功にせず失敗として扱い、失敗時の再試行キュー (backlog) へ回す
+                # —— 元メッセージが本当に消えていれば、再試行処理で「辿れない」
+                # として正直に解除する (Codex 六巡 #6)
                 raise RuntimeError(
                     f"identity child {entry.id[:8]}: "
                     f"{len(missing)} of {len(set(entry.source_ids))} "
@@ -987,9 +987,9 @@ def _fire_identity_fragment_callbacks(
                 )
                 record_extraction_failure(conn, entry.id, db_lock=db_lock)
             except Exception:
-                # 付箋に残せなければ、この抽出には二度と番が回らない
-                # (束ねが確定した子は「初めて要約に変わる瞬間」を二度と迎えない)。
-                # 拾い直しの対象にならないので、報告のときに分けて扱う
+                # 失敗時の再試行キュー (backlog) に残せなければ、この抽出には二度と機会が来ない
+                # (上位要約への統合が確定した子は「初めて要約に変わる瞬間」を二度と迎えない)。
+                # 再試行の対象にならないので、報告のときに分けて扱う
                 if extraction_failures_unrecorded is not None:
                     extraction_failures_unrecorded.append(entry.id)
                 LOGGER.error(
@@ -1022,7 +1022,7 @@ def _consolidate_fold(
     extraction_failures_unrecorded: Optional[List[str]] = None,
     stats: Optional[dict] = None,
 ) -> Optional[ArasujiEntry]:
-    """畳み 1 件を親ノードに確定する (親 + 子を単一 tx)。
+    """圧縮 1 件を親ノードに確定する (親 + 子を単一 tx)。
 
     ``stats`` を渡すと、LLM 呼び出しに到達した時点で ``stats["attempts"]`` を
     1 進める (成否を問わない — 課金の試行回数を呼び出し元が予算に数えるため)。
@@ -1044,7 +1044,7 @@ def _consolidate_fold(
     try:
         # 空応答は helper が規定回数まで試し直す (usage も試行ごとに記録)。
         # 使い切った EmptyResponseError も他の失敗と同じくここで None に落ちる
-        # (束ねは次の発火が再計画する)。
+        # (上位要約への統合 (consolidation) は次の発火時に再計画される)。
         content = generate_text_with_empty_retry(
             client,
             [{"role": "user", "content": prompt}],
@@ -1053,10 +1053,10 @@ def _consolidate_fold(
             usage_node_type=f"chronicle_level{target_level}",
         )
     except RateLimitError:
-        # レート制限は呼び出し元が走行を閉じて小休止を置く — 他の失敗と違い
+        # レート制限は呼び出し元が実行を終了してレート制限後のクールダウンを置く — 他の失敗と違い
         # None に丸めない (2026-09-09 Codex 指摘)。None にすると呼び出し元は
-        # 「1 回失敗しただけ」として残り予算のぶん叩き続け、429 の最中に承認
-        # 件数ぶんの課金試行を撃つ。試行の勘定 (stats["attempts"]) は上で
+        # 「1 回失敗しただけ」として残り予算のぶん呼び出し続け、429 の最中に承認
+        # 件数ぶんの課金試行を実行してしまう。試行の計上 (stats["attempts"]) は上で
         # 済んでいるので、予算は他の失敗と同じく 1 消費される。
         raise
     except Exception:
@@ -1092,20 +1092,20 @@ def _consolidate_fold(
                 )
                 return None
             # ギャップ不変条件の tx 内再検査 (Codex レビュー 2026-07-28 三〜四巡):
-            # 計画〜LLM 応答の間に別経路 (CLI / API / Metabolism) が畳み区間へ
+            # 計画〜LLM 応答の間に別経路 (CLI / API / Metabolism) が圧縮区間へ
             # 挿入を行っていると、古い計画のまま確定すれば跨ぎ親 = 孤児化に
             # なる。write ロック取得後に検査し直し、増えていたら放棄する
-            # (次の発火が再計画する)。未編纂メッセージ (穴) はもう境界ではない
-            # (機構 A) — 待ちの間に届いた生ログは跨いでよく、後から編纂されて
+            # (次の発火が再計画する)。Chronicle 未生成メッセージ (要約の欠損区間) はもう境界ではない
+            # (機構 A) — 待ちの間に届いた生ログは跨いでよく、後から Chronicle が生成されて
             # 内包されても reconnect_contained_orphans (機構 C) が繋ぎ直す。2 段:
             #
             # 1. 未統合の下位レベルノードの境界 (計画時と同じ判定)。
             # 2. 親の時間範囲に内包される**計画後に新規出現した未統合ノード**
             #    (レベル不問 — 同一レベルの並走挿入は 1 に掛からない。四巡 high)。
             #    判定は計画時スナップショット (``known_ids``) との差分 — 計画時から
-            #    居たノード (同一秒に並ぶ畳まれない兄弟や、境界の向こうの区間) を
+            #    居たノード (同一秒に並ぶ圧縮されない兄弟や、境界の向こうの区間) を
             #    侵入と誤認すると、状態が変わらないまま毎回 LLM 課金して放棄する
-            #    永久停止になる (五巡 high)。読み直しは孤児除外済みの _load_rows —
+            #    永久停止になる (五巡 high)。再読み込みは孤児除外済みの _load_rows —
             #    既存の孤児 (旧データ) を誤検知しないため。
             for item in fold.items:
                 item.gap_before = False
@@ -1177,22 +1177,22 @@ def _consolidate_fold(
 
 
 def _any_level_over_limit(conn: sqlite3.Connection) -> bool:
-    """どこかのレベルの並びが上限を超えている可能性があるか (安価な前検査)。
+    """どこかのレベルの並びが上限を超えている可能性があるか (安価な事前チェック)。
 
     :func:`run_band_overflow` はチャンク確定のたびに呼ばれる (executor の
-    after_chunk) ので、何も畳まない回を 1 クエリで抜けるための門。
-    :func:`_load_rows` と同じ絞り込みで未束ねノードの字数をレベル別に合計する
-    が、孤児判定 (被覆範囲の照合) はしない — 孤児は並びから外れる側なので、
+    after_chunk) ので、何も圧縮しない回を 1 クエリで抜けるための事前チェック。
+    :func:`_load_rows` と同じ絞り込みで上位要約へ未統合 (consolidation 前) のノードの字数をレベル別に合計する
+    が、孤児判定 (要約済み範囲の照合) はしない — 孤児は並びから外れる側なので、
     ここでの合計は実際の判定値 **以上**になる。よってこの検査が False なら
-    どのレベルも発火しない (連鎖は畳みが起きて初めて始まる) — 見落としは
+    どのレベルも発火しない (連鎖は圧縮が起きて初めて始まる) — 見落としは
     無く、誤って True になった回は従来どおりの完全な計画が判定する。
 
-    保守側 (発火) に倒す判断 (2026-09-08): 完全な孤児判定をここへ入れると
-    全エントリ×全被覆範囲の照合になり、1 クエリで抜ける門の意味が消える。
+    保守側 (発火側) に寄せる判断 (2026-09-08): 完全な孤児判定をここへ入れると
+    全エントリ×全要約済み範囲の照合になり、1 クエリで抜ける事前チェックの意味が消える。
     代償として、孤児が字数を膨らませたまま繋ぎ直しに失敗し続ける間は
-    「発火するのに畳むものが無い」空振り (_load_rows の読み直し 1 回、LLM
-    なし) が毎回起きうる — その状態は reconnect の失敗時に立つ未完了の印
-    (:func:`run_band_overflow` 冒頭) が帯の警告として可視化する。
+    「発火するのに圧縮対象が無い」対象なし (no-op、_load_rows の再読み込み 1 回、LLM
+    なし) が毎回起きうる — その状態は reconnect の失敗時に立つ未完了フラグ
+    (:func:`run_band_overflow` 冒頭) により画面の警告バナーとして表示する。
     """
     rows = conn.execute(
         "SELECT level, length(COALESCE(content, '')) FROM arasuji_entries "
@@ -1219,44 +1219,44 @@ def run_band_overflow(
     progress_callback: Optional[Callable[[int, int], None]] = None,
     stats: Optional[dict] = None,
 ) -> int:
-    """レベル別の並びを検査し、予算超過の畳みを実行する。
+    """レベル別の並びを検査し、予算超過の圧縮を実行する。
 
     計画は :func:`_plan_folds` — dry 予測 (:func:`plan_band_overflow`) と同じ
-    決定論を共有する。実行は 1 畳みごとに DB から並びを読み直す (LLM の実際の
-    出力長が見込みとズレても、次の畳みの判定は実際の値で行われる)。
+    決定論を共有する。実行は 1 回の圧縮ごとに DB から並びを読み直す (LLM の実際の
+    出力長が見込みとズレても、次の圧縮の判定は実際の値で行われる)。
     1 回の呼び出しの LLM コールは安全弁 (既定 3、
     ``SAIVERSE_CHRONICLE_MAX_BAND_CONSOLIDATIONS_PER_RUN``) まで — これは
     **呼び出しごと**の上限で、generate_chronicle は確定したチャンクごとに
-    この関数を呼ぶので、大量編纂の 1 走行では承認済みの dry 予測件数
-    (``max_folds`` の累計) まで束ねが積み上がる。
+    この関数を呼ぶので、大量 Chronicle 生成の 1 実行では承認済みの dry 予測件数
+    (``max_folds`` の累計) まで上位要約への統合 (consolidation) が積み上がる。
 
-    どこかのモデルの窓が digest で提示中のエントリも区別せずに数え・畳む
-    (提示は束ねに拒否権を持たない — chronicle_consolidation_veto_removal
-    機構 A、2026-09-27)。束ねは子の本文に触れない (親の追加と統合済み印
+    どこかのモデルのコンテキストウィンドウが digest で提示中のエントリも区別せずに数えて圧縮する
+    (提示中であっても上位要約への統合をブロックしない — chronicle_consolidation_veto_removal
+    機構 A、2026-09-27)。上位要約への統合 (consolidation) は子の本文に触れない (親の追加と統合済みフラグ
     だけ) ので、提示中の digest のバイト列は変わらない。
 
     Args:
         batch_callback: Fragment 抽出コールバック
             ``(List[Message], chronicle_entry_id) -> None``。恒等圧縮の子が
-            初めて要約に変わる束ねでのみ、その子の生メッセージで呼ぶ。
+            初めて要約に変わる上位要約への統合時でのみ、その子の生メッセージで呼ぶ。
         max_folds: 確認ゲートで承認された dry 予測件数。指定時は実行をこの
             件数までで止める — LLM の実出力が予測 (500字) より長いと連鎖が
             dry より増えることがあり、承認・課金見込みを実行が超えてはいけない
             (Codex レビュー 2026-07-28 high2)。積み残しは次回の Metabolism の
-            dry が数え直して、次の承認のもとで畳まれる (収束は崩れない)。
+            dry が数え直して、次の承認のもとで圧縮される (収束は崩れない)。
         extraction_failures: 渡すと、Fragment 抽出に失敗した entry id を
             ここへ積む (戻り値の契約を変えずに失敗を呼び出し元へ返す)。
-        db_lock: SAIMemoryAdapter の ``_db_lock``。抽出失敗の付箋を書くときに
+        db_lock: SAIMemoryAdapter の ``_db_lock``。抽出失敗の再試行キュー (backlog) に記録するときに
             使う (ロック外の commit は他所の開いた tx を途中で確定させる)。
-        progress_callback: 畳みが 1 件確定するごとに ``(done, total)`` で呼ぶ
-            (total = この呼び出しで畳む上限)。呼び出し元が画面への進捗と
-            実行台帳の心拍に使う — 1 畳み = LLM 1 コールで、無言のまま長く
-            走ると台帳の期限監視に「観測途絶」と誤認される。
-        stats: 渡すと ``stats["attempts"]`` (LLM 呼び出しに到達した畳みの数 —
+        progress_callback: 圧縮が 1 件確定するごとに ``(done, total)`` で呼ぶ
+            (total = この呼び出しで圧縮する上限)。呼び出し元が画面への進捗と
+            実行記録テーブル (execution_ledger) の生存確認に使う — 1 回の圧縮 = LLM 1 コールで、無言のまま長く
+            走ると記録テーブルの期限監視に「観測途絶」と誤認される。
+        stats: 渡すと ``stats["attempts"]`` (LLM 呼び出しに到達した圧縮の数 —
             失敗・空応答・放棄も含む) と ``stats["created"]`` (確定した親の数 =
             戻り値) を書く。呼び出し元 (generate_chronicle) は承認済み予算を
             **試行回数**で消費する — 戻り値 (成功数) だけで数えると、失敗する
-            畳みが呼び出しのたびに同じ残り予算で再試行され、プロバイダ障害の
+            圧縮が呼び出しのたびに同じ残り予算で再試行され、プロバイダ障害の
             間の課金回数が承認件数で縛られない。戻り値の契約は変えない。
 
     Returns:
@@ -1266,15 +1266,15 @@ def run_band_overflow(
     if stats is not None:
         stats["attempts"] = 0
         stats["created"] = 0
-    # 保守ステップ: 上位に内包された孤児を繋ぎ直す (機構 C — LLM なしの帳簿
-    # 操作)。失敗しても統合そのものは止めない。
+    # 保守ステップ: 上位に内包された孤児を繋ぎ直す (機構 C — LLM なしの DB 記録
+    # 操作)。失敗しても統合処理そのものは止めない。
     #
-    # 印の理由は "reconnect" — 吸収の未完了の印 ("absorption") とは別の行
+    # フラグの理由は "reconnect" — 短チャンクの統合 (absorption) の未完了フラグ ("absorption") とは別の行
     # (Codex 二巡採用 1)。共有すると、次回の run_absorption が仕事なし
-    # (no_work) の回に「完了」として印を外し、reconnect の残債が残ったまま
-    # 帯の促しだけが消える。再試行の経路は run_band_overflow の発火に依存した
-    # ままでよい — reconnect は毎回冪等に走り、補修 (repair) ジョブは必ず
-    # run_band_overflow を通るので、印がある限り帯の「再実行してください」
+    # (no_work) の回に「完了」としてフラグを外し、reconnect の残処理が残ったまま
+    # 画面の警告バナーの促しだけが消える。再試行の経路は run_band_overflow の発火に依存した
+    # ままでよい — reconnect は再実行しても安全 (冪等) に走り、修復 (repair) ジョブは必ず
+    # run_band_overflow を通るので、フラグがある限り画面の警告バナーの「再実行してください」
     # から再試行できる。
     with (db_lock or nullcontext()):
         try:
@@ -1283,10 +1283,10 @@ def run_band_overflow(
             LOGGER.exception(
                 "[bands] orphan reconnection failed; continuing with folds",
             )
-            # 握り潰したまま完了の顔をしない (2026-09-08): 未完了の印を
-            # 立てて、Chronicle タブの帯の「前回の処理が完了していません。
-            # 再実行してください」に乗せる。再実行がこの保守ステップを
-            # 冪等にやり直す。統合は続行してよい — 印だけ。
+            # 失敗を無視したまま完了扱いにしない (2026-09-08): 未完了フラグを
+            # 立てて、Chronicle タブの警告バナーの「前回の処理が完了していません。
+            # 再実行してください」に表示する。再実行時にこの保守ステップを
+            # 再実行しても安全 (冪等) にやり直す。統合処理自体は続行してよい — フラグのみ記録。
             try:
                 from sai_memory.arasuji.absorption import (
                     set_repair_incomplete,
@@ -1299,8 +1299,8 @@ def run_band_overflow(
                     "invisible until the next run", exc_info=True,
                 )
         else:
-            # 例外なく走り切った = reconnect の残債は無い。自分の理由の印
-            # だけを外す (吸収の印は run_absorption が自分で外す)。
+            # 例外なく完了した = reconnect の残処理は無い。reconnect 分のフラグ
+            # だけを外す (短チャンクの統合 (absorption) のフラグは run_absorption が自分で外す)。
             try:
                 from sai_memory.arasuji.absorption import (
                     clear_repair_incomplete,
@@ -1318,8 +1318,8 @@ def run_band_overflow(
     while created < limit:
         if cancel_check and cancel_check():
             break
-        # 安価な前検査 — 編纂の各チャンク確定後にも呼ばれるので、超過の無い
-        # 回は並びの完全な読み直し (隣接ごとの隙間検査) をしないで抜ける。
+        # 安価な事前チェック — Chronicle 生成の各チャンク確定後にも呼ばれるので、超過の無い
+        # 回は一覧の完全な再読み込み (隣接ごとの隙間検査) をしないで抜ける。
         if not _any_level_over_limit(conn):
             break
         rows = _load_rows(conn)
@@ -1332,7 +1332,7 @@ def run_band_overflow(
             if item.entry is not None
         }
         folds = _plan_folds(rows)
-        # 計画の先頭 (最も低いレベルの最初の畳み) だけ実行して読み直す。
+        # 計画の先頭 (最も低いレベルの最初の圧縮) だけ実行して再読み込みする。
         fold = next((f for f in folds if all(
             i.entry is not None for i in f.items
         )), None)
@@ -1352,8 +1352,8 @@ def run_band_overflow(
         if stats is not None:
             stats["created"] = created
         if progress_callback:
-            # 画面へのイベント送出などで失敗しても、確定済みの畳みの数を
-            # 呼び出し元から奪ってはいけない — ここで例外が抜けると戻り値が
+            # 画面へのイベント送出などで失敗しても、確定済みの圧縮件数を
+            # 呼び出し元へ確実に返す — ここで例外が抜けると戻り値が
             # 届かず、呼び出し元の累計 (承認済み予算の消化) がずれて、次の
             # 呼び出しに過大な max_folds が渡る (承認回数の超過)。
             try:

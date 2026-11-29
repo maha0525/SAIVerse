@@ -60,7 +60,7 @@ class SystemNoticeSection:
     # 読み方の説明無しで届く。capture / render / 永続化に失敗したら LLM を
     # 実行しない (types.HeadSection の required、W6 fail-closed)。
     required = True
-    # 文言は定数なので、Section の撮り直しを促す世界の出来事は無い。
+    # 文言は定数なので、Section の再取得を促す世界の出来事は無い。
     refresh_on_events = frozenset()
 
     def capture(self, ctx: LineHeadInput) -> SystemNoticeSnapshot:
@@ -86,7 +86,7 @@ class SystemNoticeSection:
         """保存値の中身は使わず、空の snapshot を返す。
 
         出し分けをしていた時期の payload (``tagged`` / ``model_key`` を持つ形。
-        このブランチの中でだけ生まれた) も、黙って空の snapshot に読み替える。
+        このブランチの中でだけ生まれた) も、エラーを出さずに空の snapshot に読み替える。
         JSON として読めない値は、他の Section と同じく破損として store に任せる。
         """
         json.loads(data)

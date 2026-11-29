@@ -186,7 +186,7 @@ def _register_addon_integrations_for(
         try:
             integration_manager.unregister(name)
         except Exception:
-            # 外せなかった integration を登録簿から落とすと誰も追えなくなる。
+            # 外せなかった integration を登録簿から削除すると誰も追えなくなる。
             # 書き戻して次の機会にまた外す。
             failed_names.append(name)
             LOGGER.exception(
@@ -412,8 +412,8 @@ def _unregister_server_hook_pairs(addon_name: str) -> int:
             if unregister_hook(event, handler):
                 removed += 1
         except Exception:
-            # 外せなかった登録を登録簿から落とすと、handler は生きているのに
-            # 誰も追えない (次の再登録で二重が静かに復活する)。外せた分だけ
+            # 外せなかった登録を登録簿から削除すると、handler は生きているのに
+            # 誰も追えない (次の再登録で二重登録がサイレントに復活する)。外せた分だけ
             # 登録簿から消し、失敗分は書き戻して次の機会にまた外す。
             failed.append((event, handler))
             LOGGER.exception(
@@ -561,14 +561,14 @@ def get_addon_action_test_targets(addon_name: str) -> List[Dict[str, str]]:
     """アドオンが宣言した「複合アクションのテスト実行先」候補一覧を返す。
 
     複数機体アドオン (stackchan 等) は native tool を「今ペルソナが降りている
-    機体」へ振り分けるため、 persona 文脈を持たない addon 管理 UI のテスト実行
+    機体」へ振り分けるため、 persona コンテキストを持たない addon 管理 UI のテスト実行
     では対象機体を明示的に選ぶ必要がある。 addon.json の ``action_test_targets``
     (``"module:function"`` 形式、 server_hooks と同形) が宣言されていれば、 その
     関数を呼んで ``[{"value": <instance_id>, "label": <表示名>}]`` を得る。
 
     宣言が無い / 解決や呼び出しに失敗した場合は空リスト (= 単一接続で足りる
     従来型アドオン、 UI は機体プルダウンを出さず従来通りテストする)。 例外は
-    ここで握り潰す (テスト実行 UI が addon 実装ミスで 500 にならないように)。
+    ここで無視する (テスト実行 UI が addon 実装ミスで 500 にならないように)。
     """
     from saiverse.data_paths import EXPANSION_DATA_DIR
 

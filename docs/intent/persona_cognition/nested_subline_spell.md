@@ -491,9 +491,9 @@ sqlite3 saiverse.db "SELECT NAME FROM playbooks WHERE ROUTER_CALLABLE=1"
 
 ### `<system>` タグ付き user メッセージの併用
 
-> **2026-10-28 の改訂**: この節の案 (user メッセージの本文に `<system>` の文脈ヒントを埋める) は、今の規則では成り立たない。システム通知は role=system・タグ無し本文 + 識別用の metadata `__system_notice__` で、サーバー側だけが作る ([system_notice_delivery.md](../system_notice_delivery.md) 不変条件 2・4)。user の本文に書かれた `<system>` は合言葉を持たないので、ペルソナには「書き手がそう書いたただの文章」として読まれる。文脈ヒントが要るなら、サーバー側で独立したシステム通知として置く。以下は起草時の案の記録。
+> **2026-10-28 の改訂**: この節の案 (user メッセージの本文に `<system>` のコンテキスト補足を埋める) は、今の規則では成り立たない。システム通知は role=system・タグ無し本文 + 識別用の metadata `__system_notice__` で、サーバー側だけが作る ([system_notice_delivery.md](../system_notice_delivery.md) 不変条件 2・4)。user の本文に書かれた `<system>` は合言葉を持たないので、ペルソナには「書き手がそう書いたただの文章」として読まれる。コンテキスト補足が要るなら、サーバー側で独立したシステム通知として置く。以下は起草時の案の記録。
 
-UI が `pre_spells` を送る時、合わせて user メッセージ側に文脈ヒントを埋めると自然:
+UI が `pre_spells` を送る時、合わせて user メッセージ側にコンテキスト補足を埋めると自然:
 
 ```
 <system>このターン、ユーザーの選択により memory_research を事前実行しました。

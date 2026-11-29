@@ -84,14 +84,14 @@ def _env_int(name: str, default: int) -> int:
 # experiments/embeddinggemma2_bench/threshold/measurement.md)。データは日本語の
 # 合成コーパス (会話メッセージ風 300 本 + 要約風 100 本) で、実在のペルソナの記憶は
 # 使っていない。決め方は e5 時代の 0.86 と同じ — 無関係なクエリと相づちの top の最大
-# より上、話題に沿ったクエリの top の帯の下端。実測分布 (クエリ各群の top):
+# より上、話題に沿ったクエリの top の分布範囲の下端。実測分布 (クエリ各群の top):
 #   - 話題に沿ったクエリ 30 本: 要約層の top は 0.784〜0.882 (外れ 1 本 0.720)
 #   - 無関係/意味のない文字列 20 本: top max 0.705
 #   - 相づち 10 本 (「わかった」等): top max 0.761
 # 0.78 で正解の記憶は 29/30 本が通り、無関係・相づちは 0/30 本 (余裕 0.019 は、
 # e5 の 0.86 が実データのノイズ最大 0.842 に対して持っていた余裕 0.018 とほぼ同じ)。
 # 合成データの代表性は、同じデータの上で e5 を測ると元の実測 (ノイズ最大 0.84 前後、
-# 話題の帯 0.86〜0.89) をほぼ再現する (ノイズ最大 0.853〜0.860) ことで確かめた。
+# 話題の分布範囲 0.86〜0.89) をほぼ再現する (ノイズ最大 0.853〜0.860) ことで確かめた。
 # 実会話での採否の確認は移行の検証フェーズ (隔離環境) に残っている。env で調整可。
 #
 # 経緯: e5 (multilingual-e5-small) 時代の既定は 0.86 だった。e5 は cosine が
@@ -101,7 +101,7 @@ def get_similarity_threshold() -> float:
     return _env_float("SAIVERSE_AUTO_RECALL_THRESHOLD", 0.78)
 
 
-# 粘着ウィンドウ: しきい値を割ってから台帳に残すターン数。
+# 粘着ウィンドウ: しきい値を割ってから記録テーブルに残すターン数。
 def get_sticky_turns() -> int:
     return _env_int("SAIVERSE_AUTO_RECALL_STICKY_TURNS", 3)
 
@@ -173,7 +173,7 @@ def get_vivid_char_budget() -> int:
 #
 # 下の 4 つの数字は Jev の実験 (2026-09) で調整して決めた値。かつては env で
 # 動かせたが、利用者向けの設定ではなく実験のつまみだったので、載せ替え
-# (2026-09-20) でモジュール定数に畳んだ。例外は「何秒まで待つか」だけで、そこは
+# (2026-09-20) でモジュール定数にまとめた。例外は「何秒まで待つか」だけで、そこは
 # 使う人が実際に踏む問題なので 2026-09-21 にグローバル設定の口を戻した。
 # ---------------------------------------------------------------------------
 
@@ -182,7 +182,7 @@ def is_enhanced_recall_available(model_key: Optional[str] = None) -> bool:
 
     ペルソナごとのスイッチ (AUTO_RECALL_ENHANCED) との **積** で ON/OFF が決まる。
     スイッチを入れただけでは判定は走らない — モデルの役割「反射判断」への割り当てと
-    いう明示の行為が要る (黙って費用が発生する経路を作らないため。
+    いう明示の行為が要る (サイレントに費用が発生する経路を作らないため。
     docs/intent/reflex_judgment.md §4)。
 
     Args:
@@ -214,13 +214,13 @@ def is_enhanced_recall_available(model_key: Optional[str] = None) -> bool:
 
 
 # 反射判断に渡す候補の embed_score 下限。cosine 単独の採用しきい値 (0.78) より広く
-# 取り、0.62〜0.78 帯の「拾えなかった正解」を判定に回す。
+# 取り、0.62〜0.78 の範囲の「拾えなかった正解」を判定に回す。
 #
 # **暫定値** (2026-10-12、EmbeddingGemma 2 への移行で据え直し)。元の 0.78 は e5 の
 # 上で Jev の実験 (2026-09) によって調整した値で、分布の測定だけでは決められない。
-# そこで「e5 の帯 (0.78〜0.86) の幅が、正解ヒットの分布の p10〜p90 幅の何倍だったか」
+# そこで「e5 の対象範囲 (0.78〜0.86) の幅が、正解ヒットの分布の p10〜p90 幅の何倍だったか」
 # を新しい分布の上で保存して導いた: 合成データの正解分布で e5 の幅 0.037 に対して
-# 帯 0.08 は約 2.16 倍、EmbeddingGemma 2 の幅 0.076 に掛けると 0.165 →
+# 範囲幅 0.08 は約 2.16 倍、EmbeddingGemma 2 の幅 0.076 に掛けると 0.165 →
 # 0.78 - 0.165 ≈ 0.62。照合として、JSQuAD の分布で同じ計算をすると 0.65、
 # 上位 8 件のうち判断に回る件数を e5 の 0.78 と揃えると 0.60 になる。導出の全文は
 # experiments/embeddinggemma2_bench/threshold/measurement.md。
@@ -243,8 +243,8 @@ _REFLEX_THRESHOLD = 0.5
 #
 # 上の 3 つと違ってこれだけ env の口を持つ (グローバル設定の画面から変えられる) のは、
 # 使う人が実際に踏む問題だから — 割り当てたモデルが遅くて毎ターン従来方式へ戻る家では、
-# ここを伸ばすのが直し方の一つになる。**モデルごとには置かない** (2026-09-21 まはー
-# 裁定: これは「どのくらい待ったらフォールバックを発動させるか」のパラメータで、
+# ここを伸ばすのが直し方の一つになる。**モデルごとには置かない** (2026-09-21 まはーによる
+# 設計決定: これは「どのくらい待ったらフォールバックを発動させるか」のパラメータで、
 # モデル依存の需要はほぼ無い)。値は毎回の呼び出し時に読むので、保存した次のターンから
 # 効く (再起動は要らない)。
 REFLEX_TIMEOUT_ENV = "SAIVERSE_REFLEX_TIMEOUT_SECONDS"
@@ -258,14 +258,14 @@ REFLEX_TIMEOUT_MAX = 60.0
 def get_reflex_timeout() -> float:
     """反射判断を何秒まで待つか (この秒数を過ぎたら見切って従来方式へ)。
 
-    設定が無い / 数値として読めない / 0 以下や非有限の値のときは既定の 5 秒に倒す
-    (会話の経路にいるので、設定の壊れで判定の待ちが 0 秒や無限になると、直し方の
+    設定が無い / 数値として読めない / 0 以下や非有限の値のときは既定の 5 秒にフォールバックする
+    (会話の経路にいるので、設定が壊れて判定の待ちが 0 秒や無限になると、直し方の
     分からない形で会話が変わる)。壊れた値は WARNING に出す。
 
     範囲 (1〜60 秒) は**ここでも**効かせる — 画面からの保存は丸めてから書くが、
     .env を手で書けば範囲の外の値が入る。読む側が素通しすると、画面が約束している
     範囲 (GET /api/config/reflex-timeout の min/max) と実際の挙動がずれ、3600 の
-    ような値が毎ターン会話を長時間止められる (2026-09-21 の敵対レビュー)。
+    ような値が毎ターン会話を長時間止められる (2026-09-21 の厳密レビュー)。
     """
     value = _env_float(REFLEX_TIMEOUT_ENV, REFLEX_TIMEOUT_DEFAULT)
     if not math.isfinite(value) or value <= 0:
@@ -290,29 +290,29 @@ _REFLEX_CONTEXT_MESSAGES = 6
 
 
 # ---------------------------------------------------------------------------
-# 粘着ウィンドウ台帳 ((persona, thread) 単位のインメモリ状態)
+# 粘着ウィンドウ記録テーブル ((persona, thread) 単位のインメモリ状態)
 # ---------------------------------------------------------------------------
 
 # item_key = (source_type, source_id)。ledger のキーは (persona_id, thread_id)
 # (2026-07-12 監査 P1: persona 単位キーだと thread 切替時に直前 thread で浮かんだ
-# 記憶が新 thread の冒頭へ全件注入され、thread の文脈分離が破れていた)。
+# 記憶が新 thread の冒頭へ全件注入され、thread のコンテキスト分離が壊れていた)。
 # CONVERSATION メインラインは現状 persona 単位 1 本なので line_id までは持たない。
 #
-# 仕様 (2026-07-12 裁定):
-# - thread A → B → A と戻った場合、A の台帳が残っていれば自然に復元される
-#   (キー分離による継続)。B 滞在中に A の台帳は老化しない (stale_turns は
+# 仕様 (2026-07-12 設計決定):
+# - thread A → B → A と戻った場合、A の記録テーブルが残っていれば自然に復元される
+#   (キー分離による継続)。B 滞在中に A の記録テーブルは老化しない (stale_turns は
 #   その thread 自身のターンでのみ進む)。
 # - 明示リセット (自動想起 OFF 時) は当該 persona の全 thread 分を破棄する。
-# - 台帳数は persona あたり thread 数 (建物 + persona 既定 + 少数) で有限、
-#   各台帳の中身も sticky_turns 超過で自然に空になるため、上限や掃除は設けない。
+# - 記録テーブル数は persona あたり thread 数 (建物 + persona 既定 + 少数) で有限、
+#   各記録テーブルの中身も sticky_turns 超過で自然に空になるため、上限や掃除は設けない。
 
 
 @dataclass
 class _LedgerItem:
-    """台帳エントリ 1 件。注入に必要な情報を丸ごと保持する。
+    """記録テーブルのエントリ 1 件。注入に必要な情報を丸ごと保持する。
 
     しきい値を割った後も ``stale_turns`` が sticky_turns を超えるまで注入し続ける
-    ため、RecallHit 由来の表示材料をここに焼き込む (再検索で復元できない場合に備える)。
+    ため、RecallHit 由来の表示材料をここに保存する (再検索で復元できない場合に備える)。
     """
     source_type: str
     source_id: str
@@ -349,7 +349,7 @@ def _get_ledger(persona_id: str, thread_id: str) -> _LineLedger:
 
 
 def reset_ledger(persona_id: str) -> None:
-    """テスト用 / 明示リセット用。当該ペルソナの台帳を全 thread 分捨てる。"""
+    """テスト用 / 明示リセット用。当該ペルソナの記録テーブルを全 thread 分捨てる。"""
     with _LEDGERS_LOCK:
         for key in [k for k in _LEDGERS if k[0] == persona_id]:
             _LEDGERS.pop(key, None)
@@ -457,8 +457,8 @@ def _is_conversational_message(msg: Dict[str, Any]) -> bool:
 def _said_text(msg: Dict[str, Any]) -> str:
     """発言の言葉だけを返す。
 
-    文脈を組むときに機構が末尾へ足す「添付アイテム作成」の文は、ユーザーが
-    言った言葉ではない。足す側が控えた、足す前の本文を読む
+    コンテキストを組むときに機構が末尾へ足す「添付アイテム作成」の文は、ユーザーが
+    言った言葉ではない。足す側が保持した、足す前の本文を読む
     (saiverse.media_utils.said_content)。画像だけの発言では空になる。
     """
     from saiverse.media_utils import said_content
@@ -524,10 +524,10 @@ def _trailing_perception_blocks(messages: List[Dict[str, Any]]) -> List[Dict[str
     """末尾から遡り、最初の会話本文に当たるまでに現れた知覚ブロックを時刻順に返す。
 
     = 「このターンで新しく目に入ったもの」。会話本文でもブロックでもない行
-    (head の system 行など) は素通りするだけで、遡りを止めない。
+    (head の system 行など) は通過するだけで、遡りを止めない。
 
     残したリアルタイム情報と自動想起の行 (知覚のブロックと同じ印も持つ) は
-    新しく目に入ったものではないので集めない — 素通りするだけで、遡りも
+    新しく目に入ったものではないので集めない — 通過するだけで、遡りも
     止めない (docs/intent/persist_realtime_and_recall.md §4.5)。
     """
     found: List[Dict[str, Any]] = []
@@ -761,7 +761,7 @@ def _context_message_ids(messages: List[Dict[str, Any]]) -> set:
 # ---------------------------------------------------------------------------
 # 拾い上げの拡張 (「自動想起を強化する」が効いているときだけ通る経路)
 #
-# 実測で分かった狭さ: unified_recall の既定では message 枠が 1 席しかなく、その席を
+# 実測で分かった狭さ: unified_recall の既定では message 枠が 1 スロットしかなく、その枠を
 # 「ユーザーが今言った発話そのもの」(直前に memory.db へ永続化済み、クエリと同一なので
 # 類似度が最上位) が毎ターン占領し、後段で「既にコンテキストにある」として捨てられる。
 # 過去の会話が浮かぶ経路が実質毎ターン死んでいた。加えてキーワード検索は
@@ -782,7 +782,7 @@ _KEYWORD_COMMON_LIMIT = 50
 _KEYWORD_MAX_COUNT = 4
 
 # 強化が効いているときのソース枠の上書き。message を 1 → 3 に広げる。合計 9 になるが
-# topk=8 の天井はそのまま (枠は「上限」であって「確保」ではない)。
+# topk=8 の上限はそのまま (枠は「上限」であって「確保」ではない)。
 _ENHANCED_SOURCE_ALLOCATIONS = {"fragment": 5, "memopedia": 1, "message": 3}
 
 
@@ -827,10 +827,10 @@ def _extract_recall_keywords(
 ) -> List[str]:
     """クエリから「珍しい内容語」を最大 ``_KEYWORD_MAX_COUNT`` 個抜き出す。
 
-    ありふれた語を落とすのは、エンティティトリガーの ambient ガードと同じ思想 —
+    ありふれた語を除外するのは、エンティティトリガーの ambient ガードと同じ思想 —
     「珍しい名前ほど連想が走る」。unified_recall ではキーワード一致数が第一ソート
     キーなので、常連の語 (ペルソナ名など) を残すと毎ターン同じ大量のヒットが
-    上位を占め、枠を食い潰してしまう。
+    上位を占め、枠を使い切ってしまう。
 
     ``observations`` は「このターンで新しく目に入ったもの」(部屋の様子・通知) の
     本文。クエリの種はユーザーの発言のままにしつつ、見えたものの中の珍しい語も
@@ -888,7 +888,7 @@ def _extract_recall_keywords(
 
 
 # ---------------------------------------------------------------------------
-# 選別 + 台帳更新 + フォーマット
+# 選別 + 記録テーブル更新 + フォーマット
 # ---------------------------------------------------------------------------
 
 # 由来ラベルの depth ハンドル (深掘りスペル名)。§4.2。
@@ -981,7 +981,7 @@ def _source_message_ids(conn, chronicle_entry_id: str) -> List[str]:
     """chronicle_entry_id の source_ids_json から、引用してよい message_id 列を取り出す。
 
     書き手が決まっていない行 (storage.py の ``filter_author_settled_ids``) は外す —
-    あらすじの被覆 (source_ids) には入っているが、「そのときの会話」として発話の
+    あらすじの要約済み範囲 (source_ids) には入っているが、「そのときの会話」として発話の
     形で引用すると、機構の文でありうる行がその role の発言としてモデルに渡るため。
     """
     import json
@@ -1274,7 +1274,7 @@ _REFLEX_CRITERION_FALSE = (
 
 # 判断へ送る会話本文 1 件あたりの文字数上限。
 #
-# 上限が無いと 1 ターンのペイロードが発話の長さに引きずられて青天井になる: 費用の
+# 上限が無いと 1 ターンのペイロードが発話の長さに引きずられて無制限に膨らむ: 費用の
 # 見積もり (1 ターン 0.01 円未満) が崩れ、長話のターンほど送受信が伸びて絶対締切に
 # 掛かりやすくなる — つまり「長く話したターンほど判定が効かない」という、狙いと
 # 逆の挙動になる。候補記憶の側は unified_recall が既に 200 字抜粋にしているので、
@@ -1282,7 +1282,7 @@ _REFLEX_CRITERION_FALSE = (
 _REFLEX_CONVERSATION_TEXT_LIMIT = 500
 
 # state に入れる「いま見えたもの」(部屋の様子・通知) の最大件数 (最新側から)。
-# 会話本文と同じく、1 ターンのペイロードが目に入ったものの量で青天井にならない
+# 会話本文と同じく、1 ターンのペイロードが目に入ったものの量で無制限に膨らまない
 # ようにするための有界化。
 _REFLEX_MAX_OBSERVATIONS = 3
 
@@ -1329,7 +1329,7 @@ def _build_reflex_request(
     context_messages: int,
     observations: Optional[List[str]] = None,
 ) -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]], Dict[str, Tuple[str, str]]]:
-    """反射判断に渡す state / questions と、qid → 台帳キーの対応表を組み立てる。
+    """反射判断に渡す state / questions と、qid → 記録テーブルキーの対応表を組み立てる。
 
     会話本文は 1 件あたり ``_REFLEX_CONVERSATION_TEXT_LIMIT`` 字で切る (理由は同定数の
     コメント)。候補記憶の本文は unified_recall が既に 200 字抜粋にしているので
@@ -1337,21 +1337,21 @@ def _build_reflex_request(
 
     メディア想起 (``SAIVERSE_MEDIA_RECALL_ENABLED``) が ON のときは、検索クエリ
     (``build_query``) に足すのと同じ「最新添付の概要」を state にも入れる。検索が
-    写真をきっかけに拾ってきた候補を、写真を知らない判断が落としてしまう非対称を
+    写真をきっかけに拾ってきた候補を、写真を知らない判断が除外してしまう非対称を
     避けるため。OFF のときと概要が無いときは ``attachments`` キー自体を入れない
     (state の形は従来のまま)。
 
     ``observations`` は「このターンで新しく目に入ったもの」(部屋の様子・通知) の
     本文。ユーザーの発言が種になったターンでは知覚ブロックが ``conversation`` に
     入らないので、ここから別枠で渡す — 見えたものを知らない判断が、見えたものに
-    紐づく候補を落とす非対称を避けるため。会話本文と同じく 1 件
+    紐づく候補を除外する非対称を避けるため。会話本文と同じく 1 件
     ``_REFLEX_CONVERSATION_TEXT_LIMIT`` 字で切り、最新側から最大
     ``_REFLEX_MAX_OBSERVATIONS`` 件。無いときは ``observations`` キー自体を入れない。
     """
     convo = [m for m in messages if _is_conversational_message(m)]
     # 呼び出し側が >= 1 を保証する (_REFLEX_CONTEXT_MESSAGES)。クエリ側の
     # 「0 以下 = 全件」の慣習をここで実装すると、将来別の呼び出し元が付いたときに
-    # 会話履歴の全件が外部 API へ出る経路が黙って復活するので、持ち込まない。
+    # 会話履歴の全件が外部 API へ出る経路がサイレントに復活するので、持ち込まない。
     tail = convo[-max(1, context_messages):]
     conversation = [
         {
@@ -1403,7 +1403,7 @@ def _build_reflex_request(
 def _reflex_images(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """反射判断に見せる画像 = このターンの新しいユーザー発言の添付画像だけ。
 
-    docs/intent/reflex_judgment.md §8 (まはーの裁定「ひとまず添付だけ」)。
+    docs/intent/reflex_judgment.md §8 (まはーの設計決定「ひとまず添付だけ」)。
 
     - このターンに新しいユーザー発言が無い (``_seed_is_user_utterance`` が偽) ときは
       渡さない。自律のターンなどで前の発言の画像を送り直すと、そのたびに画像の入力
@@ -1413,7 +1413,7 @@ def _reflex_images(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
       (``_latest_user_message`` は知覚ブロックや合成メッセージを飛ばす)。
     - ``_is_user_side`` は会話本文に数えるシステム通知 (スケジュールの発火文・建物の
       出来事など) も「入力の側」に含めるので、``role`` が ``user`` のときだけ渡す —
-      通知に付いた画像は渡さない裁定のため。
+      通知に付いた画像は渡さない設計決定のため。
     """
     if not _seed_is_user_utterance(messages):
         return []
@@ -1454,7 +1454,7 @@ def _run_reflex_rerank(
     # まるごと try の中に置く。docstring が約束する「失敗は None の 1 種類」を関数
     # 全体で成立させるため (隣人の unified_recall / _find_entity_triggers も同じ姿勢で
     # 丸ごと包んでいる)。遅延 import は OFF 経路で reflex_judgment (httpx) を一切
-    # 読み込ませないためのもので、その失敗もここで畳む。
+    # 読み込ませないためのもので、その失敗もここでまとめて捕捉する。
     try:
         from saiverse.reflex_judgment import (
             DEADLINE_MARGIN,
@@ -1516,7 +1516,7 @@ def _run_reflex_rerank(
     # 利用者の設定値 (get_reflex_timeout) は「この秒数を過ぎたら見切る」の約束。
     # 判断層の見切りは timeout + 内部の余裕 (DEADLINE_MARGIN) で行われるので、
     # 設定値をそのまま渡すと実際の見切りが約束より 0.5 秒遅くなる — 余裕ぶんを
-    # 引いて渡し、見切りの時刻を設定値そのものに合わせる (2026-09-21 の敵対レビュー)。
+    # 引いて渡し、見切りの時刻を設定値そのものに合わせる (2026-09-21 の厳密レビュー)。
     wait_seconds = max(0.5, get_reflex_timeout() - DEADLINE_MARGIN)
     # 画像は渡すだけ。答える側が受け付けるか・どう送るかは反射判断の層が決める
     # (docs/intent/reflex_judgment.md §8)。画像の無いターンは従来の呼び出しのまま。
@@ -1558,7 +1558,7 @@ class AutoRecallResult:
     query: str
     hit_count: int              # unified_recall が返した総ヒット数
     accepted_count: int         # しきい値通過 (今ターン新規採用) 件数
-    ledger_size: int            # 台帳に残っている総件数
+    ledger_size: int            # 記録テーブルに残っている総件数
     char_count: int             # ブロックの文字数
     # 画面に出す本文 (injected=True のとき)。ChatMessage.auto_recall への永続化用
     # (sea/runtime_context.py の persona._pending_auto_recall_text 経由)。LLM
@@ -1601,8 +1601,8 @@ def run_auto_recall(
         embedder: Embedder インスタンス (adapter.embedder)。
         messages: prepare_context が組み立てた message 列 (head + 履歴)。クエリ生成と
             「既にコンテキストにある内容」の除外に使う。注入位置の決定は呼び出し側。
-        persona_id: 台帳キーの第1要素。
-        thread_id: 台帳キーの第2要素。呼び出し側が adapter から取得した canonical
+        persona_id: 記録テーブルキーの第1要素。
+        thread_id: 記録テーブルキーの第2要素。呼び出し側が adapter から取得した canonical
             thread_id (メインライン履歴の読み書きと同じ解決) を明示的に渡す。
             thread を跨いで粘着記憶が持ち込まれない境界 (2026-07-12 監査 P1)。
         enhanced: ペルソナごとの「自動想起を強化する」スイッチ (DB の
@@ -1621,12 +1621,12 @@ def run_auto_recall(
             詰まり 1 と同じ理由) ので、検索 (unified_recall) とエンティティ
             トリガーの両方で収集の段階で外す。None / 空なら従来どおり。
         new_only: True なら、注入ブロックに入れるのは**このターンに新しく採用
-            した記憶だけ** (粘着台帳に残っている過去の記憶は出さない)。残すモデル
+            した記憶だけ** (粘着記録テーブルに残っている過去の記憶は出さない)。残すモデル
             では、一度出た記憶は残した行として送る列に居続けるので、粘着で
             出し直すと同じ記憶が毎ターン積み重なる。「新しく浮かんだ」の基準は
-            台帳ではなく残した行 (= ``exclude_keys``) にある — 台帳は keepalive や
+            記録テーブルではなく残した行 (= ``exclude_keys``) にある — 記録テーブルは keepalive や
             作業セッションの呼び出しでも更新されるため。新しい記憶が一つも無い
-            ターンは注入しない。False (既定) は従来どおり台帳の全件を出す。
+            ターンは注入しない。False (既定) は従来どおり記録テーブルの全件を出す。
 
     Returns:
         AutoRecallResult。``injected`` が True のとき ``block`` を末尾注入する。
@@ -1729,13 +1729,13 @@ def run_auto_recall(
             )
 
     def _collect(extra_kwargs: Dict[str, Any]):
-        """候補を集める。失敗しても会話は止めない (None を返し、呼び出し側が畳む)。
+        """候補を集める。失敗しても会話は止めない (None を返し、呼び出し側がフォールバック処理する)。
 
         ``extra_kwargs`` が空のときが従来の集め方で、強化が効いているターンだけ
         キーワード・除外・枠の上書きが乗る。戻り値の None は「集め損ねた」の印 —
         「候補ゼロ」([]) と区別する。初回の収集では両者とも空のヒットとして続けるが、
         判定失敗後の集め直しでは、集め損ねたときに最初の収集結果を捨てない
-        (成功済みの候補を障害の空で上書きすると、粘着台帳が「候補の無かったターン」
+        (成功済みの候補を障害の空で上書きすると、粘着記録テーブルが「候補の無かったターン」
         として古び、障害が続いただけで粘着記憶が消える)。
         """
         if excluded_keys:
@@ -1746,7 +1746,7 @@ def run_auto_recall(
             from sai_memory.unified_recall import unified_recall
             # Chronicle は自動想起の対象から外す。Chronicle は人生の背骨を要約した
             # 広い文なので意味ベクトルが多くの話題に薄く当たり、どんなクエリでも
-            # cosine が高めに出て門を通りやすい (「ふと浮かぶ」より「常に浮かぶ」に
+            # cosine が高めに出てしきい値チェックを通りやすい (「ふと浮かぶ」より「常に浮かぶ」に
             # なる)。かつ要約ゆえ具体シーンが無く、会話に連想として繋げにくい
             # (fragment / message は「そのときの会話」があるので連想として振る舞える)。
             # 将来はソース種別ごとの「思い出しやすさ」に一般化する予定 (§4 参照)。
@@ -1818,14 +1818,14 @@ def run_auto_recall(
             else:
                 # 集め直し自体が失敗した回は、成功済みの広い候補のまま cosine 選別へ
                 # (このターンだけ 6 巡目以前の受容済みの形に戻る)。空で上書きして
-                # 粘着台帳を古びさせるより、実在の候補で選別する方が従来に近い。
+                # 粘着記録テーブルを古びさせるより、実在の候補で選別する方が従来に近い。
                 LOGGER.warning(
                     "[auto_recall][reflex] re-collection failed; keeping the enhanced "
                     "candidates for this turn's cosine selection (persona=%s)", persona_id,
                 )
 
-    # --- 選別: しきい値を満たすヒットを台帳に反映 ---
-    # ここから出口までが timing の rest (台帳への反映と注入する文の組み立て)。
+    # --- 選別: しきい値を満たすヒットを記録テーブルに反映 ---
+    # ここから出口までが timing の rest (記録テーブルへの反映と注入する文の組み立て)。
     rest_started = time.perf_counter()
     for hit in hits:
         key = (hit.source_type, str(hit.source_id))
@@ -1847,7 +1847,7 @@ def run_auto_recall(
         # キーワードのみのヒット (embed_score is None) は採用しない。
         # 判断根拠は報告に記載 (キーワード一致は「今この話題に浮かぶべき記憶」の
         # 連想的近さを保証しない — RRF 融合ではブーストするが、自動想起は「勝手に
-        # 浮かぶ」連想モデルなので埋め込み類似のみを採用の門にする)。
+        # 浮かぶ」連想モデルなので埋め込み類似のみを採用のガード条件にする)。
         if embed_score is None:
             LOGGER.debug(
                 "[auto_recall] skip keyword-only hit: %s/%s (no embed_score)",
@@ -1928,13 +1928,13 @@ def run_auto_recall(
             reflex_deadline_fallback=reflex_deadline_fallback,
         )
 
-    # --- 注入ブロック組み立て: 台帳に残っているアイテムを全件注入する ---
-    # 台帳に残っている = まだ sticky_turns 以内 (= 粘着中) なので、intent doc §4.3 の
+    # --- 注入ブロック組み立て: 記録テーブルに残っているアイテムを全件注入する ---
+    # 記録テーブルに残っている = まだ sticky_turns 以内 (= 粘着中) なので、intent doc §4.3 の
     # sticky 仕様「一度浮かんだ記憶はしきい値を割っても解除されるまで注入を維持する」
     # に従い、全件を見せる。鮮度 (stale_turns 昇順) → スコア降順の並びは表示順のみの意味。
     #
     # 以前はここで注入ブロックの文字数上限 (char_budget) による足切りをしていたが、
-    # それが粘着アイテムを削り落として「台帳には残っているのに LLM にも UI にも
+    # それが粘着アイテムを削り落として「記録テーブルには残っているのに LLM にも UI にも
     # 出ない幽霊」にする sticky 仕様違反バグだった (新規採用 stale=0 が先頭を占め、
     # 粘着 stale>=1 が末尾で毎ターン予算超過により消えていた)。浮かぶ「数」の抑制は
     # 取り込み側 (1ターンの新規採用数) の責務であって、表示側の予算足切りではない。

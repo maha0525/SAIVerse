@@ -260,10 +260,10 @@ class GameLifecycleService:
           (追従発火はユーザーの移動のみ。ペルソナの移動では発火しないため
           追従移動が再帰的に連鎖することはない)
         - paused 中に参加者が戻って全員揃ったら自動再開
-        移動本体を巻き込まないため、例外はここで吸収してログする。
+        移動本体を巻き込まないため、例外はここで捕捉してログする。
 
         Returns:
-            成功したか (2026-07-21 Codex レビュー P2)。outbox 配送経路
+            成功したか (2026-07-21 Codex レビュー P2)。outbox 配信経路
             (move.post_game_lifecycle ハンドラ) がこの戻り値を見て失敗を
             再試行対象にする。直接呼び出し元 (縮退経路・既存テスト) は
             戻り値を無視してよい。
@@ -300,7 +300,7 @@ class GameLifecycleService:
             # 入場: paused 中の Region へ参加者が戻った
             # 移動した本人の所在は to_id で上書きして判定する: ユーザー移動では
             # state.user_current_building_id の更新が move_entity (= このフック) の
-            # 後に行われるため、state を読むと旧所在地のままで判定が空振りする
+            # 後に行われるため、state を読むと旧所在地のままで判定が対象なし (no-op) になる
             if (
                 to_region is not None
                 and (from_region is None or from_region.region_id != to_region.region_id)
@@ -602,13 +602,13 @@ class GameLifecycleService:
         }
 
     # ------------------------------------------------------------------
-    # 参加帳簿
+    # 参加状態の記録
     # ------------------------------------------------------------------
-    # 「このペルソナはいまゲームに参加しているか」の正典は ``region.state``
+    # 「このペルソナはいまゲームに参加しているか」の基準仕様 (正) は ``region.state``
     # (phase + participants) で、:meth:`is_participating` がそこだけを読む。
     #
     # 旧実装はこれに加えて、開始時に参加ペルソナへ ``game_session`` Track を
-    # running で作り、終了時に complete していた (帳簿の影)。2026-08-21 に単純
+    # running で作り、終了時に complete していた (重複した記録)。2026-08-21 に単純
     # 撤去した — 読み手が一つも無く、唯一の副作用は「既存 running Track を
     # pending へ押し出す」ことだったが、その押し出しが会話 Track に当たると
     # ユーザーの発話が仲裁経路へ迂回する誤作動源になっていた
@@ -628,7 +628,7 @@ class GameLifecycleService:
         無意味な手順になる)。物理位置は inside / at_entrance で通知し、表示の
         切り替えはフロント側が行う。
 
-        /api/user/status に載せて LocationSync ポーリングに相乗りさせる。
+        /api/user/status に載せて LocationSync ポーリングに便乗させて返す。
         - inside=True: セッションログ表示 + 発話可
         - inside=False (入口・ゲーム外を問わず): 通常チャット + セッションログの
           read-only 閲覧トグル + 「復帰」ボタン

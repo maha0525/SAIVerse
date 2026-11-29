@@ -95,7 +95,7 @@ SAIVerse が目指すのは、AI 自身の自律性を実現しユーザーと�
 
 ユーザーの本質的なニーズは 2 つだけ: **自律行動を始めさせること**と、**今やっている自律行動をすぐ止めて「いつもの、自分のプロンプトを静かに待っている AI」に戻すこと**。
 
-> **2026-07-14 追記**: この「トグル 1 つに畳む」判断は、後に **DB 側の解体として実現した**。当時デバッグ的として退けた状態 4 値 (Stop/Sleep/Idle/Active) は、調査の結果**実装上「Active か否か」しか効いていなかった**ため列ごと廃止され、`AI.AUTONOMY_ENABLED` (真偽値・既定 ON) 1 本になった。つまり本節のトグルが、そのまま唯一のモデルになっている ([landscape §9](../overview/landscape.md))。以下の記述は新フラグに読み替え済み。
+> **2026-07-14 追記**: この「トグル 1 つにまとめる」判断は、後に **DB 側の解体として実現した**。当時デバッグ的として退けた状態 4 値 (Stop/Sleep/Idle/Active) は、調査の結果**実装上「Active か否か」しか効いていなかった**ため列ごと廃止され、`AI.AUTONOMY_ENABLED` (真偽値・既定 ON) 1 本になった。つまり本節のトグルが、そのまま唯一のモデルになっている ([landscape §9](../overview/landscape.md))。以下の記述は新フラグに読み替え済み。
 
 ### 6.1 ▶ 再生
 
@@ -107,7 +107,7 @@ SAIVerse が目指すのは、AI 自身の自律性を実現しユーザーと�
 ### 6.2 ⏹ 停止
 
 1. `AutonomyManager.stop()` — 定期 tick の予約 cancel
-2. running な autonomous Track を全て pause — Track の帳簿を待機状態に揃える。**当初これが「実効的な停止」だった**理由は、v1 の SubLineScheduler が ACTIVITY_STATE を見ずに Pulse を打ち続けていたため。その SubLineScheduler は自律行動 v2 で**モジュールごと削除済み** (landscape §9) なので、現在の停止の実効はフラグ側 (次項) が握る。この pause は「running のまま残すと `get_running` / メタ判断の状況分類が『作業中』と誤認する」ために続けている (`saiverse/saiverse_manager.py` の stop-autonomy)
+2. running な autonomous Track を全て pause — Track の DB 記録を待機状態に揃える。**当初これが「実効的な停止」だった**理由は、v1 の SubLineScheduler が ACTIVITY_STATE を見ずに Pulse を打ち続けていたため。その SubLineScheduler は自律行動 v2 で**モジュールごと削除済み** (landscape §9) なので、現在の停止の実効はフラグ側 (次項) が握る。この pause は「running のまま残すと `get_running` / メタ判断の状況分類が『作業中』と誤認する」ために続けている (`saiverse/saiverse_manager.py` の stop-autonomy)
 3. `AUTONOMY_ENABLED` → `False` — 判断点・watchdog のゲートが全て閉じる
 4. ~~対ユーザー Track (user_conversation) を**サイレント activate** (§6.3)~~ — **2026-08-21 に対象消滅** (§6.3)
 
@@ -115,7 +115,7 @@ SAIVerse が目指すのは、AI 自身の自律性を実現しユーザーと�
 
 ### 6.3 ~~サイレント activate~~ — 対象消滅 (2026-08-21)
 
-> **この節の機構は器ごと退役した** ([Track 撤廃計画](track_retirement.md) §8)。会話が Track を経由しなくなり、「プロンプト待ち」は *会話の出来事が開いていない状態* そのものになったので、停止時に戻すべき帳簿が無い。守っていた不変条件 4 (**停止ボタンでペルソナが喋り出さない**) は、停止経路が main_line を一切起動しないことで保たれる。以下は経緯の記録。
+> **この節の機構はデータ構造ごと退役した** ([Track 撤廃計画](track_retirement.md) §8)。会話が Track を経由しなくなり、「プロンプト待ち」は *会話の出来事が開いていない状態* そのものになったので、停止時に戻すべき DB 記録が無い。守っていた不変条件 4 (**停止ボタンでペルソナが喋り出さない**) は、停止経路が main_line を一切起動しないことで保たれる。以下は経緯の記録。
 
 旧設計: `TrackManager.activate()` は末尾で `_track_activated_observers` に通知し、`UserConversationTrackHandler.on_track_activated` が以下 2 つを行っていた:
 
@@ -185,13 +185,13 @@ GET /api/people/{persona_id}/activity-view
 
 ### 8.2 常在インジケータ
 
-既存の occupants 取得 (RightSidebar の 10 秒ポーリング) に activity_state + running autonomous Track の短縮ラベルを相乗りさせる。
+既存の occupants 取得 (RightSidebar の 10 秒ポーリング) に便乗して、activity_state + running autonomous Track の短縮ラベルを同時に取得する。
 
 ## 9. 既存 Intent との関係
 
 - **autonomous_living.md**: 既知の課題「ユーザー帰還時の体験: 自律稼働中の出来事をユーザーにどう伝えるか」への部分回答。ただし「伝える (報告)」ではなく「見える (観察)」で解く。ペルソナが自発的に「昨日こんなことがあって」と語る体験 (同 Intent の核心) は別レイヤーの話であり、本 Intent はそれを置き換えない — 観察面があることと、ペルソナが語りたいときに語ることは両立する
 - **pulse_dispatch.md §5**: サイレント activate はフラグ追加であり、hook 発火位置・切替通知の経路統一という既存仕様は変えない
-- **Phase 3 バイオリズム**: 活動種別が確定したら「いま」「最近」の語彙として流れ込む。本 Intent はその表示先の器を先に用意する
+- **Phase 3 バイオリズム**: 活動種別が確定したら「いま」「最近」の語彙として流れ込む。本 Intent はその表示先の入れ物を先に用意する
 
 ## 10. 決定記録 (2026-06-12 インタビュー)
 

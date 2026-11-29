@@ -512,10 +512,10 @@ AUTO_CACHE_KEEP_SECONDS_MAX = 3600
 
 
 def clamp_auto_cache_keep_seconds(value: Any) -> int:
-    """自動キャッシュの保持秒数を実際に使える範囲へ丸める。
+    """自動キャッシュの保持秒数を実際に使える範囲内に収める。
 
     0 は「応答直後に手動で削除する」モードを意味する。負値や数値でない値は
-    0 として扱い、上限は ``AUTO_CACHE_KEEP_SECONDS_MAX`` で切る。
+    0 として扱い、上限は ``AUTO_CACHE_KEEP_SECONDS_MAX`` で制限する。
     """
     try:
         seconds = int(value)
@@ -537,7 +537,7 @@ CONTINUOUS_CACHE_TTL_MAX = 1200
 
 
 def clamp_continuous_cache_ttl_seconds(value: Any) -> int:
-    """継続キャッシュの TTL を 120〜1200 秒へ丸める。数値でなければ既定 300 秒。"""
+    """継続キャッシュの TTL を 120〜1200 秒の範囲内に収める。数値でなければ既定 300 秒。"""
     try:
         seconds = int(value)
     except (TypeError, ValueError):
@@ -690,7 +690,7 @@ class GeminiClient(LLMClient):
     def auto_cache_create_ttl(cls) -> int:
         """caches.create に渡す TTL 秒数。
 
-        保持秒数が 0 のときは「delete が失敗したときの孤児キャッシュの寿命上限」
+        保持秒数が 0 のときは「delete が失敗したときの孤児キャッシュの有効期限 (TTL) 上限」
         としての保険 TTL、1 以上のときは保持秒数そのものが TTL になる。
         """
         keep = cls.auto_cache_keep_seconds()
@@ -755,7 +755,7 @@ class GeminiClient(LLMClient):
         if not cache_name:
             return
         from llm_clients.gemini_cache import get_gemini_cache_controller
-        # NOTE: 継続キャッシュと同じ穴が残っている — 作成時に TTL の全額を計上して
+        # NOTE: 継続キャッシュと同じ仕様の抜け漏れが残っている — 作成時に TTL の全額を計上して
         # いるのに、ここで早く消しても残りを返金していない (この経路はどのペルソナの
         # 要求かを知らない)。docs/issues/gemini_auto_cache_storage_accounting_gaps.md
         get_gemini_cache_controller().delete(self.client, cache_name)
@@ -800,11 +800,11 @@ class GeminiClient(LLMClient):
         return f"{code} {status or '-'}: {message[:160]}" if message else f"{code} {status or '-'}"
 
     def _drop_unusable_cache(self, cache_name: str, reason: str, held: List[str]) -> None:
-        """使えなかったキャッシュを、二度と選ばれないように台帳から外す。
+        """使えなかったキャッシュを、二度と選ばれないように管理テーブルから外す。
 
         - 継続キャッシュ (この要求が参照を ``held`` に持っている): 参照を 1 つ返し
           ながら retired にする (参照が 0 になったら削除、成功すれば残りを返金)。
-        - 自動キャッシュ / explicit cache: 再利用の台帳 (``_entries``) から外す。
+        - 自動キャッシュ / explicit cache: 再利用の管理テーブル (``_entries``) から外す。
           自動キャッシュの「応答後に消す」予約がこの name なら、作り直しの要求の
           使用量の記録 (無関係な後続の要求のこともある) を待たずに、ここで消す。
         """
@@ -822,7 +822,7 @@ class GeminiClient(LLMClient):
     def _uncached_retry_config(
         self, cfg_kwargs: Dict[str, Any], sys_msg: str, reason: str, held: List[str],
     ) -> Dict[str, Any]:
-        """キャッシュを外した送り直し用の cfg を返す (台帳からの除去とログも行う)。"""
+        """キャッシュを外した送り直し用の cfg を返す (管理テーブルからの除去とログも行う)。"""
         cache_name = cfg_kwargs.get("cached_content")
         logging.warning(
             "[gemini] cached_content=%s unusable (%s) -> retrying once without cache",
@@ -903,7 +903,7 @@ class GeminiClient(LLMClient):
         キャッシュはまだ無ければ裏で作り始める (返事は待たせない)。一致が無い回だけ、
         今回の境目までを同期で作ってから送る。
 
-        使えない回は None (呼び出し元が自動キャッシュへ落とす)。
+        使えない回は None (呼び出し元が自動キャッシュへフォールバックする)。
         """
         if not self.continuous_cache_active():
             return None
@@ -1022,7 +1022,7 @@ class GeminiClient(LLMClient):
                     building_id=building_id,
                 )
                 if result and result.created:
-                    # 裏での作成はどの呼び出しの usage レコードにも相乗りできない
+                    # 裏での作成はどの呼び出しの usage レコードにも便乗できない
                     # (完了が応答の前か後か決まらない) ので、同じ区分で単独に計上する。
                     self._record_continuous_cache_storage(
                         account_model, result.cached_tokens, result.ttl_seconds,
@@ -1582,8 +1582,8 @@ class GeminiClient(LLMClient):
 
         境目は SEA が履歴の中の最後の AI の返事に付けた内部印
         (``metadata[CACHE_BOUNDARY_METADATA_KEY]``)。変換は system を抜き出し、
-        中身の無い tool_calls を落とすので、メッセージの番号と contents の番号は
-        一致しない — 印の付いたメッセージが**実際に落ちた contents の番号**を返す
+        中身の無い tool_calls を除外するので、メッセージの番号と contents の番号は
+        一致しない — 印の付いたメッセージが**実際に配置された contents の番号**を返す
         (印が無い・そのメッセージが contents を作らなかったなら None)。印そのものは
         metadata にあるだけで、Content には載らない。
 
@@ -1617,7 +1617,7 @@ class GeminiClient(LLMClient):
         )
         # リアルタイム情報と自動想起を残すモデルの列では上限を使わない
         # (llm_clients/utils.ATTACHMENT_LIMIT_OFF_KEY)。env を明示しない限り
-        # 枚数の上限は無い (None)。どちらでもバイトの非常弁は効く。
+        # 枚数の上限は無い (None)。どちらでもバイト上限のフォールバックは効く。
         max_image_embeds = (
             None if attachment_limit_is_off(msgs) else parse_attachment_limit("GEMINI")
         )
@@ -1632,7 +1632,7 @@ class GeminiClient(LLMClient):
         # Track messages that are exempt from attachment limits (visual context)
         exempt_message_indices: Set[int] = set()
         # 画像を実際に埋め込むメッセージ (下の変換と同じ判定: 画像対応のモデルで、
-        # system・tool・tool_calls 以外)。バイトの非常弁はこの画像だけを数える。
+        # system・tool・tool_calls 以外)。バイト上限のフォールバックはこの画像だけを数える。
         embeddable_message_indices: Set[int] = set()
         # Track messages where summary generation should be skipped per media type
         # (e.g. summary generation requests themselves, to prevent infinite recursion)
@@ -1795,7 +1795,7 @@ class GeminiClient(LLMClient):
                 skip_summary = idx in skip_summary_indices
 
                 def _summary_for(attachment: Dict[str, Any]) -> Optional[str]:
-                    # 要約は文字で送る画像 (枚数の上限・非常弁の外、読めない画像)
+                    # 要約は文字で送る画像 (枚数の上限・サイズ上限フォールバックの対象外、読めない画像)
                     # にだけ作る。埋め込む画像にまで作ると、画像ごとに要約の生成
                     # (軽量モデルの課金呼び出し) が走る。
                     if skip_summary:
@@ -1832,7 +1832,7 @@ class GeminiClient(LLMClient):
                         logging.warning(
                             "Failed to load image for Gemini payload: %s", attachment["uri"]
                         )
-                        # 読めなかった画像も黙って捨てず、説明の文で届ける
+                        # 読めなかった画像もサイレントに破棄せず、説明文として送る
                         # (Anthropic・OpenAI 互換・xAI と同じ扱い)
                         if is_notice:
                             note = system_notice_image_note(
@@ -2963,7 +2963,7 @@ class GeminiClient(LLMClient):
                 if finish_reason_time is not None:
                     post_finish_chunk_count += 1
                 # プロンプト段階のブロック (PROHIBITED_CONTENT 等)。この時 candidates は
-                # None なので、下の candidates 判定より先に見ないと黙って読み飛ばされ、
+                # None なので、下の candidates 判定より先に見ないとサイレントに読み飛ばされ、
                 # 空のストリームとして理由なく終わる (2026-09-24 修正)。
                 _pf = getattr(chunk, "prompt_feedback", None)
                 _br = getattr(_pf, "block_reason", None) if _pf else None
@@ -3327,7 +3327,7 @@ class GeminiClient(LLMClient):
         google-genai のストリームは最初の chunk を読むときに要求を送るので、
         キャッシュの失敗もそこで出る。送り直してよいのは、呼び出し元がまだ利用者へ
         何も yield していないとき (``stream_state["emitted"]`` が立っていない) だけ。
-        既に出していたら従来どおり例外を上げる (キャッシュは台帳から外す)。
+        既に出していたら従来どおり例外を上げる (キャッシュは管理テーブルから外す)。
         """
         try:
             for chunk in stream:

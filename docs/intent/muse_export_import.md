@@ -36,7 +36,7 @@ Muse のエクスポート ZIP
 3. **時刻はタイムゾーン付き ISO 8601 として読み、UTC の `Z` に正規化する。**
    Muse の `created_at` は `+09:00` のようなオフセットを持つ。保存形式は
    ChatGPT 版と同じ「秒まで・UTC・`Z`」に揃える。
-4. **未知の揺れで落とさない。** `resources` はスキーマ未確認なので中身を
+4. **未知の揺れでエラーにしない。** `resources` はスキーマ未確認なので中身を
    解釈せず、そのまま metadata に保持する。`channels` は将来 `["main"]` 以外が
    増えても捨てずに保持する。ターンの未知キーは `muse_extra` に退避する。
    `[[hatch_widget:widget-...]]` のような本文中のトークン行は加工しない。
@@ -64,7 +64,7 @@ Muse のエクスポート ZIP
 - **題**: `transcript_file` の stem（例
   `Conversation with Muse AI_01-15-2027_0000000001`）を使う。無ければ識別子。
 - **時刻**: 先頭ターンの `created_at` を会話の作成時刻、末尾ターンのものを
-  更新時刻とする。ターンが無い場合は `exported_at` に落とす。
+  更新時刻とする。ターンが無い場合は `exported_at` にフォールバックする。
 - **書き込み**: `SAIMemoryAdapter.append_persona_message(payload, thread_suffix=...)`。
   エンベディングは取り込みでは作らず（UI は常に `skip_embedding=true` で送る）、
   専用ウィンドウの④で「作成する」を選ぶと `POST /reembed` が呼ばれ、まだ
@@ -99,7 +99,7 @@ workspace ファイル件数とエクスポート日時を表示する。取り�
 ImportFlowModal（③以降）の側で行う。SOUL.md などの個別ファイルの取り込みは、
 Muse の流れではスレッド選択の後・エンベディング選択の前に必須二択
 （ファイルを取り込む / あとで）として ImportFlowModal の中に出る。あとから
-取り込む口として、メモリー画面の独立した節（MuseFileMigrationPanel）も残す
+取り込む入口として、メモリー画面の独立した節（MuseFileMigrationPanel）も残す
 （当初はこの節だけに置いてウィザードから見えず、2026-11-08 のまはーの実機確認で
 流れの中へ入れ直した — [import_flow_redesign.md](import_flow_redesign.md)）。
 
@@ -115,7 +115,7 @@ Muse の流れではスレッド選択の後・エンベディング選択の前
 Muse のエクスポート ZIP には SOUL.md・IDENTITY.md・MEMORY.md・AGENTS.md が
 含まれない（実エクスポートの構成で確認済み）。そこで会話取り込みとは独立に、
 これらのファイルを個別アップロードで受けてペルソナへ取り込む導線を Muse
-パネルに追加する。割り付けはまはーの裁定（2026-11-07）:
+パネルに追加する。割り付けはまはーの設計決定（2026-11-07）:
 
 - **SOUL.md → ペルソナのシステムプロンプト**
 - **IDENTITY.md → システムプロンプト（SOUL の後ろに続ける）**
@@ -143,7 +143,7 @@ Muse のエクスポート ZIP には SOUL.md・IDENTITY.md・MEMORY.md・AGENTS
   file." で終わる引用ブロックの注記や、ファイルの使い方を説明する HTML
   コメント）が含まれうる。これらはペルソナの本文ではないので、解析時に
   取り除いてから書き込む。本文の引用ブロックは注記の文言を含む場合だけ
-  落とし、通常の引用には触らない。あわせて、MEMORY の分割では見出し行
+  除外し、通常の引用には触らない。あわせて、MEMORY の分割では見出し行
   だけで本文の無い節（ファイル名の H1 など）は項目にしない。
 - **システムプロンプトは上書きせず追記する。** Claude 取り込みのプロジェクト
   指示と同じ経路（`import_claude._append_instructions_to_system_prompt`）を使い、
@@ -260,7 +260,7 @@ ZIP 内の `workspace/...` の実体は取り込まない。理由は、SAIVerse
   UI から取り込んで会話が入ることを確認した。手動で SOUL / IDENTITY /
   MEMORY を移植したペルソナでも会話が成立している。
 - 後段（ファイル取り込み）: 会話取り込みの実機確認が取れたので、割り付けの
-  裁定（SOUL / IDENTITY → システムプロンプト、MEMORY → コア記憶、
+  設計決定（SOUL / IDENTITY → システムプロンプト、MEMORY → コア記憶、
   AGENTS → Memopedia）に従って着手した。API（preview / 同期 import）、
   フロントの「ファイルからの引っ越し」節、架空データのテストまで実装し、
   自己検証を通した。

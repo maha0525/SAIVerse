@@ -111,7 +111,7 @@ SAIVERSE_HOME=test_data/.saiverse SAIVERSE_USER_DATA_DIR=test_data/user_data \
   python scripts/run_day_sim.py --scenario test_fixtures/scenarios/day_quon.json \
   --real --city <本番の CITY_SLUG> --db-file test_data/user_data/database/saiverse.db
 
-# 状態の確認は検分 CLI (docs/intent/agent_inspection_cli.md)
+# 状態の確認は確認用 CLI (docs/intent/agent_inspection_cli.md)
 python scripts/inspect_world.py day-plan quon_city_a --env test
 ```
 
@@ -126,7 +126,7 @@ python scripts/inspect_world.py day-plan quon_city_a --env test
 
 ## 7. 経緯
 
-- **2026-09-17**: 会話ランナーの番人が SAIVERSE_HOME を本番の基準にしていた穴
+- **2026-09-17**: 会話ランナーの本番保護処理 (`production_guard`) が SAIVERSE_HOME を本番の基準にしていた抜け漏れ
   (`docs/intent/conversation_runner.md` §5) の同族を探したところ、world clone と
   ペルソナ複製は「dest が source と同じか」しか見ておらず、source と別のパスで本番の
   中を指す dest (例: `--dest-home ~/.saiverse`) を通す作りだった。§3-2 に本番の中の

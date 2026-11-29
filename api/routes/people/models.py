@@ -135,7 +135,7 @@ class MetaJudgmentConfig(BaseModel):
     max_retries: Optional[int] = None                # (休眠) 旧 v1 リトライ回数
     retry_backoff_seconds: Optional[int] = None      # (休眠) 旧 v1 リトライ待機秒数
     periodic_interval_minutes: Optional[int] = None  # default 50 (watchdog の間隔)
-    keep_cache_alive: Optional[bool] = None          # default True (TTL 接近で温め直す)
+    keep_cache_alive: Optional[bool] = None          # default True (TTL 接近でキャッシュを更新・延長する)
     # ライフビュー「作業のテンポ」: 自律 Track の Pulse 間隔 (秒) のペルソナ既定値。
     # update_ai は META_JUDGMENT_CONFIG を丸ごと置換するため、ここに定義しないと
     # SettingsModal 保存時にキーが消える (persona_activity_view.md §7)。
@@ -158,9 +158,6 @@ class AIConfigResponse(BaseModel):
     system_prompt: str
     default_model: Optional[str]
     lightweight_model: Optional[str] = None
-    vision_model: Optional[str] = None
-    audio_model: Optional[str] = None
-    video_model: Optional[str] = None
     memory_weave_model: Optional[str] = None
     # 反射判断のモデルのペルソナ個別の上書き (None = 世界の既定に従う)
     reflex_judgment_model: Optional[str] = None
@@ -172,7 +169,7 @@ class AIConfigResponse(BaseModel):
     memory_weave_context: bool = True
     memopedia_index_enabled: bool = False
     core_memory_char_budget: Optional[int] = None  # 記憶アーキv2 ゾーンA 容量目安 (NULL → 既定 2000)
-    # Chronicle 帯の読み込み文字数 (NULL → env → 既定 20,000)
+    # Chronicle 領域の読み込み文字数 (NULL → env → 既定 20,000)
     chronicle_char_budget: Optional[int] = None
     spell_enabled: bool = False
     # リアルタイム情報の項目別トグル (docs/intent/realtime_info.md)
@@ -196,9 +193,6 @@ class UpdateAIConfigRequest(BaseModel):
     system_prompt: Optional[str] = None
     default_model: Optional[str] = None
     lightweight_model: Optional[str] = None
-    vision_model: Optional[str] = None
-    audio_model: Optional[str] = None
-    video_model: Optional[str] = None
     memory_weave_model: Optional[str] = None
     reflex_judgment_model: Optional[str] = None
     autonomy_enabled: Optional[bool] = None
@@ -212,7 +206,7 @@ class UpdateAIConfigRequest(BaseModel):
     #   None = no change, 0 (or any non-positive) = clear to default (= 2000),
     #   positive int = override.
     core_memory_char_budget: Optional[int] = None
-    # Chronicle 帯の読み込み文字数。意味論はコア記憶と同じ:
+    # Chronicle 領域の読み込み文字数。意味論はコア記憶と同じ:
     #   None = no change, 0 (以下) = clear to default (= env → 20,000),
     #   positive int = override.
     chronicle_char_budget: Optional[int] = None
@@ -449,7 +443,7 @@ class CreateScheduleRequest(BaseModel):
     schedule_type: str # periodic, oneshot, interval
     # 省略可。未指定 / 空文字なら create_schedule が既定 Playbook
     # (ScheduleManager.DEFAULT_META_PLAYBOOK) へ正規化する。どの Playbook で
-    # 動くかはアラームの作成者に選ばせない (2026-09-01 裁定) ので、UI は送らない。
+    # 動くかはアラームの作成者に選ばせない (2026-09-01 設計決定) ので、UI は送らない。
     meta_playbook: Optional[str] = None
     description: str = ""
     priority: int = 0
@@ -477,10 +471,10 @@ class UpdateScheduleRequest(BaseModel):
     args: Optional[dict] = None  # Playbook arguments (e.g., {"selected_playbook": "xxx"})
 
 
-# タスク管理 API の直列化モデル (TaskStep / TaskRecordModel / CreateTaskRequest /
+# タスク管理 API のシリアライズモデル (TaskStep / TaskRecordModel / CreateTaskRequest /
 # UpdateTaskStatusRequest) は、束 6c (2026-08-22) でタスク管理 UI とルート
 # (api/routes/people/tasks.py) を撤去したときに読み手ごと消えた
-# (autonomous_behavior_v3.md §11「運転 UI は隠す」)。「やること」の器は v3 で
+# (autonomous_behavior_v3.md §11「運転 UI は隠す」)。「やること」の保存先は v3 で
 # ルーチン / タスク帳 / 手帳の三つに分かれ、タスク帳の読み書きは
 # saiverse/task_book.py が素の dict で行う。
 
@@ -542,27 +536,27 @@ class SourceMessageItem(BaseModel):
 class GenerateArasujiRequest(BaseModel):
     """Chronicle生成リクエスト。
 
-    2026-07-29 (arasuji_levels.md §13 裁定4): 手動生成は run_manual_compaction
-    (残す量より古い側だけを畳む) へ合流し、範囲・モデル・出力に関わる全フィールドが
+    2026-07-29 (arasuji_levels.md §13 設計決定4): 手動生成は run_manual_compaction
+    (残す量より古い側だけを圧縮する) へ合流し、範囲・モデル・出力に関わる全フィールドが
     廃止された。現行 frontend は空 body を送る。旧 frontend からのリクエストを
     422 にしないため、全フィールドを受理して無視する (deprecated)。
 
     2026-08-31 (arasuji_levels.md §16): ``mode`` を追加。既定 "compaction" は
-    従来どおり窓の畳み (run_manual_compaction)。"repair" は被覆補修
-    (run_coverage_repair) — 止め線より古い未被覆の編纂対象を一次あらすじにする。
+    従来どおり会話ウィンドウの圧縮 (run_manual_compaction)。"repair" は要約漏れの修復
+    (run_coverage_repair) — 境界位置より古い要約漏れの Chronicle 生成対象を一次あらすじにする。
     """
-    # "compaction" = 窓の畳み (従来) / "repair" = 被覆補修 (§16)
+    # "compaction" = 会話ウィンドウの圧縮 (従来) / "repair" = 要約漏れの修復 (coverage_repair, §16)
     mode: str = "compaction"
     # repair モードの時点ずれの歯止め (任意): UI が見積もり (cost-estimate) で
     # ユーザーに見せた unprocessed_messages。実行直前の再計算がこれより
-    # **増えて**いたら、承認した範囲より広い編纂 (課金) になるので実行せず
+    # **増えて**いたら、承認した範囲より広い Chronicle 生成 (課金) になるので実行せず
     # estimate_stale で返す。減る方向 (安くなる) は嘘にならないので走ってよい。
     confirmed_unprocessed_messages: Optional[int] = None
     max_messages: int = 500  # deprecated (§13: 範囲は残す量が決める)
-    batch_size: int = 20  # deprecated (W4: チャンク分割は episode 境界とサイズ束ね)
+    batch_size: int = 20  # deprecated (W4: チャンク分割は episode 境界とサイズ単位のグループ化)
     consolidation_size: int = 10  # deprecated (W4)
     model: Optional[str] = None  # deprecated (§13: persona の MEMORY_WEAVE_MODEL 固定)
-    with_memopedia: bool = False  # deprecated (§13: Fragment 抽出は編纂に常時相乗り)
+    with_memopedia: bool = False  # deprecated (§13: Fragment 抽出は Chronicle 生成と同時に常時実行)
     include_timestamp: bool = True  # deprecated (§13: executor 既定に従う)
 
 
@@ -601,16 +595,16 @@ class ChronicleCostEstimate(BaseModel):
     # W4: 固定バッチ廃止。旧 frontend 型互換のため 0 固定で残す (deprecated)。
     batch_size: int = 0
     currency: str = "USD"
-    # 極小 run 吸収 (arasuji_tiny_run_absorption 裁定 6): 前回の補修/再編纂
-    # ジョブが完了していない (上位あらすじの再生成が残っている)。frontend の
-    # Chronicle タブの帯が「前回の処理が完了していません。再実行してください」
+    # 短チャンクの統合 (absorption / arasuji_tiny_run_absorption 設計決定 6): 前回の修復/
+    # Chronicle 再生成ジョブが完了していない (上位あらすじの再生成が残っている)。frontend の
+    # Chronicle タブの警告バナーに「前回の処理が完了していません。再実行してください」
     # を併記するための印。
     repair_incomplete: bool = False
-    # 一次あらすじを上位へまとめる作業 (束ね) の残り回数の dry 予測。
-    # 未編纂ゼロでもこれが 1 以上なら補修入口 (帯 + 確認モーダル) を出す —
-    # 畳みだけが残った状態の正常化経路が会話 (Metabolism) しか無い穴を塞ぐ。
+    # 一次あらすじを上位へまとめる作業 (上位要約への統合 / consolidation) の残り回数の dry 予測。
+    # Chronicle 未生成がゼロでもこれが 1 以上なら修復入口 (警告バナー + 確認モーダル) を出す —
+    # 上位統合 (圧縮) だけが残った状態の正常化経路が会話 (Metabolism) しか無い仕様の抜け漏れを塞ぐ。
     consolidation_calls: int = 0
-    # 一次あらすじの確定ごとに相乗りする Fragment 抽出の回数 (内訳。合計の
+    # 一次あらすじの確定ごとに同時実行する Fragment 抽出の回数 (内訳。合計の
     # estimated_llm_calls と費用には既に含まれている)。
     extraction_calls: int = 0
 

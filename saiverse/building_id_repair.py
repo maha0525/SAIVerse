@@ -5,7 +5,7 @@
 v0.3.0 より前は部屋 ID に使える文字の制限が無く、名前に「/」を含む部屋の ID にも
 「/」が残った (表示名「2/28」→ ``2/28_city_a``)。部屋 ID はフォルダ名・URL・
 リンクの一部としてそのまま使われるので、「/」は会話ファイルを 2 段のフォルダの
-奥に置き、過去ログの取り込みを毎起動空振りさせていた。
+奥に置き、過去ログの取り込みを毎起動で対象なし (no-op) にしていた。
 
 ここでは、この City の部屋のうち、次の文字をそれぞれ ``_`` に置き換えると ID が
 変わるものを、置き換えた新しい ID へ付け替える (まはーの判断 2 (b)):
@@ -19,7 +19,7 @@ v0.3.0 より前は部屋 ID に使える文字の制限が無く、名前に「
 (``building_messages.legacy_message_id`` — 起動時の確認処理がこの値で古いファイルと
 突き合わせる。空の行にだけ、書き換える前のメッセージ ID を写す)、ペルソナに送る
 本文の元 (``session_head_snapshot.SECTIONS_JSON`` — 書き換えるとプロンプト
-キャッシュが割れる)、ペルソナの記憶のファイルの文面と添付 (まはーの判断 1 (b) で
+キャッシュが無効化される)、ペルソナの記憶のファイルの文面と添付 (まはーの判断 1 (b) で
 書き換えるのは印だけ)、ユーザーが書いた文章の中の ID。
 
 順番と、途中で止まったときの再開:
@@ -27,19 +27,19 @@ v0.3.0 より前は部屋 ID に使える文字の制限が無く、名前に「
 1. 付け替えの記録 ``cities/<city>/building_id_renames.json`` に「予定」を書く
 2. DB を一つのトランザクションで書き換え、古い会話のファイルとの照合の欠けが
    増えていないことを確かめてから commit する (増える部屋があれば巻き戻し、その部屋を
-   外して残りの部屋でやり直す。外した部屋は見送って警告を出し、記録は「予定」のまま)
+   外して残りの部屋でやり直す。外した部屋はスキップして警告を出し、記録は「予定」のまま)
 3. ペルソナの記憶のファイルの印を、ペルソナごとに複製を取ってから書き換える
    (ID に区切り記号を含むペルソナは、部屋のフォルダと同じ組み立て方の入れ子の場所)
 4. フォルダを移し、空になった途中のフォルダを消す
 5. 記録を「完了」にする (記録は消さない)
 
-次の起動では「予定」のまま残った要素を DB の姿で振り分ける — DB に旧 ID が残って
+次の起動では「予定」のまま残った要素を DB の状態で振り分ける — DB に旧 ID が残って
 いれば 2 から、旧 ID が無く新 ID があれば 3 から。3 は完全一致の置き換えなので、
 途中まで済んだペルソナにもう一度行っても結果は変わらない。4 のフォルダの移動は、
 移し終わったものが古い場所に無いので飛ばされる。3 で失敗したペルソナがいた回は
 記録を「完了」にせず、次の起動でもう一度 3 から行う。
 
-**起動は止めない。** 見送り (多重起動・バックアップの失敗・安全な ID にできない) と
+**起動は止めない。** スキップ (多重起動・バックアップの失敗・安全な ID にできない) と
 失敗は、startup_alerts と同じ形の警告として戻り値で返す。付け替えが成功しただけの
 ときは警告を出さない (ログだけ)。
 
@@ -103,7 +103,7 @@ _URL_BREAKING_CHARS = frozenset("#%")
 _REPLACED_CHARS = _UNSAFE_PATH_CHARS | _URL_BREAKING_CHARS
 #: Windows のフォルダ名に使えない文字のうち、区切り記号でないもの
 _WINDOWS_INVALID_NAME_CHARS = _UNSAFE_PATH_CHARS - {"/", "\\"}
-#: 末尾にあると Windows がフォルダ名から黙って落とす文字
+#: 末尾にあると Windows がフォルダ名からサイレントに削除する文字
 _TRAILING_DROPPED_BY_WINDOWS = frozenset(". ")
 _MAX_SUFFIX = 10_000
 _LOG_PREFIX = "[building-id-repair]"
@@ -112,7 +112,7 @@ _LOG_PREFIX = "[building-id-repair]"
 #: ``IN`` / ``NOT IN`` の一覧として扱う。
 _RowFilter = Optional[Tuple[str, str, Union[str, Tuple[str, ...]]]]
 
-#: 部屋の様子の記録の鍵の書き出し (sai_memory/room_state.room_key と同じ形)
+#: 部屋の様子の記録に使うキーの生成 (sai_memory/room_state.room_key と同じ形式)
 _ROOM_KEY_PREFIX = "building:"
 
 #: 部屋を指す欄 (値そのものが部屋 ID)。新しい ID の空き判定にも使う。
@@ -136,7 +136,7 @@ DIRECT_REFERENCE_COLUMNS: Tuple[Tuple[str, str, _RowFilter], ...] = (
     ("building_tool_link", "BUILDINGID", None),
 )
 
-#: 実行台帳の「終わった」状態 (saiverse/execution_ledger.py の STATUS_COMPLETED /
+#: execution_ledger (実行記録テーブル) の「終わった」状態 (saiverse/execution_ledger.py の STATUS_COMPLETED /
 #: STATUS_FAILED)。failed の行は再試行されるとき別の行として作り直される
 #: (claim_execution) ので、その入力が読み直されることは無い。
 _LEDGER_FINISHED_STATUSES = ("completed", "failed")
@@ -148,9 +148,9 @@ JSON_COLUMNS: Tuple[Tuple[str, str, _RowFilter], ...] = (
     ("persona_timetable_template", "SLOTS_JSON", None),
     ("phenomenon_rule", "CONDITION_JSON", None),
     ("persona_schedule", "PLAYBOOK_PARAMS", None),
-    # 未配達の作業だけ。配達済みの行は実行時点で凍結された記録なので触らない。
-    # 知覚の配達 (perception.push) は metadata を JSON の文字列で持つので、
-    # 入れ子の中の部屋の様子の鍵まで置き換える。
+    # 未配信の作業だけ。配信済みの行は実行時点で凍結された記録なので触らない。
+    # 知覚の配信 (perception.push) は metadata を JSON の文字列で持つので、
+    # 入れ子の中の部屋の様子のキーまで置き換える。
     ("execution_outbox", "PAYLOAD_JSON", ("STATUS", "<>", "delivered")),
     # まだ終わっていない実行の入力だけ (prepared / running / applied / unknown)。
     ("execution_ledger", "PAYLOAD_JSON", ("STATUS", "NOT IN", _LEDGER_FINISHED_STATUSES)),
@@ -184,7 +184,7 @@ def repaired_building_id(building_id: str) -> str:
 
     置き換えるのは ``manager/ids.py`` の ``_UNSAFE_PATH_CHARS`` (``/ \\ : * ? " < > |``)、
     ``#`` ``%``、制御文字 (コード 32 未満)、末尾に並ぶドットと空白 (Windows が
-    フォルダ名から黙って落とすため、``alice.`` と ``alice`` が同じ場所を指す)。
+    フォルダ名からサイレントに削除するため、``alice.`` と ``alice`` が同じ場所を指す)。
     それ以外 (日本語・全角の「？」「：」など) は変えない。
     """
     chars = [
@@ -215,7 +215,7 @@ def _path_exists(path: Path) -> bool:
     try:
         return path.exists()
     except OSError:
-        # 確かめられない名前は「使われている」側に倒す
+        # 確かめられない名前は「使われている」側として扱う
         return True
 
 
@@ -237,7 +237,7 @@ def choose_new_building_id(
     - 付け替え先のフォルダが、``folder_roots`` のどれかの下に既にある。
 
     ``preferred`` は前に決めて記録に書いた ID。空いていればそれを使う (記録と違う
-    ID を黙って選び直さない)。``preferred_folder_may_exist`` は ``preferred`` の場所の
+    ID をサイレントに選び直さない)。``preferred_folder_may_exist`` は ``preferred`` の場所の
     フォルダを空きとみなすとき — この部屋が前にその ID でデータベースに載ったことがあり、
     そのフォルダは前の付け替えでこの部屋のフォルダを移したもの (その後に DB だけが控えから
     戻された) と分かっている場合。
@@ -337,7 +337,7 @@ def replace_exact_strings(value: Any, replacements: Mapping[str, str]) -> Tuple[
     置き換えると、ユーザーやペルソナが書いた文章を書き換えることになる。
 
     辞書のキーの置き換え先が同じ辞書に既にあるときは、そのキーを置き換えない
-    (片方の値を黙って消さない)。
+    (片方の値をサイレントに消さない)。
 
     戻り値は (新しい値, 変わったか)。変わらなかったときは元のオブジェクトを返す。
     """
@@ -384,7 +384,7 @@ def replace_exact_strings_nested(
 
     DB の JSON の欄には、値そのものが JSON の文字列になっているものがある —
     ``session_head_snapshot.LAST_NOTIFIED_JSON`` (Section ごとの snapshot の
-    JSON 文字列)、``execution_outbox.PAYLOAD_JSON`` の知覚の配達 (``metadata``)。
+    JSON 文字列)、``execution_outbox.PAYLOAD_JSON`` の知覚の送信データ (``metadata``)。
     文字列の値が JSON の辞書か一覧として読めるときだけ中を辿り、変わったら
     ``ensure_ascii=False`` で書き戻す (書き手の head_pipeline・room_state と同じ流儀)。
     JSON として読めない文字列 (文章) は、完全一致のほかは触らない。
@@ -573,7 +573,7 @@ def _collect_taken_ids(
 
 
 def room_replacements(renames: Mapping[str, str]) -> Dict[str, str]:
-    """完全一致で置き換える対応表: 部屋 ID と、部屋の様子の記録の鍵 ``building:<ID>``。"""
+    """完全一致で置き換える対応表: 部屋 ID と、部屋の様子の記録キー ``building:<ID>``。"""
     out: Dict[str, str] = {}
     for old_id, new_id in renames.items():
         out[old_id] = new_id
@@ -972,16 +972,16 @@ def _deepest_first(plans: Sequence[_Plan]) -> List[_Plan]:
 # 書き換えるのは機械が読む印だけ。ペルソナが読む文面 (perception_buffer.content、
 # perception_batches.rendered_text、messages.content) と添付 (media) には触らない。
 #
-# - perception_buffer.metadata (JSON): 部屋 ID と部屋の様子の記録の鍵を完全一致で
+# - perception_buffer.metadata (JSON): 部屋 ID と部屋の様子の記録キーを完全一致で
 # - perception_buffer.reduce_key: 値が ``building:<旧ID>`` と完全一致するときだけ
-# - perception_batches.room_state_json (JSON): 部屋 ID と記録の鍵を完全一致で
+# - perception_batches.room_state_json (JSON): 部屋 ID と記録キーを完全一致で
 # - messages.metadata の building_msg_ref (写した会話の目印) だけ
 #
-# 部屋の様子の記帳の束 (snapshot) は部屋 ID を含み、差分の記帳は土台の束の指紋
-# (base_digest = 束の正準 JSON の sha256) を持つ。束の部屋 ID を書き換えると指紋が
-# 変わるので、同じ書き換えで base_digest も新しい束の指紋に付け直す — 付け直さないと
+# 部屋の様子の記録の束 (snapshot) は部屋 ID を含み、差分の記録は土台の束の比較用ハッシュ
+# (base_digest = 束の正準 JSON の sha256) を持つ。束の部屋 ID を書き換えると比較用ハッシュが
+# 変わるので、同じ書き換えで base_digest も新しい束の比較用ハッシュに付け直す — 付け直さないと
 # chain_is_intact (sai_memory/room_state.py) が「土台が見えていない」と判定し、提示の
-# 差分を全文へ開き直す (提示の書き換えと、同じ部屋の様子が二枚並ぶこと)。
+# 差分を全文へ展開し直す (提示の書き換えと、同じ部屋の様子が二枚並ぶこと)。
 
 _MEMORY_BUSY_TIMEOUT_MS = 5000
 #: 写した会話の目印のキー (builtin_data/tools/get_building_messages.BUILDING_MSG_REF_KEY)
@@ -1071,7 +1071,7 @@ def _candidate_rows(
 
 
 def _room_state_records(data: Any, column: str) -> List[Any]:
-    """JSON の中の部屋の様子の記帳 (バッチは一覧の要素、知覚の記録は metadata の一項目)。"""
+    """JSON の中の部屋の様子の記録 (バッチは一覧の要素、知覚の記録は metadata の一項目)。"""
     if column == "room_state_json":
         return list(data) if isinstance(data, list) else []
     if isinstance(data, dict):
@@ -1097,7 +1097,7 @@ def plan_memory_rewrite(
     def has(table: str, column: str) -> bool:
         return column in columns.get(table, set())
 
-    # JSON の欄: まず完全一致で置き換え、書き換わった束の指紋の対応表を作る
+    # JSON の欄: まず完全一致で置き換え、書き換わった束の比較用ハッシュの対応表を作る
     parsed: List[Tuple[str, str, int, str, Any, Any, bool]] = []
     for table, column in _MEMORY_JSON_COLUMNS:
         if not has(table, column):
@@ -1152,7 +1152,7 @@ def plan_memory_rewrite(
                 table, column, rowid, raw, json.dumps(new_data, ensure_ascii=False),
             ))
 
-    # 知覚の reduce の鍵: 値が部屋の様子の記録の鍵と完全一致するときだけ
+    # 知覚の reduce キー: 値が部屋の様子の記録キーと完全一致するときだけ
     if has("perception_buffer", "reduce_key"):
         keys = {
             _ROOM_KEY_PREFIX + old_id: _ROOM_KEY_PREFIX + new_id
@@ -1543,7 +1543,7 @@ def discord_mapping_alerts(
     """付け替え済みの旧 ID が Discord の対応表に残っていれば、書き換えをお願いする。
 
     付け替えた回だけでなく毎起動確かめる — 一度だけ出して消えると、対応表は旧 ID の
-    まま誰にも気づかれない。環境変数が無い・読めないときは黙って飛ばす (ログだけ)。
+    まま誰にも気づかれない。環境変数が無い・読めないときはエラーを出さずにスキップする (ログ出力のみ)。
     """
     env = os.environ if environ is None else environ
     raw = env.get(DISCORD_CHANNEL_MAP_ENV, "")
@@ -1601,12 +1601,12 @@ class PersonaMemoryRewriter:
     (``<ホーム>/backups/<backup_kind>/<日時>/<ペルソナ ID>_memory.db``)。
 
     **SAIVerse が動いている最中にも呼べる。** 記憶のファイルは WAL で開かれていて、
-    同じプロセスの書き手は ``sai_memory.db_locks.lock_for_path`` の錠前 (adapter の
-    ``_db_lock``) を取ってから読み書きする。書き換えは、その同じ錠前を取ったうえで
+    同じプロセスの書き手は ``sai_memory.db_locks.lock_for_path`` のロック (adapter の
+    ``_db_lock``) を取得してから読み書きする。書き換えは、その同じロックを取得したうえで
     読み直し、``BEGIN IMMEDIATE`` の中で 1 行ずつ「読んだときの値と同じなら」だけ
-    書く (:func:`apply_memory_rewrite`)。錠前を取るので、同じプロセスの書き手が
+    書く (:func:`apply_memory_rewrite`)。ロックを取得するため、同じプロセスの書き手が
     読んでから書き戻すまでの間に割り込まない。別のプロセスの書き込みとは SQLite の
-    書き込みの鍵と待ち時間 (5 秒) で順番を付け、待ちきれなければそのファイルの
+    書き込みロックと待ち時間 (5 秒) で順番を付け、待ちきれなければそのファイルの
     書き換えをまるごと巻き戻して失敗を返す。
 
     警告は ``alerts`` (呼び出し側の一覧) に積む。
@@ -1635,7 +1635,7 @@ class PersonaMemoryRewriter:
         self.backup_kind = backup_kind
         self.alerts = alerts
         self.unlocatable_blocks = unlocatable_blocks
-        # 複製の置き場。最初に複製するときに決める (この書き換え器で一つ)。
+        # 複製の置き場。最初に複製するときに決める (このインスタンスで一つ)。
         self._backup_dir: Optional[Path] = None
 
     def _load_personas(self) -> List[Tuple[str, Optional[str]]]:
@@ -2031,7 +2031,7 @@ class _Repair:
 
         - :class:`_LegacyMatchWorsened` を受けたら、その回の書き換えを巻き戻し、挙げられた
           部屋を外して、残りの部屋を新しいトランザクションで書き換え直す (照合の前の数も
-          そのトランザクションで数え直す)。残りが無くなったら終わる。外した部屋の見送りの
+          そのトランザクションで数え直す)。残りが無くなったら終わる。外した部屋のスキップの
           警告は、同じ起動で何回外しても 1 つにまとめて出す。外した部屋の記録は「予定」の
           まま残し、次の起動でまた確かめる。
         - それ以外の失敗 (一意制約の違反など) では、その回の書き換えをまるごと巻き戻して
@@ -2107,7 +2107,7 @@ class _Repair:
             # 付け替え先の候補 (記録に書いた ID) の場所に既にあるフォルダを、この部屋のものと
             # みなすのは、この部屋が前にその ID でデータベースに載ったことがあるときだけ。載って
             # いた間にその場所にあったフォルダは、この部屋のフォルダ (前の付け替えで移したもの) —
-            # その後に DB だけを控えから戻し、付け替えが照合の検査で見送られた・フォルダを移した
+            # その後に DB だけを控えから戻し、付け替えが照合の検査でスキップされた・フォルダを移した
             # 後に「完了」を書く前に止まった部屋を、同じ ID に付け替え直して揃える。記録に「予定」を
             # 書いただけで一度も載っていないなら、その後にそこへ現れたフォルダは別の部屋のものかも
             # しれないので、空きとみなさず番号を足した ID を選ぶ。

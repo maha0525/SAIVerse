@@ -86,7 +86,7 @@ def _windows_probe_process_alive(pid: int) -> str:
         error = ctypes.get_last_error()
         if error == error_invalid_parameter:
             return "dead"
-        # ERROR_ACCESS_DENIED (5) を含む判定不能なエラーは安全側 (unknown) に倒す。
+        # ERROR_ACCESS_DENIED (5) を含む判定不能なエラーは安全側 (unknown) として扱う。
         return "unknown"
     try:
         exit_code = wintypes.DWORD()
@@ -138,7 +138,7 @@ def _marker_state(path: Path) -> tuple[str, str, dict | None]:
             # プロセスは存在するがアクセスできない (POSIX の EPERM / Windows の
             # Access Denied) 等。"stopped" は acquire_runtime_marker がマーカーを
             # 削除する判定に使われるため、生きているかもしれないものを
-            # "stopped" に潰すと二重起動の関所そのものが消える — unknown に倒す。
+            # "stopped" 扱いにしてしまうと二重起動の検証処理そのものが消える — unknown へフォールバックする。
             return (
                 "unknown",
                 f"pid {pid} may be alive but cannot be probed (access denied)",
@@ -153,7 +153,7 @@ def _marker_state(path: Path) -> tuple[str, str, dict | None]:
         # 照合値の無いマーカーは、psutil の無い環境で書かれた正規の姿でもある
         # — 生きている本物のプロセスかもしれない。"stopped" は
         # acquire_runtime_marker がマーカーを削除する判定に使われるため、
-        # ここで "stopped" に潰すと生きたプロセスのマーカーが消える。
+        # ここで "stopped" 扱いにしてしまうと生きたプロセスのマーカーが消える。
         return (
             "unknown",
             f"pid {pid} is alive but the marker has no identity record to verify against",
@@ -166,7 +166,7 @@ def _marker_state(path: Path) -> tuple[str, str, dict | None]:
     ):
         # 正規の書き手 (acquire_runtime_marker) は float か None しか書かない。
         # 数値文字列 "1.0" / bool / Infinity / NaN は破損値 = 照合できないので、
-        # 「数値不一致 = stopped (マーカー削除)」に落とさず unknown に倒す。
+        # 「数値不一致 = stopped (マーカー削除)」にせず unknown として扱う。
         return (
             "unknown",
             f"pid {pid} is alive but the marker's identity record is corrupt"
@@ -207,7 +207,7 @@ def another_running_process_owns_db(db_path: Path | str) -> tuple[bool, str]:
     City 名の異なるプロセスの並走は設計上許す (1 ホーム複数 City) が、**同じ
     DB の同じ City 実体を二重運転する事故**の判定材料として使う — 具体的には
     ``_init_city_config`` の CITY_SLUG 自動修復が、稼働中プロセスの City を
-    改名して乗っ取らないための関所 (2026-07-31 席競合案件・十巡目)。
+    改名して乗っ取らないための検証処理 (2026-07-31 スロット競合案件・十巡目)。
 
     照合できない ("unknown") マーカーも「稼働中かもしれない」として拒否側に
     数える — 起動時検査 (``acquire_runtime_marker``) と同じ向きで、psutil の

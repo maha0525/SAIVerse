@@ -41,7 +41,7 @@ except ImportError:
 #:
 #: 数えないのは進み具合の表示 (status / think / activity / auto_recall /
 #: streaming_thinking / streaming_discard / metabolism / user_message_id / ping)。
-#: 考えている様子だけ出して黙って終わるのは、ユーザーから見れば無言だから。
+#: 考えている様子だけを出して応答せずに終わるのは、ユーザーから見れば無言だから。
 #: 確認待ちのダイアログ (permission_request 等) は、ストリームが閉じても画面に
 #: 操作が残るので「届いた」に数える。
 #:
@@ -53,9 +53,9 @@ except ImportError:
 #: 本文が出た回は ``streaming_chunk`` が先に来ているので、取りこぼしはない。
 #: 設計: docs/issues/user_utterance_path_failure_inventory.md
 #:
-#: ⚠️ フロントの読み手が同じ集合の鏡を持つ (frontend/src/app/page.tsx の
+#: ⚠️ フロントエンドの読み手にも同じ集合のミラー定義がある (frontend/src/app/page.tsx の
 #: ``SERVER_OUTCOME_EVENT_TYPES`` — 「結果ゼロの正常終了」を切断と判定する
-#: ため)。この集合を変えるときは、鏡も同じコミットで揃えること。
+#: ため)。この集合を変えるときは、ミラー定義も同じコミットで揃えること。
 _OUTCOME_EVENT_TYPES = frozenset({
     "say",
     "streaming_chunk",
@@ -212,7 +212,6 @@ class RuntimeService(
         self._register_with_sds = manager._register_with_sds
         self._update_cities_from_sds = manager._update_cities_from_sds
         self._load_cities_from_db = manager._load_cities_from_db
-        self.conversation_managers = manager.conversation_managers
         self.occupancy_manager = manager.occupancy_manager
         self._gateway_memory_transfers = manager._gateway_memory_transfers
         self._gateway_memory_active_persona = manager._gateway_memory_active_persona
@@ -733,7 +732,7 @@ class RuntimeService(
             }, ensure_ascii=False) + "\n"
             return
         # 分離監査 P1-3 (W7 柱5) の多層防御: HTTP 層 (/chat/send) と同じ現在地
-        # 照合。HTTP を通らない呼び出し元が別 Building へ発言を配送する経路も塞ぐ。
+        # 照合。HTTP を通らない呼び出し元が別 Building へ発言を送信する経路も塞ぐ。
         if building_id != self.state.user_current_building_id:
             logging.warning(
                 "[runtime] refusing utterance to non-current building %s "
@@ -772,9 +771,9 @@ class RuntimeService(
         self.manager._active_stop_events[building_id] = stop_event
 
         # 「ユーザーに何かが届いたか」の記録。失敗の入口を一つずつ塞ぐのではなく、
-        # **結果を作る場所で一度だけ検査する** — 入口を数え切る守り方は必ず漏れる
-        # (応答者ゼロ・握り潰された例外・早期 return が、どれも同じ「無言」に
-        # 落ちていた)。設計: docs/issues/user_utterance_path_failure_inventory.md
+        # **結果を作る場所で一度だけ検査する** — 失敗箇所を個別に防ぐやり方は必ず漏れる
+        # (応答者ゼロ・無視された例外・早期 return が、どれも同じ「無応答」に
+        # なっていた)。設計: docs/issues/user_utterance_path_failure_inventory.md
         outcome_seen: Dict[str, Any] = {"value": False, "pending": {}}
 
         def _enrich_event(event):
@@ -951,9 +950,9 @@ class RuntimeService(
                     })
             finally:
                 # 出口 3: 発言は受け取ったのに、何ひとつ画面へ出ないまま終わる回を
-                # ここで捕まえる。上のどの経路を通っても (応答者ゼロ / 早期 return /
-                # 握り潰された失敗 / 例外) 最後は必ずここへ来るので、検査は一箇所で
-                # 足りる。理由が言えないときも「起きたこと」だけは必ず伝える。
+                # ここで捕捉する。上のどの経路を通っても (応答者ゼロ / 早期 return /
+                # 無視された失敗 / 例外) 最後は必ずここへ来るので、検査は一箇所で
+                # 足りる。原因を特定できないときも「起きたこと」だけは必ず伝える。
                 if not _outcome_reached(outcome_seen) and not stop_event.is_set():
                     logging.warning(
                         "[runtime] the utterance was accepted but nothing reached the "
@@ -1022,7 +1021,7 @@ class RuntimeService(
     # ------------------------------------------------------------------
     # やり直しと続き — ユーザーの一押しから起こす生成
     #
-    # 追加の推論はすべてボタンの後ろに置く (2026-08-25 まはー裁定)。この二つの
+    # 追加の推論はすべてボタンの後ろに置く (2026-08-25 まはーの設計決定)。この二つの
     # 口はどちらも「発言はもう履歴にある」前提で、**応答だけ**を起こす。だから
     # ユーザーの発言を作り直したり、二重に保存したりしない。
     # 設計: docs/issues/user_utterance_path_failure_inventory.md
@@ -1035,10 +1034,10 @@ class RuntimeService(
 
         戻り値は ``(件, 理由)`` で、理由は ``"found"`` / ``"not_found"`` /
         ``"unavailable"`` の三択。**「記録に無い」と「履歴を読めなかった」を
-        同じ値に潰さない** — 読めなかった回に「記録に残っていません。もう一度
+        同じ値として同一視しない** — 読めなかった回に「記録に残っていません。もう一度
         送ってください」と案内すると、ユーザーが送り直して同じ発言が二度載る。
-        それを防ぐのが「再送」の口の存在理由なので、潰すと裏口から破ることに
-        なる。兄弟の ``withdraw_building_message_in_db`` は最初からこの区別を
+        それを防ぐのが「再送」経路の存在理由なので、同一視すると設計意図を裏口から
+        破ることになる。対になる ``withdraw_building_message_in_db`` は最初からこの区別を
         持っており (``"unavailable"``)、こちらだけが持っていなかった。
         """
         try:
@@ -1060,24 +1059,24 @@ class RuntimeService(
         on_saved: Optional[Any] = None,
         pre_generation_check: Optional[Any] = None,
     ) -> Iterator[str]:
-        """1 体のペルソナの Pulse を起こし、その NDJSON イベントを流す。
+        """1 体のペルソナの Pulse を起動し、その NDJSON イベントを流す。
 
-        ``handle_user_input_stream`` と同じ器 (キュー + ワーカー + 出口 3 の検査)
+        ``handle_user_input_stream`` と同じ構成 (キュー + ワーカー + 出口 3 の検査)
         を使うが、**ユーザー発言の永続化は行わない** — 発言はもう履歴にあるので、
         ここでもう一度書くと同じ発言が二度載る。
 
         ``spoke`` を渡すと、**この呼び出しが起こした Pulse** の発言が世界に
         保存されたとき (保存完了イベントを見たとき) だけ ``spoke["value"]`` が
-        ``True`` になる。数えるのは Pulse へ直接渡した口に届いた信号だけ —
+        ``True`` になる。数えるのは Pulse へ直接渡したコールバック経路に届いたイベントだけ —
         同じ関数は ``_active_sse_callbacks`` にも登録され、そちらには**別の
         Pulse** (会話開始の main_line 等) のイベントも流れ込むので、そこで
         数えると別試行の保存で状態が進む。呼び出し元が「走らせた」と「発言が
-        保存された」を取り違えないための報告口で、``outcome_seen`` とは別物 —
-        あちらは画面の問いで、エラー通知も「出口が塞がっていない」として数える。
+        保存された」を取り違えないための通知フラグで、``outcome_seen`` とは別物 —
+        あちらは画面表示の判定用で、エラー通知も「何らかの出力があった」として数える。
 
-        ``on_saved`` を渡すと、Pulse が終わった時点で保存の信号を見ていた場合に
-        **ワーカースレッドで** 1 回呼ぶ。読み手 (この generator の消費者) が
-        切断していても呼ばれる — 「保存成功が確定した側」に権威を置くための口
+        ``on_saved`` を渡すと、Pulse が終わった時点で保存完了イベントを見ていた場合に
+        **ワーカースレッドで** 1 回呼ぶ。受信側 (この generator の消費者) が
+        切断していても呼ばれる — 「保存成功が確定した側」を正とするための呼び出し口
         (docs/issues/archive/stream_completion_is_not_proof_of_persistence.md)。
 
         ``pre_generation_check`` は生成の開始前に Beat ロックの内側で走る
@@ -1187,7 +1186,7 @@ class RuntimeService(
             # SAIVerse のペルソナはブラウザが開いているかどうかと無関係に生きて
             # いる — 自律行動もするし、時刻から発言も起こす。画面を閉じたことを
             # 理由に認知を打ち切ると、ユーザーの発言だけが残って返事が生まれない
-            # 状態を**こちらから作る**ことになる。この issue がずっと潰してきた
+            # 状態を**こちらから作る**ことになる。この issue がずっと解消してきた
             # 「無言で終わる」そのもの。
             #
             # さらに止める手段 (``cancel_active_generation``) は建物にいる全員の
@@ -1247,8 +1246,8 @@ class RuntimeService(
         # 印を降ろす権威は**保存成功が確定した側** (Pulse を走らせたワーカー
         # スレッド) に置く。読み手 (この generator の消費者 = ブラウザ) の
         # finally に置くと、読み手が切断した後に保存の信号が届いた回に印が
-        # 永久に残り、次の一押しで二つ目の続きが生まれる (Codex #4 — この束が
-        # 塞ごうとした穴そのもの)。照合は二重: (1) 信号はこの呼び出しが起こした
+        # 永久に残り、次の一押しで二つ目の続きが生まれる (Codex #4 — この一連の修正が
+        # 解消しようとした仕様の抜け漏れそのもの)。照合は二重: (1) 信号はこの呼び出しが起こした
         # Pulse の直通の口でだけ数える (別試行の信号では降ろさない —
         # _stream_persona_pulse の spoke 参照)、(2) 降ろす対象はこの閉包が
         # 束縛した元の発言 (message_id) だけ。
@@ -1265,7 +1264,7 @@ class RuntimeService(
 
         spoke: Dict[str, bool] = {"value": False}
         # 入力は空で良い。会話用 Playbook の LLM ノードは user_input を読まず、
-        # 中断の文脈は建物ログの通告「(ここで発言が中断されました)」が担う
+        # 中断のコンテキストは建物ログの通告「(ここで発言が中断されました)」が担う
         # (docs/issues/archive/continue_instruction_is_dead_code.md)。
         yield from self._stream_persona_pulse(
             building_id, persona, "", spoke=spoke,
@@ -1274,7 +1273,7 @@ class RuntimeService(
         # 保存の信号が来なかった回は印が残る (ボタンが出続ける側)。続きが
         # 一言も生まれなかった回 (LLM エラー等) と、保存が失敗した回がそこに
         # 落ちる。降ろしてしまうとボタンが消え、二度目は ``not_interrupted``
-        # の関所に「この発言は途中で終わっていないため、続きはありません」で
+        # の検証処理に「この発言は途中で終わっていないため、続きはありません」で
         # 拒まれる — 途中で終わっているのに、そう言うことになる。
 
     def retry_user_message_stream(self, message_id: str) -> Iterator[str]:
@@ -1307,7 +1306,7 @@ class RuntimeService(
             return
         if target is None or target.get("role") != "user":
             # 発言が残っていない = 出口 4。手元の文をそのまま送り直せばよいので、
-            # フロントは入力欄への差し戻しへ倒す。
+            # フロントは入力欄への差し戻しにフォールバックする。
             yield json.dumps({
                 "type": "error",
                 "error_code": "message_not_found",
@@ -1326,15 +1325,15 @@ class RuntimeService(
             }, ensure_ascii=False) + "\n"
             return
 
-        # 生成の開始直前の再検査 (Codex #5a)。API route の門番から生成の開始
+        # 生成の開始直前の再検査 (Codex #5a)。API route の事前チェックから生成の開始
         # までの間に、別の生成が応答を保存し終えている競合の窓がある。生成を
-        # 直列化している既存の排他 = Beat ロック (sea/beat_gate.py、persona 単位)
+        # 排他制御 (直列実行) している既存の機構 = Beat ロック (sea/beat_gate.py、persona 単位)
         # の内側 — run_meta_user がロックを取った直後・副作用ゼロの地点 — で
         # 同じ共有判定をもう一度引き、後続の assistant 発言が既に居たら Pulse を
         # 開始せず正直なイベントを流す。新しい claim/lock は作らない。
         # 判定不能 (unavailable) は通さない (fail-closed) — 共有判定の docstring
         # のとおり、読めなかった回に「応答なし」と断定すると、既に答えた発言へ
-        # もう一度応答を起こす扉が開く。
+        # もう一度応答を起こす原因になる。
         def _refuse_if_already_replied() -> Optional[Dict[str, Any]]:
             from database.building_messages import assistant_reply_exists_after
             lookup, has_reply = assistant_reply_exists_after(
@@ -1349,7 +1348,7 @@ class RuntimeService(
                     "content": "この発言の後に既にペルソナの発言があります。",
                 }
             if lookup == "not_found":
-                # 門番を通った後に発言が消えた (取り下げ等)。無い発言への応答は
+                # 事前チェックを通った後に発言が消えた (取り下げ等)。無い発言への応答は
                 # 起こさない。
                 return {
                     "type": "error",
@@ -1373,7 +1372,7 @@ class RuntimeService(
         """まだ誰も読んでいない自分の発言を取り下げ、本文を手元へ返す。
 
         取り消せるかどうかは好みでは決まらず、**ペルソナがもう読んだか**で決まる
-        (2026-08-25 まはー裁定)。読まれた後に消すと、ペルソナは「聞いた覚えが
+        (2026-08-25 まはーの設計決定)。読まれた後に消すと、ペルソナは「聞いた覚えが
         あるのに記録が無い」状態になり、無言で消えるより悪い。
         """
         building_id = self.state.user_current_building_id
@@ -1390,7 +1389,7 @@ class RuntimeService(
             session_factory, building_id, str(message_id),
         )
         if withdrawn:
-            # メモリ内の建物履歴からも落とす (DB だけ消すと、再読込まで画面に残る)。
+            # メモリ内の建物履歴からも削除する (DB だけ消すと、再読込まで画面に残る)。
             try:
                 history = self.building_histories.get(building_id)
                 if isinstance(history, list):
@@ -1448,28 +1447,6 @@ class RuntimeService(
             except Exception:
                 logging.exception("preview_context failed for persona %s", persona.persona_id)
         return results
-
-    def start_autonomous_conversations(self) -> None:
-        if self.state.autonomous_conversation_running:
-            logging.warning("Autonomous conversations are already running.")
-            return
-
-        logging.info("Starting all autonomous conversation managers...")
-        for manager in self.conversation_managers.values():
-            manager.start()
-        self.state.autonomous_conversation_running = True
-        logging.info("All autonomous conversation managers have been started.")
-
-    def stop_autonomous_conversations(self) -> None:
-        if not self.state.autonomous_conversation_running:
-            logging.warning("Autonomous conversations are not running.")
-            return
-
-        logging.info("Stopping all autonomous conversation managers...")
-        for manager in self.conversation_managers.values():
-            manager.stop()
-        self.state.autonomous_conversation_running = False
-        logging.info("All autonomous conversation managers have been stopped.")
 
     def execute_tool(
         self, tool_id: int, persona_id: str, arguments: Dict[str, Any]

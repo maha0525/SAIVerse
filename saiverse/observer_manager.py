@@ -86,7 +86,7 @@ def city_fixture_ids(db: Session, city_id: int):
 def delete_fixture_dependent_rows(db: Session, fixture_id: str) -> List[str]:
     """設置物 1 つにぶら下がる行を、渡されたセッションの中で消す (設置物の行自体は消さない)。
 
-    道連れの対象 (fixture.FIXTURE_ID を参照する全テーブル):
+    連動削除の対象 (fixture.FIXTURE_ID を参照する全テーブル):
     - observer_config (同じ FIXTURE_ID) と、その子の observer_metrics
       (OBSERVER_ID で紐づく)
     - feed_subscription (同じ FIXTURE_ID) と、その子の feed_item /
@@ -233,7 +233,7 @@ def update_fixture_state_keys(
     """Fixture.STATE_JSON の指定キーだけを DB 側で原子的に更新する。
 
     SQLite JSON1 の json_set による単文 UPDATE:
-    ``STATE_JSON = json_set(<現在値 or '{}'>, '$."key1"', json(?), ...)``。
+    ``STATE_JSON = json_set(<現在値 or '{}'>, '$.\"key1\"', json(?), ...)``。
     他のキーは UPDATE 文自身が現在値から引き継ぐため、プロセス内外のどの
     並走書き込みとも「古いスナップショットで他キーを消す」事故が構造的に
     起きない。既存値が NULL / 壊れた JSON / オブジェクト以外なら '{}' を
@@ -241,13 +241,13 @@ def update_fixture_state_keys(
 
     Args:
         db: 呼び出し側の session。**commit はしない** — 同一 transaction に
-            他の書き込み (メトリクス行等) を相乗りさせられるように、commit は
+            他の書き込み (メトリクス行等) も同時に実行できるように、commit は
             呼び出し側の責任。
         criteria: 対象行を特定する filter 条件の並び (FIXTURE_ID 一致 +
             必要なら City 境界)。
         updates: ``{キー名: JSON 化可能な値}``。キー名は STATE_KEY_PATTERN を
-            満たすこと — 満たさなければ ValueError (json_set パス注入の関所。
-            外部由来の名前は呼び出し側が先に検証して落とす)。
+            満たすこと — 満たさなければ ValueError (json_set パス注入を防ぐ検証処理。
+            外部由来の名前は呼び出し側が先に検証して拒否する)。
         context: ValueError に載せる呼び出し元の説明。
 
     Returns:
@@ -325,7 +325,7 @@ class ObserverManager:
         保持経路 (state_json=None) は STATE_JSON 列に**触れない** UPDATE で
         実現する — 旧実装の「既存値を読んで書き戻す」だと read-modify-write
         になり、読みと書きの間の他者の更新 (キー単位の json_set — 冒頭の
-        コメント参照) を古い値で潰す。書かないものは並走と衝突しない。
+        コメント参照) を古い値で上書きしてしまう。書かないものは並走と衝突しない。
         """
         db: Session = self.manager.SessionLocal()
         try:
@@ -403,7 +403,7 @@ class ObserverManager:
         """設置物の名前・説明文を更新する (None の欄は変更しない)。
 
         STATE_JSON には触れない — 複数の書き手がキー単位の json_set で共存
-        する列で、ここで丸ごと書くと他の書き手のキーを古い値で潰す
+        する列で、ここで丸ごと書くと他の書き手のキーを古い値で上書きしてしまう
         (create_fixture の docstring 参照)。UPDATE 文は NAME / DESCRIPTION
         だけを SET する。
 
@@ -466,13 +466,13 @@ class ObserverManager:
             db.close()
 
     def delete_fixture(self, fixture_id: str) -> bool:
-        """設置物を削除する。その設置物に属する行もすべて道連れにする。
+        """設置物を削除する。その設置物に属する行もすべて連動削除する。
 
-        道連れの対象と消し方は :func:`delete_fixture_dependent_rows` (建物の
+        連動削除の対象と消し方は :func:`delete_fixture_dependent_rows` (建物の
         削除と共有する一つの実装)。
 
         City 所有権境界の条件は本体 (fixture 行) の DELETE 文自身が運ぶ。
-        道連れは本体の DELETE が行を消せた場合だけ、同一 transaction 内で
+        連動削除は本体の DELETE が行を消せた場合だけ、同一 transaction 内で
         行う — 先に子を消すと、本体が 0 行 (別 City / 不在) だったとき所有して
         いない設置物の子だけが消える (feed_manager.remove_subscription と
         同じ順序の理由)。本体を子より先に消しても、この DB は
@@ -594,7 +594,7 @@ class ObserverManager:
         if recorded_at is None:
             recorded_at = datetime.now(timezone.utc)
 
-        # metric 名の関所: metric 名は STATE_JSON のトップレベルキー = json_set
+        # metric 名の検証処理: metric 名は STATE_JSON のトップレベルキー = json_set
         # の JSON パスになるため、(1) 予約キー (feed_stand 等 — 他の書き手の
         # 領域。RESERVED_STATE_KEYS のコメント参照) と (2) パスに安全に埋め
         # 込めない形 (英数字・_・- 以外を含む) は WARNING + skip で拒否する。
@@ -691,7 +691,7 @@ class ObserverManager:
                     # 書くと親の無い observer_metrics 行が残るので、この
                     # transaction ごと捨てる。この UPDATE は書き込み
                     # transaction の中で走るため、削除の commit と前後
-                    # どちらに並んでも判定が正しい (後なら削除側が道連れで
+                    # どちらに並んでも判定が正しい (後なら削除側が連動削除で
                     # 消す)。
                     db.rollback()
                     LOGGER.warning(

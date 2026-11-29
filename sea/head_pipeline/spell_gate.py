@@ -40,7 +40,7 @@ def resolve_spell_enabled(ctx: Any) -> bool:
     """``ctx`` (LineHeadInput) のペルソナでスペル機構が有効か。
 
     manager / persona_id が無い、DB を引けない、行が無い — どの場合も False
-    (= スペル前提の文章を出さない側) に倒す。元は
+    (= スペル前提の文章を出さない側) にフォールバックする。元は
     ``SpellListSection._resolve_enabled`` にあった実装。
     """
     return resolve_spell_enabled_for(
@@ -60,9 +60,9 @@ def resolve_spell_enabled_for(manager: Any, persona_id: Optional[str]) -> bool:
     if not session_factory:
         return False
     # セッションを作るところも try の中に入れる。ここで例外が漏れると、この関数を
-    # 頭で呼ぶ側 (get_system_prompt など) のプロンプト取得そのものが落ちる —
-    # 「DB を引けないときは False に倒す」という約束は、セッションが作れない場合も
-    # 含む。
+    # 冒頭で呼ぶ側 (get_system_prompt など) のプロンプト取得そのものが失敗する —
+    # 「DB を引けないときは False にフォールバックする」という仕様は、セッションが
+    # 作れない場合も含む。
     db = None
     try:
         db = session_factory()
@@ -127,13 +127,13 @@ def apply_spell_markers(
     """条件ブロックを解決する (両方向)。
 
     - ``{if_spell_enabled}`` … ``{end_if_spell_enabled}``:
-      有効時はマーカー行だけ取り除いて中身を残し、無効時はブロックごと落とす。
+      有効時はマーカー行だけ取り除いて中身を残し、無効時はブロックごと削除する。
     - ``{if_spell_disabled}`` … ``{end_if_spell_disabled}``: その逆。
-    - マーカーを 1 つも含まないテンプレート (ユーザー上書き) は素通し
+    - マーカーを 1 つも含まないテンプレート (ユーザー上書き) はそのまま通す
       — 文字列として一切変わらない。
     - **fail-safe**: 対応が取れないマーカー (閉じ忘れ・閉じだけ・入れ子・交差) を
-      見つけたら、中身は全部残してマーカー行だけを落とし、警告を出す。人格を担う
-      文章をテンプレートの書き損じで黙って落とさないため
+      見つけたら、中身は全部残してマーカー行だけを取り除き、警告を出す。人格を担う
+      文章をテンプレートの書き損じで警告なしに削除しないため
       (docs/intent/spell_disabled_mode.md §4-4)。
     - マーカー行の見分けは :func:`_marker_of` に一本化してある — 先頭行に UTF-8
       BOM が付いたテンプレートでもマーカーとして働く。本文行は BOM も含めて
@@ -141,7 +141,7 @@ def apply_spell_markers(
 
     有効側の展開結果は「テンプレートからマーカー行と無効側ブロックを取り除いた
     もの」と厳密に一致する — これが「スペル有効のペルソナのプロンプトは 1 バイトも
-    変わらない」不変条件の実装側の姿 (同 §4-2)。
+    変わらない」不変条件を実装上で満たす形 (同 §4-2)。
     """
     if not any(marker in template for marker in _ALL_MARKERS):
         return template

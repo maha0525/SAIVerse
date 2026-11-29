@@ -19,7 +19,7 @@
 
 ### Fragment の生成タイミング（検証済）
 
-Fragment は単独では生成されない。**[Metabolism](metabolism.md) 発火時に `ArasujiGenerator` が [Chronicle](chronicle.md) を生成する各バッチで、`batch_callback` として `entity_extractor` が相乗りして Fragment を生成する**。
+Fragment は単独では生成されない。**[Metabolism](metabolism.md) 発火時に `ArasujiGenerator` が [Chronicle](chronicle.md) を生成する各バッチで、`batch_callback` として `entity_extractor` が同時実行され、Fragment を生成する**。
 
 > これが「Chronicle 二重パイプライン統合」の実体。**記憶の「圧縮（Chronicle）」と「知識化（Fragment）」は Metabolism という同じ節目で連動する。**
 
@@ -43,7 +43,7 @@ v0.2.x までは、抽出した知識をページ本文（`content`）へ `## YY
 - 抽出: `sai_memory/memory/entity_extractor.py`
 - ストレージ/コア: `sai_memory/memopedia/storage.py` / `core.py` / `generator.py`
 - テーブル: `memopedia_*`（pages / fragments 等）
-- 生成の相乗り: `ArasujiGenerator.batch_callback`（`sai_memory/arasuji/generator.py`）
+- 生成の同時実行: `ArasujiGenerator.batch_callback`（`sai_memory/arasuji/generator.py`）
 
 ## 関連概念
 

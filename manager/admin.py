@@ -54,8 +54,8 @@ class _Unset:
     City / Building などの更新は複数の画面から同じ 1 本の経路へ来る。新しい設定を
     知らない画面が項目ごと送らないのと、知っている画面が「空欄にした」と
     して null を送るのは意味が違う — 前者は触らない、後者は上書きを外す。
-    既定引数を None にするとこの二つが潰れて、古い画面で保存するたびに
-    新しい設定が黙って消える。
+    既定引数を None にするとこの二つが同一視されて、古い画面で保存するたびに
+    新しい設定がサイレントに消える。
     """
 
     __slots__ = ()
@@ -150,7 +150,7 @@ def _delete_bag_contents_rows(db, bag_id: str) -> List[str]:
 
 
 #: 建物を消すとき、中に直接置かれていたアイテムをどうするか
-#: (docs/issues/building_delete_leaves_contents.md の裁定 D)。
+#: (docs/issues/building_delete_leaves_contents.md の設計決定 D)。
 #: keep = どこにも置かれていない状態で残す (既定) / delete = 入れ物の中身ごと消す。
 BUILDING_ITEM_POLICIES = ("keep", "delete")
 
@@ -217,7 +217,6 @@ class AdminService(BlueprintMixin, HistoryMixin, PersonaMixin):
         self._on_persona_registered = manager._on_persona_registered
         self.startup_warnings = manager.startup_warnings
         self.occupancy_manager = manager.occupancy_manager
-        self.conversation_managers = manager.conversation_managers
         self._save_building_histories = manager._save_building_histories
         self._save_modified_buildings = manager._save_modified_buildings
         self._update_timezone_cache = manager._update_timezone_cache
@@ -567,7 +566,7 @@ class AdminService(BlueprintMixin, HistoryMixin, PersonaMixin):
                     )
 
             # 利用者が選んだ ID (手で付けた ID・名前から作った ID) が使えなければ、
-            # 連番で黙って別の ID にせず、理由を返す。
+            # 連番でサイレントに別の ID へ変更せず、理由を返す。
             reason = ids.unusable_reason(building_id)
             if reason is not None:
                 return ids.error(building_id, reason)
@@ -650,7 +649,7 @@ class AdminService(BlueprintMixin, HistoryMixin, PersonaMixin):
     def delete_building(self, building_id: str, item_policy: str = "keep") -> str:
         """建物を消す。中の設置物は必ず、アイテムは ``item_policy`` に従って片付ける。
 
-        docs/issues/building_delete_leaves_contents.md の裁定:
+        docs/issues/building_delete_leaves_contents.md の設計決定:
 
         - 設置物 (と、ぶら下がる観測設定・観測値・フィード購読・記事・既読
           カーソル・スタンドの配信設定) は建物と一緒に消す。
@@ -883,9 +882,9 @@ class AdminService(BlueprintMixin, HistoryMixin, PersonaMixin):
 
             # 分離監査 P1-7 (W7 柱5): City は通常更新では immutable。
             # City 変更は User.CURRENT_BUILDINGID / Region 所属 / private room /
-            # tool・item link の全参照を検査・一括移送する専用 migration の領分で、
-            # multi-city 凍結中は提供しない (凍結解除時に監査の修正方針を正典と
-            # して設計する)。
+            # tool・item link の全参照を検査・一括移送する専用 migration の責務であり、
+            # multi-city 凍結中は提供しない (凍結解除時に監査の修正方針を基準仕様
+            # として設計する)。
             if building.CITYID != city_id:
                 return (
                     f"Error: The city of '{building.BUILDINGNAME}' cannot be "
@@ -1074,10 +1073,10 @@ class AdminService(BlueprintMixin, HistoryMixin, PersonaMixin):
                     )
                 entrance_id = entrance_id_for(region_id)
                 # ここへ来る衝突は「名前から導いた ID」か「カスタム ID」の場合。
-                # どちらもユーザーが選んだものなので、連番で黙って別 ID にせず
+                # どちらもユーザーが選んだものなので、連番でサイレントに別 ID へ変更せず
                 # エラーで返す (上の予約は、機械が選ぶ連番候補にだけ効く)。
                 # 入口の ID は Region ID から決まる (delete_region はこの形で
-                # 自動生成の入口かを判定する) ので、別の ID に逃がすこともできない。
+                # 自動生成の入口かを判定する) ので、別の ID へ振り替えることもできない。
                 reason = building_ids.unusable_reason(entrance_id)
                 if reason is not None:
                     return building_ids.error(entrance_id, reason)
@@ -1621,9 +1620,6 @@ class AdminService(BlueprintMixin, HistoryMixin, PersonaMixin):
                 "IS_DISPATCHED": ai.IS_DISPATCHED,
                 "DEFAULT_MODEL": ai.DEFAULT_MODEL,
                 "LIGHTWEIGHT_MODEL": ai.LIGHTWEIGHT_MODEL,
-                "VISION_MODEL": ai.VISION_MODEL,
-                "AUDIO_MODEL": ai.AUDIO_MODEL,
-                "VIDEO_MODEL": ai.VIDEO_MODEL,
                 "MEMORY_WEAVE_MODEL": ai.MEMORY_WEAVE_MODEL,
                 "REFLEX_JUDGMENT_MODEL": ai.REFLEX_JUDGMENT_MODEL,
                 "AUTONOMY_ENABLED": ai.AUTONOMY_ENABLED,
@@ -1702,14 +1698,11 @@ class AdminService(BlueprintMixin, HistoryMixin, PersonaMixin):
         avatar_upload: Optional[str],
         appearance_image_path: Optional[str] = None,
         # モデル欄の既定は UNSET (= 送られてこなかった欄は触らない)。None を既定に
-        # すると「知らない画面が項目ごと送らない」と「空欄にして外す」が潰れて、
-        # ワールドエディタの保存が設定モーダルの個別モデルを黙って消す (経緯:
+        # すると「知らない画面が項目ごと送らない」と「空欄にして外す」が同一視されて、
+        # ワールドエディタの保存が設定モーダルの個別モデルをサイレントに消す (経緯:
         # docs/issues/archive/world_editor_save_wipes_persona_model_overrides.md)。
-        # 入口が現在値を読んで詰め直す形は、読みと書きの間の並行保存を古い値で
-        # 巻き戻すので採らない — 印の解決は下の錠と refresh の後で行う。
-        vision_model: Any = UNSET,
-        audio_model: Any = UNSET,
-        video_model: Any = UNSET,
+        # 入力受付側で現在値を読んで補完する方式は、読み取りと書き込みの間の並行保存を
+        # 古い値で巻き戻すので採らない — 印の解決は以下のロック取得と refresh の後で行う。
         memory_weave_model: Any = UNSET,
         reflex_judgment_model: Any = UNSET,
         chronicle_enabled: Optional[bool] = None,
@@ -1832,12 +1825,6 @@ class AdminService(BlueprintMixin, HistoryMixin, PersonaMixin):
                     default_model = ai.DEFAULT_MODEL
                 if lightweight_model is UNSET:
                     lightweight_model = ai.LIGHTWEIGHT_MODEL
-                if vision_model is UNSET:
-                    vision_model = ai.VISION_MODEL
-                if audio_model is UNSET:
-                    audio_model = ai.AUDIO_MODEL
-                if video_model is UNSET:
-                    video_model = ai.VIDEO_MODEL
                 if memory_weave_model is UNSET:
                     memory_weave_model = ai.MEMORY_WEAVE_MODEL
                 if reflex_judgment_model is UNSET:
@@ -1870,9 +1857,6 @@ class AdminService(BlueprintMixin, HistoryMixin, PersonaMixin):
                 ai.HOME_CITYID = home_city_id
                 ai.DEFAULT_MODEL = default_model or None
                 ai.LIGHTWEIGHT_MODEL = lightweight_model or None
-                ai.VISION_MODEL = vision_model or None
-                ai.AUDIO_MODEL = audio_model or None
-                ai.VIDEO_MODEL = video_model or None
                 ai.MEMORY_WEAVE_MODEL = memory_weave_model or None
                 ai.REFLEX_JUDGMENT_MODEL = reflex_judgment_model or None
                 ai.AVATAR_IMAGE = avatar_value
@@ -1904,7 +1888,7 @@ class AdminService(BlueprintMixin, HistoryMixin, PersonaMixin):
                         ai.CORE_MEMORY_CHAR_BUDGET = int(core_memory_char_budget)
                     else:
                         ai.CORE_MEMORY_CHAR_BUDGET = None
-                # Update Chronicle 帯の読み込み文字数 (2026-09-01)。コア記憶と同じ流儀で
+                # Update Chronicle 領域の読み込み文字数 (2026-09-01)。コア記憶と同じ流儀で
                 # 0 / 負値は NULL に倒し、既定 (env → 20,000 字) の運用へ戻す。
                 if chronicle_char_budget is not None:
                     if chronicle_char_budget > 0:
@@ -1967,9 +1951,6 @@ class AdminService(BlueprintMixin, HistoryMixin, PersonaMixin):
                     persona.autonomy_enabled = autonomy_now
                     if language is not None:
                         persona.language = ai.LANGUAGE
-                    persona.vision_model = vision_model
-                    persona.audio_model = audio_model
-                    persona.video_model = video_model
 
                     # 話す標準モデル・軽量モデル・Memory Weave モデルは、いま保存した
                     # DB 行から決め方の一か所で決め直して当てはめる (値の書き換えと
@@ -1981,10 +1962,10 @@ class AdminService(BlueprintMixin, HistoryMixin, PersonaMixin):
 
             # スペル不使用モードの切り替えは、保存した時点で head へ届ける
             # (docs/intent/spell_disabled_mode.md §4-2)。設定のロックの**外**で、
-            # モデルの当てはめが済んだ**後**に発火する (敵対レビュー 2026-09-14):
+            # モデルの当てはめが済んだ**後**に発火する (厳密レビュー 2026-09-14):
             #  - 同じ保存でモデルも変えた場合、当てはめの前だと発火の宛先が旧モデルに
             #    なり、新モデルの head に旧モードの説明が残ってしまう。
-            #  - 撮り直しは複数 Section の DB / ファイル読みを同期で行うので、ロックの
+            #  - head の再取得は複数 Section の DB / ファイル読みを同期で行うので、ロックの
             #    中でやると他のスレッドのモデル設定の操作を待たせる。
             if spell_toggle_pending:
                 spell_toggle_pending = False
@@ -2016,7 +1997,7 @@ class AdminService(BlueprintMixin, HistoryMixin, PersonaMixin):
                         ai_id, exc_info=True,
                     )
 
-            # 記憶の整理の見張りは「前回と同じ状態なら結果も同じ」で素通しする。Memory
+            # 記憶の整理の定期監視ワーカー (cold_precompaction) は「前回と同じ状態なら結果も同じ」で素通しする。Memory
             # Weave モデルを選び直しても会話が動くまで整理が再試行されないと
             # 「再起動しなくても」が偽になるので、記録を捨てる (読み込んでいないペルソナの
             # 保存も含めて)。
@@ -2045,12 +2026,12 @@ class AdminService(BlueprintMixin, HistoryMixin, PersonaMixin):
                     ai_id, exc_info=True,
                 )
             logging.error("Failed to update AI '%s': %s", ai_id, exc, exc_info=True)
-            # commit の後で転んだ回でも、DB のモード変更はもう確定している。この経路
-            # では当てはめが失敗した = モデルは変わっていないので、いまの
-            # persona.model が正しい宛先。ここで発火を落とすと、同じ値を保存し直しても
-            # 「値が変わっていない」ので再発火せず、次の記憶整理まで旧いプロンプトが
-            # 残り続ける。commit より前の例外では DB が巻き戻るので発火しない。
-            # 通常経路で届け済みなら pending は下りているので、二重には発火しない。
+            # commit の後で例外が発生した場合でも、DB のモード変更はもう確定している。この経路
+            # ではモデル適用が失敗した = モデルは変わっていないので、いまの
+            # persona.model が正しい適用先。ここで発火をスキップすると、同じ値を保存し直しても
+            # 「値が変わっていない」ので再発火せず、次の記憶整理まで古いプロンプトが
+            # 残り続ける。commit より前の例外では DB がロールバックされるので発火しない。
+            # 通常経路で適用済みなら pending フラグは解除されているので、二重には発火しない。
             if committed and spell_toggle_pending and persona is not None:
                 self._deliver_spell_toggle(ai_id, persona)
             return f"Error: {exc}"

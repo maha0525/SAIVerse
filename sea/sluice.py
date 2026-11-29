@@ -1,26 +1,26 @@
-"""sluice (スルース) — 押し出される記憶が必ず通る採取の関所。
+"""Sluice (記憶抽出) — 押し出される記憶が必ず通る抽出のチェックポイント。
 
-Metabolism の eviction 直前、メインラインの温まった prefix (head + 履歴) に注入
-プロンプトを 1 手足し、structured output で「退場前に記録すべきもの」を返させる。
+Metabolism の eviction 直前、メインラインのキャッシュ有効期限内の prefix (head + 履歴) に注入
+プロンプトを 1 手足し、structured output で「古い会話の圧縮 (eviction) 前に記録すべきもの」を返させる。
 決定は本人 (ペルソナ)、複製・書き込みはシステム側の決定論。
 
-採取する器は三つ (autonomous_behavior_v3.md §13.3 / §13.6):
+抽出する種別は三つ (autonomous_behavior_v3.md §13.3 / §13.6):
 
 - コア記憶 (core_adds / core_updates / core_removes) — 恒常知識
 - 手帳メモ (want_memos / did_memos) — アクティビティへの日付つき一行
 - 約束 (promise_adds / promise_updates) — タスク帳への追加 / 変更
 
-旧名 gold_panning (砂金採り) から 2026-08-19 に世代交代した。名前の変化は性質の
-変化を運ぶ: 手作業の一掬いから「全ての水が通る構造物」へ — スルースが失敗したら
-退場は止まり (あらすじ生成の失敗と同格)、次の Metabolism 機会に再試行される。
-「全ての経験が、退場の前に必ず一度、ペルソナ本人の目による構造化出力での解釈・
-記録を通る」ことの保証がこのゲートの価値 (§13.3)。
+旧名 gold_panning から 2026-08-19 に Sluice へ移行した。名前の変更は性質の
+変化を表す: 任意の抽出から「全履歴が必ず通る検証処理」へ — Sluice が失敗したら
+古い会話の圧縮 (eviction) は止まり (あらすじ生成の失敗と同格)、次の Metabolism 機会に再試行される。
+「全ての経験が、古い会話の圧縮 (eviction) の前に必ず一度、ペルソナ本人の目による構造化出力での解釈・
+記録を通る」ことの保証がこのチェックポイントの価値 (§13.3)。
 
 不変条件 (docs/intent/gold_panning.md §5 — 機構の intent は旧名のまま残る):
-- キャッシュが熱い瞬間にのみ走る (defer-to-hot は SessionLifecycle 側)
-- スルース失敗 = 退場停止 (旧「失敗しても退場が進む」柔らかい格は §13.3 で廃止)
+- キャッシュ有効期限内の瞬間にのみ走る (defer-to-hot は SessionLifecycle 側)
+- Sluice 失敗 = 古い会話の圧縮 (eviction) 停止 (旧「失敗しても eviction が進む」仕様は §13.3 で廃止)
 - scene は参照コピーのみ (ペルソナに書き写させない)。照合失敗は明示
-- 「採取なし」が正規の応答。採取を促す圧はプロンプトに入れない
+- 「抽出なし」が正規の応答。抽出を促す誘導はプロンプトに入れない
 - モデルは (persona, default) 固定。lightweight へ切替えない
 """
 from __future__ import annotations
@@ -48,7 +48,7 @@ LOGGER = logging.getLogger(__name__)
 #: 旧世代 (gold_panning) 環境変数からの設定移行 (機械写し — コード API の互換
 #: シムではない)。優先順は 新キー > 旧キー > 既定。旧キーが効いたら非推奨
 #: WARNING をキーごとに一度だけ出す。目的は、旧 SAIVERSE_GOLD_PANNING_ENABLED=0
-#: で採取を止めていた環境が、改名後の更新で黙って採取 (課金) を再開する事故の
+#: で記憶抽出を止めていた環境が、改名後の更新で警告なしに抽出 (課金) を再開する事故の
 #: 防止。旧実装が読んでいたキーのうち今も生きているのは ENABLED / PENDING_CAP の
 #: 2 つで、いずれも同名置換 (SAIVERSE_GOLD_PANNING_* → SAIVERSE_SLUICE_*)。
 _LEGACY_ENV_WARNED: set = set()
@@ -102,16 +102,16 @@ def is_enabled() -> bool:
 
 
 def get_pending_cap() -> float:
-    """defer-to-hot 圧力弁の倍率 (high watermark の何倍で「コールドでも実行」に倒すか)。"""
+    """defer-to-hot 圧力弁の倍率 (high watermark の何倍で「コールドでも実行」へ切り替えるか)。"""
     return _env_float("SAIVERSE_SLUICE_PENDING_CAP", 1.5)
 
 
 def get_max_span_chars() -> int:
-    """一発のスルースの呼び出しに入れてよい担当範囲の上限 (字数)。
+    """1 回の Sluice (記憶抽出) 呼び出しに入れてよい担当範囲の上限 (字数)。
 
-    docs/intent/sluice_coverage_gaps.md 第一段 A: 担当範囲 (パンマーカーから
-    窓の末尾まで) がこの量を超えていたら、run_metabolism はスルースを走らせ
-    ない (飛ばした範囲を記録して退場は進める)。「入りきらない事態を復旧する」
+    docs/intent/sluice_coverage_gaps.md 第一段 A: 担当範囲 (処理済み位置マーカーから
+    窓の末尾まで) がこの量を超えていたら、run_metabolism は Sluice を走らせ
+    ない (飛ばした範囲を記録して古い会話の圧縮 (eviction) は進める)。「入りきらない事態を復旧する」
     のではなく「入りきる回だけ走らせる」 — 旧 §13.5-1 の後退方式の代替。
     """
     raw = _read_env_with_legacy("SAIVERSE_SLUICE_MAX_SPAN_CHARS")
@@ -165,7 +165,7 @@ def _parse_ref(raw: Any, pattern: re.Pattern) -> Optional[int]:
     """``core:N`` / ``act:N`` の文字列参照を番号へ解決する。不正は None。
 
     受け付けるのは**プロンプトに載せた語そのままの写し**だけ (前後の空白は
-    落とす)。数字だけ (``"2"``)、後ろに本文が続くもの
+    除去する)。数字だけ (``"2"``)、後ろに本文が続くもの
     (``"core:2reset core:2 …"``)、文字列ですらないものは None = 要素棄却の
     合図で、呼び出し側がその要素だけ捨てて結果行に残す。
     """
@@ -266,7 +266,7 @@ _RESPONSE_SCHEMA: Dict[str, Any] = {
         # 旧 `promises` (op 一本だけ必須) は型の規律 2 の違反形で、変更内容の
         # 無い update・参照欄 (UUID の丸写し) への本文の流れ込み・同じ update の
         # 反復が本番で出た。参照は一覧の位置の写し (promise:N) で受ける —
-        # `task:N` は参照文法の正典 (docs/intent/reference_addressing.md) で
+        # `task:N` は参照文法の基準仕様 (docs/intent/reference_addressing.md) で
         # 目的の木の short_id を指す別の語なので使わない。
         "promise_adds": {
             "type": "array",
@@ -318,7 +318,7 @@ _RESPONSE_SCHEMA: Dict[str, Any] = {
         },
     },
     # 全欄必須 (Codex 第七巡 修正 1): 「空」は明示的な空配列だけ。欄の省略を
-    # 「採取なし」へ丸めると、モデルが欄を出力しなかった回の採取が静かに失われ、
+    # 「抽出なし」と同一視すると、モデルが欄を出力しなかった回の抽出がサイレントに失われ、
     # ゲート (§13.3) が通ったことにされる。
     "required": [
         "reflection", "core_adds", "core_updates", "core_removes",
@@ -326,10 +326,10 @@ _RESPONSE_SCHEMA: Dict[str, Any] = {
     ],
 }
 
-#: スルースの LLM コールの出力上限。実測の応答は 195〜411 トークン
+#: Sluice (記憶抽出) の LLM コールの出力上限。実測の応答は 195〜411 トークン
 #: (docs/issues/sluice_structured_output_digit_loop.md の再現性実験) なので、
-#: 4,096 は正常な応答を切らない。目的は暴走したときの被害の頭打ち — 旧型の
-#: 本番失敗は 1 回あたり 79 秒・数万トークンを焼いていた。
+#: 4,096 は正常な応答を切らない。目的は暴走したときの消費を上限で止めること — 旧型の
+#: 本番失敗は 1 回あたり 79 秒・数万トークンを消費していた。
 _MAX_OUTPUT_TOKENS = 4096
 
 
@@ -338,8 +338,8 @@ _MAX_OUTPUT_TOKENS = 4096
 # ---------------------------------------------------------------------------
 #
 # docs/issues/sluice_skip_ignores_model_context.md: 固定の字数の上限
-# (:func:`get_max_span_chars`) は 429 (送信量の制限) を避ける役で、パンマーカー
-# から末尾までの字数しか見ていない。スルースが実際に送るのは、そのモデルに
+# (:func:`get_max_span_chars`) は 429 (送信量の制限) を避ける役で、処理済み位置マーカー
+# から末尾までの字数しか見ていない。Sluice (記憶抽出) が実際に送るのは、そのモデルに
 # 普段送っている会話の範囲まるごと (先頭の自己定義や部屋の様子を含む) と
 # 指示文なので、モデルを切り替えると「字数の判定は入る、送る中身はモデルに
 # 入らない」が起きる。LLM を呼ぶ直前に、組み立て終わった実物を測って比べる。
@@ -348,23 +348,23 @@ _MAX_OUTPUT_TOKENS = 4096
 # (GPT-4o で、送った 290,404 字に先頭の自己定義を足して約 311,900 トークン) が
 # 1 字 ≒ 1 トークンだった。:func:`saiverse.token_estimator.estimate_messages_tokens`
 # (日本語 1 字 = 1.5 トークン) を使わないのは、1.5 で数えると普段の大きさの範囲
-# (上限 60,000 字の水位 + 先頭の自己定義) でも、128,000 トークンのモデルで
-# スルースが飛ばされうるから。
+# (上限 60,000 字の閾値 + 先頭の自己定義) でも、128,000 トークンのモデルで
+# Sluice が飛ばされうるから。
 #
 # 画像・音声・動画は、LLM クライアントが実際に送る形で数える (:func:`_media_rules`)。
 # クライアントは画像を全部は埋め込まないことがある — 枚数の上限 (env・モデル設定で
-# 明示したときだけ) の外の画像と、バイトの非常弁が置き換えた古い画像は
+# 明示したときだけ) の外の画像と、画像サイズ上限のフォールバックが置き換えた古い画像は
 # ``[画像: URI] 要約`` の注記になる (llm_clients/utils.py の
 # select_embedded_attachment_keys と image_summary_note)。埋め込む画像を全部数えると、
-# 画像の多いペルソナでは普段の大きさの会話でもスルースが飛ばされ、「上限内の送信
-# では従来どおりスルースが走る」が崩れる。逆に注記を数えないと、実物より小さく
-# 数えて、判定を通ったスルースがプロバイダに拒まれる。
+# 画像の多いペルソナでは普段の大きさの会話でも Sluice が飛ばされ、「上限内の送信
+# では従来どおり Sluice が走る」が崩れる。逆に注記を数えないと、実物より小さく
+# 数えて、判定を通った Sluice がプロバイダに拒まれる。
 #
-# 見積もりが実物より小さい向きの差は、判定を通ったスルースの失敗 → 畳みの停止
+# 見積もりが実物より小さい向きの差は、判定を通った Sluice の失敗 → 圧縮の停止
 # (本件の症状) に戻る。だから実物より小さく数える系統的な原因 — 応答の枠
 # (:func:`_response_token_reserve`)、答えの形の指定 (``response_schema``)、送らない
 # メディアの注記 — は見積もりに入れる。境界付近の小さな揺れは 1 割の余白で受ける
-# (docs/issues/sluice_skip_ignores_model_context.md「レビューの裁定」第一巡)。
+# (docs/issues/sluice_skip_ignores_model_context.md「レビューの設計決定」第一巡)。
 
 #: メッセージ 1 通ごとに足す分 (役割や区切りの書式)。
 _TOKENS_PER_MESSAGE = 4
@@ -372,7 +372,7 @@ _TOKENS_PER_MESSAGE = 4
 #: コンテキスト長のうち入力に使ってよい割合。残りの 1 割は見積もりの誤差の枠。
 _CONTEXT_USABLE_RATIO = 0.9
 
-#: 後から通す採取の会話以外の部分に足す余白。指示文は「N 通」の件数を文面に
+#: 後から通す記憶抽出の会話以外の部分に足す余白。指示文は「N 通」の件数を文面に
 #: 含むので、空のチャンクで組んだ見積もりより件数の桁数ぶん長くなる。
 _CAPTURE_COUNT_DIGITS_SLACK = 10
 
@@ -397,8 +397,8 @@ class SluiceInputTooLargeError(RuntimeError):
     """送る中身の見積もりが、使うモデルに一度に送れる量を超えている。
 
     LLM を呼ぶ前に送出する (呼べばプロバイダがコンテキスト長の超過で拒む)。
-    定常のスルースでは run_metabolism がこれを量による飛ばし (``skipped_cold``)
-    と同じ扱いにし、後から通す採取ではジョブの失敗 (``input_too_large``) になる。
+    定常の Sluice (記憶抽出) では run_metabolism がこれを量による飛ばし (``skipped_cold``)
+    と同じ扱いにし、後から通す抽出ではジョブの失敗 (``input_too_large``) になる。
     ``response_reserve_tokens`` は上限を出すときにコンテキスト長から引いた応答の
     枠 (:func:`_response_token_reserve`)。
     """
@@ -457,11 +457,11 @@ class _MediaRules(NamedTuple):
     audio_note_roles: FrozenSet[str]
     #: 動画を注記に置き換える役割 (空 = 注記にしない)。
     video_note_roles: FrozenSet[str]
-    #: バイトの非常弁の天井と床を読む env の名前の部分 (``SAIVERSE_{名前}_
+    #: 画像サイズ上限のフォールバックの上限と下限を読む env の名前の部分 (``SAIVERSE_{名前}_
     #: ATTACHMENT_BYTE_CEILING`` など。llm_clients/utils.parse_attachment_byte_bounds)。
     byte_provider: str = "OPENAI"
-    #: クライアントが画像を埋め込む前に縮める上限 (``load_image_bytes_for_llm`` の
-    #: ``max_bytes``。None = 縮めない)。非常弁の見積もりに使う。
+    #: クライアントが画像を埋め込む前に縮小する上限 (``load_image_bytes_for_llm`` の
+    #: ``max_bytes``。None = 縮小しない)。画像サイズ上限のフォールバックの見積もりに使う。
     max_image_bytes: Optional[int] = None
     #: 役割が ``tool`` のメッセージと ``tool_calls`` を持つメッセージのメディアを、
     #: 埋め込みも注記もせずに捨てるか (枠は使う)。Gemini はこの二つを関数呼び出しの
@@ -497,9 +497,9 @@ def _media_rules(model: str) -> _MediaRules:
     枚数の上限は ``SAIVERSE_<名前>_ATTACHMENT_LIMIT`` →
     ``SAIVERSE_ATTACHMENT_LIMIT`` → どちらも無ければ上限なし (None。llm_clients/
     utils.py の parse_attachment_limit)。埋め込む画像には、どのクライアントでも
-    バイトの非常弁 (llm_clients/utils.select_embedded_attachment_keys) が効く —
-    天井と床の env の名前は上限と同じ ``<名前>`` (``byte_provider``)、画像の
-    見積もりはクライアントと同じ ``max_image_bytes`` で縮めた大きさ
+    画像サイズ上限のフォールバック (llm_clients/utils.select_embedded_attachment_keys) が効く —
+    上限と下限の env の名前は上限と同じ ``<名前>`` (``byte_provider``)、画像の
+    見積もりはクライアントと同じ ``max_image_bytes`` で縮小した大きさ
     (:func:`_estimate_input_tokens`)。各クライアントのコードで確かめた対応
     (2026-09-17。「注記」は ``[画像: URI] 要約`` などの文字に置き換えること、
     「送らない」は画像も注記も載らないこと):
@@ -653,12 +653,12 @@ def _metadata_media_items(metadata: Any, kind: str) -> List[Dict[str, Any]]:
     返る項目は ``uri`` (注記に載る URI — 元の ``uri``、無ければファイルの場所)・
     ``path`` (ファイルの場所)・``mime_type`` を持つ。
 
-    これらの関数はファイルが実在しない項目を落とす。どのクライアントも同じ
+    これらの関数はファイルが実在しない項目を除外する。どのクライアントも同じ
     関数の結果から、埋め込みの枠を数え、埋め込みか注記を作る (openai_message_preparer.py
     の scan_message_metadata、anthropic_request_builder.py の
     _collect_attachment_state、gemini.py の _convert_messages、xai.py の
     _build_xai_messages、基底の LLMClient._inject_unsupported_media_summaries)
-    ので、落ちた項目は実物でも埋め込みにも注記にもならず、枠も使わない —
+    ので、除外された項目は実物でも埋め込みにも注記にもならず、枠も使わない —
     見積もりと実物で一致する。副作用は、``saiverse://`` の URI の置き場のフォルダ
     を無ければ作ること (resolve_media_uri) で、クライアントが直後に同じことをする。
     """
@@ -710,7 +710,7 @@ def _response_schema_tokens(response_schema: Optional[Dict[str, Any]]) -> int:
     ツールの定義として、ほかは構造化出力の指定として送る)。
     ``json.dumps(指定, ensure_ascii=False)`` の字数を 1 字 1 トークンで数える —
     キーや記号の英字は実際には 1 字あたり 1 トークンより少ないので、その差が
-    json_object モードの字下げと前置きの文の分を上回り、多めの側に倒れる。
+    json_object モードの字下げと導入文の分を上回り、多めの側に倒れる。
     """
     if response_schema is None:
         return 0
@@ -739,7 +739,7 @@ def _estimate_input_tokens(
       (モデルの provider ごとの値) で数える。埋め込む枚数は、直近の上限枚数
       (枠は新しいメッセージから順に埋まる。上限を明示していなければ全部) と、
       枠を使わない ``__visual_context__``・``__skip_image_summary__`` の画像。そこから
-      クライアントと同じバイトの非常弁 (llm_clients/utils.attachment_positions_to_replace
+      クライアントと同じ画像サイズ上限のフォールバック (llm_clients/utils.attachment_positions_to_replace
       — 古い順に並べた埋め込む画像の見積もりで、置き換える画像を決める。
       ``__visual_context__``・``__skip_image_summary__``・``__realtime_context__`` の
       画像は数えない) が置き換える画像は注記で数える。埋め込まない画像 (枠の外・
@@ -753,7 +753,7 @@ def _estimate_input_tokens(
       組み立て済みの部品で、OpenAI 互換のクライアントは上限にも画像対応の設定
       にも関係なくそのまま送る (openai_message_preparer.py は ``metadata`` に
       画像の無いメッセージの ``content`` を触らない)。保存された会話から組む
-      メッセージはこの形を作らないので、多めの側に倒しておく。
+      メッセージはこの形を作らないので、多めの側に寄せておく。
 
     会話の途中のシステム通知 (:func:`llm_clients.system_notice.is_presented_system_notice`
     — metadata の ``__system_notice__``) のメディアは、クライアントが通知の本文に
@@ -762,13 +762,13 @@ def _estimate_input_tokens(
     要約を丸ごと含むので、ファイルの無い項目も数える。三種類 (画像・音声・動画)
     全部を数えるのは Gemini のタグ化した通知に合わせた形で、他のクライアントでは
     同じか多め。埋め込む画像は説明の文に加えて部品としても送られるので、画像の
-    見積もりも従来どおり数える (非常弁が置き換える通知の画像は、説明の文が既に
+    見積もりも従来どおり数える (画像サイズ上限のフォールバックが置き換える通知の画像は、説明の文が既に
     数えてあるので足さない)。head のある列で変換された通知
     (:func:`llm_clients.system_notice.system_notice_indices`) は、どのクライアントも
     説明の文だけを使うので、注記 (:func:`_media_note_tokens`) は数えない。head の
     無い列で通知の印を持つメッセージは、クライアントによって説明の文
     (OpenAI 互換・Anthropic・Gemini の画像、Gemini の音声・動画) と生成した要約の
-    注記 (基底の音声・動画、xAI の画像) が分かれるので、両方を数えて多めの側に倒す。
+    注記 (基底の音声・動画、xAI の画像) が分かれるので、両方を数えて多めの側に寄せる。
     """
     from llm_clients.system_notice import (
         is_presented_system_notice,
@@ -812,8 +812,8 @@ def _estimate_input_tokens(
     # xAI) では、画像の項目を集めない — 枠がどう埋まっても数える量は 0。
     counts_images = bool(rules.image_embed_roles or rules.image_note_roles)
     total = _response_schema_tokens(response_schema)
-    # 埋め込む画像は、非常弁が置き換えるかを全部見てから数える:
-    # (メッセージの番号, 画像の番号, 項目, 役割, 非常弁で数えるか,
+    # 埋め込む画像は、画像サイズ上限のフォールバックが置き換えるかを全部見てから数える:
+    # (メッセージの番号, 画像の番号, 項目, 役割, 画像サイズ上限のフォールバックで数えるか,
     #  置き換えたときに注記を数えるか)。
     embedded: List[Tuple[int, int, Dict[str, Any], str, bool, bool]] = []
     # 枠は新しいメッセージから順に埋まるので、末尾から数える。
@@ -849,7 +849,7 @@ def _estimate_input_tokens(
         # head のある列で変換された通知は、説明の文だけで送られるので注記を数えない。
         counts_notes = msg_pos not in presented_notice_positions
         # ``__visual_context__`` と ``__skip_image_summary__`` の画像は、クライアントと
-        # 同じく枠も非常弁も使わない (llm_clients/utils.select_embedded_attachment_keys)。
+        # 同じく枠も画像サイズ上限のフォールバックも使わない (llm_clients/utils.select_embedded_attachment_keys)。
         always_embedded = bool(
             metadata.get("__visual_context__") or metadata.get("__skip_image_summary__")
         )
@@ -882,7 +882,7 @@ def _estimate_input_tokens(
             for item in _metadata_media_items(metadata, "video"):
                 total += _media_note_tokens(item)
 
-    # バイトの非常弁 (クライアントと同じ関数): 古い順に並べて、置き換える画像を決める。
+    # バイト単位の画像サイズ上限のフォールバック (クライアントと同じ関数): 古い順に並べて、置き換える画像を決める。
     from llm_clients.utils import (
         attachment_positions_to_replace,
         estimate_inline_image_bytes,
@@ -896,7 +896,7 @@ def _estimate_input_tokens(
     if valve_entries:
         ceiling, floor = parse_attachment_byte_bounds(rules.byte_provider)
         # 引数はクライアント (select_embedded_attachment_keys) と同じ形で渡す —
-        # 見積もりの控えのキーに mime_type が入るので、形が違うと同じ画像を
+        # 見積もり用の前回状態のキャッシュのキーに mime_type が入るので、形が違うと同じ画像を
         # 別のキーで測り直す。
         sizes = [
             estimate_inline_image_bytes(
@@ -920,7 +920,7 @@ def _estimate_input_tokens(
 def _response_token_reserve(llm_client: Any = None) -> int:
     """上限を出すときにコンテキスト長から引く応答の枠 (トークン)。
 
-    = スルースの出力の上限 (:data:`_MAX_OUTPUT_TOKENS`) と、実際に使うクライアントが
+    = Sluice (記憶抽出) の出力の上限 (:data:`_MAX_OUTPUT_TOKENS`) と、実際に使うクライアントが
     リクエストに載せる応答の上限 (``LLMClient.response_token_limit``) の大きい方。
     プロバイダは入力と応答の上限の合計をコンテキスト長と比べ、per-call の
     ``max_output_tokens`` を守らないクライアント (Anthropic・OpenAI 互換など) は
@@ -1023,9 +1023,9 @@ def _is_scene_memory(memory: Any) -> bool:
     書き込みの最後の保証も同モジュール (`update_core_memory` が既定で拒む) が
     持っていて、ここはその手前で本人向けの説明を返すための判定。
 
-    出自: docs/issues/archive/sluice_truncated_scene_update.md (2026-08-22 裁定
+    出自: docs/issues/archive/sluice_truncated_scene_update.md (2026-08-22 設計決定
     — 歯止めの条件を「切り詰めて見せたか」から「場面の記憶そのものか」へ移した。
-    長さで書くと 80 字以下の scene だけ書き換えられる穴が残る)。
+    長さで書くと 80 字以下の scene だけ書き換えられる仕様の抜け漏れが残る)。
     """
     from sai_memory.core_memory import SCENE_KIND
 
@@ -1035,7 +1035,7 @@ def _is_scene_memory(memory: Any) -> bool:
 def _is_presented_truncated(memory: Any) -> bool:
     """その項目を、プロンプトへ**先頭だけ**載せるか (提示側の切り詰め規則)。
 
-    :func:`_build_sluice_prompt` が「こういう場面がある」と分かる長さへ刻む
+    :func:`_build_sluice_prompt` が「こういう場面がある」と分かる長さに切り詰める
     ための判定で、役目は提示だけ。適用側の歯止めは長さではなく種類で決める
     (:func:`_is_scene_memory`) ので、この関数は歯止めには使わない。
     """
@@ -1048,11 +1048,11 @@ def _is_presented_truncated(memory: Any) -> bool:
 def _list_open_activities(persona: Any) -> List[Tuple[int, str]]:
     """開いているアクティビティの (id, name) 一覧。
 
-    fail-closed (Codex 第八巡 修正 3): 読み出しの例外は空一覧へ丸めず送出する。
+    fail-closed (Codex 第八巡 修正 3): 読み出しの例外は空リストへフォールバックせず送出する。
     タスク一覧 (:func:`_list_open_tasks`) とコア記憶 (:func:`_read_core_state`) と
-    同じ規律 — 空へ丸めると「開いている活動が一つも無い」とペルソナに見せた
+    同じ規律 — 空リストへフォールバックすると「開いている活動が一つも無い」とペルソナに見せた
     まま LLM が new_activity_name を書き、既存の活動と重複する新 activity と
-    その配下のメモが生まれる (閉語彙の土台が黙って崩れる)。「正常に空」
+    その配下のメモが生まれる (閉語彙の前提がサイレントに崩れる)。「正常に空」
     (例外なしの空リスト) と「取得不能」(送出) を区別する。
     """
     from sai_memory.memory.pocketbook import list_activities
@@ -1076,17 +1076,17 @@ def _list_today_memos(
 ) -> List[Tuple[str, str, str]]:
     """今日の日付のメモを (種類, アクティビティ名, 本文) で横断に取る。
 
-    目的は重複の抑え: 本人が昼に手帳のスペル (``pocketbook_write``) で書いた
-    「やりたい」を、夜のスルースが文言違いでまた採る並びを減らす。載せるのは
+    目的は重複の抑え: 本人が昼に手帳の Spell (``pocketbook_write``) で書いた
+    「やりたい」を、夜の Sluice (記憶抽出) が文言違いでまた抽出する並びを減らす。載せるのは
     **今日の分だけ**なので数行で収まり、プロンプト肥大の管理 (§13.5-6) を
     崩さない。機械側の重複防止 (:func:`find_memo_by_content`) は同じ本文しか
     止められないので、供給源をここで塞ぐ。
 
     アクティビティ一覧 (:func:`_list_open_activities`) の読みを引数で受け、
     その配下だけを見る (:func:`_read_core_state` と同じく、プロンプトに見せる
-    姿と同じ読みから組む)。読み出しの例外は空一覧へ丸めず送出する
-    (fail-closed) — 空へ丸めると「今日はまだ何も書いていない」と本人へ見せた
-    まま、既に書いたものを再び採らせる。
+    姿と同じ読みから組む)。読み出しの例外は空リストへフォールバックせず送出する
+    (fail-closed) — 空リストへフォールバックすると「今日はまだ何も書いていない」と本人へ見せた
+    まま、既に書いたものを再び抽出させる。
     """
     from sai_memory.memory.pocketbook import list_memos
     from saiverse import clock
@@ -1111,12 +1111,12 @@ def _list_open_tasks(lifecycle: Any, persona: Any) -> List[Dict[str, Any]]:
 
     アクティビティ一覧と同じ理由 (閉語彙・再提案防止) で同梱する: 一覧が無いと
     promise_updates の promise_ref が書けないだけでなく、会話で言及され続けて
-    いる同じ約束を次のスルースが再び add して重複する。
+    いる同じ約束を次の Sluice (記憶抽出) が再び add して重複する。
 
-    fail-closed (Codex 第四巡 修正 2): 読み出しの例外は空一覧へ丸めず送出する —
-    空へ丸めると、その回のスルースは既存の約束を知らずに再 add し (重複)、
-    update の口も失う。「正常に空」(例外なしの空リスト) と「取得不能」(送出) を
-    区別する。manager 未構成 (タスク帳の器そのものが無い環境 — テストハーネス
+    fail-closed (Codex 第四巡 修正 2): 読み出しの例外は空リストへフォールバックせず送出する —
+    空リストへフォールバックすると、その回の Sluice は既存の約束を知らずに再 add し (重複)、
+    update の指定先も失う。「正常に空」(例外なしの空リスト) と「取得不能」(送出) を
+    区別する。manager 未構成 (タスク帳のデータ構造そのものが無い環境 — テストハーネス
     など) だけは設計上の「タスク帳なし」として空を返す。
     """
     manager = getattr(lifecycle, "manager", None)
@@ -1124,9 +1124,9 @@ def _list_open_tasks(lifecycle: Any, persona: Any) -> List[Dict[str, Any]]:
     if manager is None or not hasattr(manager, "SessionLocal") or not persona_id:
         return []
     from saiverse.task_book import list_open
-    # task_id の無い行はここで落とす — プロンプトの番号振り
+    # task_id の無い行はここで除外する — プロンプトの番号振り
     # (_build_sluice_prompt) と対応表 (_offered_task_map) が同じ列を見る
-    # ことを、供給源の一箇所で保証する。片側だけで絞ると「見せた番号が
+    # ことを、供給源の一箇所で保証する。片側だけでフィルタすると「見せた番号が
     # 解決できない」非対称が生まれる (TASK_ID は主キーなので実際には
     # 欠けないが、防御は対称でなければ防御にならない)。
     return [t for t in list_open(manager, persona_id) if t.get("task_id")]
@@ -1136,9 +1136,9 @@ def _format_task_line(position: int, task: Dict[str, Any]) -> str:
     """タスク一件を ``[promise:N] 中身 (期限: …)`` の一行に整形する。
 
     N は同梱一覧の 1 始まりの位置 (その場の連番)。UUID を見せない — 長い ID の
-    丸写しは参照欄へ本文が流れ込む崩れの温床だった
+    丸写しは参照欄へ本文が流れ込む崩れの原因だった
     (docs/issues/sluice_task_ref_prefix_rejected.md)。N → task_id の対応は
-    :func:`_offered_task_map` が同じ並びから作り、台帳に凍結する。
+    :func:`_offered_task_map` が同じ並びから作り、DB 記録に保存する。
 
     content は切り詰めない — ペルソナ名義のテキストではなく指示書 (確定情報)
     であり、機械的な省略は情報の改変になる。プロンプト肥大が実測で問題に
@@ -1163,12 +1163,12 @@ def _offered_task_map(open_tasks: List[Dict[str, Any]]) -> Dict[str, Dict[str, A
     破損として棄却する — update_entry の None は「省略 = 読み直し CAS」で、
     スナップショット CAS にならないため)、
     ``due_at`` はプロンプトに見せた時点の期限 (「期限の無い約束への
-    clear_due」を空振りとして扱う判定に使う — CAS が通る限りスナップショットの
+    clear_due」を対象なし (no-op) として扱う判定に使う — CAS が通る限りスナップショットの
     値が現在値)、``content`` は判断ターン記録でどの約束かを言うための本文
     (``promise:N`` はその場限りの番号なので、後から読む本人には意味を運ばない)。
     番号は :func:`_build_sluice_prompt` と同じく ``open_tasks`` の並びの
     1 始まり — 同じリストから両方を作るので、見せた番号と引く先がずれない。
-    鍵を文字列にするのは台帳 (JSON) に凍結しても同じ形で戻すため。
+    キーを文字列にするのは DB 記録 (JSON) に保存しても同じ形で戻すため。
     """
     return {
         str(position): {
@@ -1215,15 +1215,16 @@ def _scope_sentence(span_new_count: Optional[int]) -> str:
     """「今回どこが対象か」を本人へ伝える一行を組む。
 
     プロンプトは手帳の節で「この範囲で」と言うのに、その範囲がどこなのかを
-    一言も書いていなかった。退場が次回へ繰り越された回 (``unseen_tail``) は
-    採取済みの会話が窓に残ったまま再び目に入るので、どこまで採取済みかを
-    知らされていない本人は同じメモをもう一度返す (重複の供給源)。
+    一言も書いていなかった。古い会話の圧縮 (eviction) が次回へ繰り越された回
+    (``unseen_tail``) は抽出済みの会話がウィンドウに残ったまま再び目に入るので、
+    どこまで抽出済みかを知らされていない本人は同じメモをもう一度返す
+    (重複の供給源)。
 
-    件数は機械が知る値だけで組む — 本人の申告は使わない (§13.6)。
-    ``span_new_count`` が None のときはマーカーが窓に無い (初回 / 押し出されて
-    消えた) ので、窓全体が対象。
+    件数は機械が知る値だけで組む — 本人の自己報告は使わない (§13.6)。
+    ``span_new_count`` が None のときは処理済み位置マーカーがウィンドウに無い
+    (初回 / 押し出されて消えた) ので、ウィンドウ全体が対象。
 
-    出自: docs/issues/sluice_memo_duplicate_across_spans.md (2026-08-22 裁定 —
+    出自: docs/issues/sluice_memo_duplicate_across_spans.md (2026-08-22 設計決定 —
     機械側の重複防止と対で、供給源をここで塞ぐ)。
     """
     if span_new_count is None:
@@ -1249,18 +1250,18 @@ def _build_sluice_prompt(
 ) -> str:
     """末尾に足す注入プロンプトの本文を組む (keepalive の末尾通知と同じ面)。
 
-    本文はタグで囲まない。定常のスルース (head を組む列) では role=system の
-    システム通知として足し (:func:`_call_sluice_llm`)、同じ本文を採取記録の
-    paired_action_text に残す。head を組まない後からの採取では
+    本文はタグで囲まない。定常の Sluice (記憶抽出) (head を組む列) では role=system の
+    システム通知として足し (:func:`_call_sluice_llm`)、同じ本文を抽出記録の
+    paired_action_text に残す。head を組まない後からの抽出では
     :func:`_capture_instruction_message` が形を決める
     (docs/intent/system_notice_delivery.md)。
 
     ``core_memories`` / ``total_chars`` は :func:`_read_core_state` の読みを
     呼び出し元から受け取る (CAS スナップショットと同じ姿を見せるため)。
-    ``span_new_count`` は今回の担当範囲の通数 (None = 窓全体) — 手帳の節で
+    ``span_new_count`` は今回の担当範囲の通数 (None = ウィンドウ全体) — 手帳の節で
     対象範囲を明示するのに使う (:func:`_scope_sentence`)。``today_memos`` は
     :func:`_list_today_memos` の読み (今日すでに書いたメモ) — 無ければその節を
-    出さない。``scope_sentence`` は対象範囲の一行の差し替え (後から通す採取が
+    出さない。``scope_sentence`` は対象範囲の一行の差し替え (後から実行する抽出が
     「直近の会話」ではなく「読み返した過去の会話」を対象と明示するために使う)。
     None なら従来どおり :func:`_scope_sentence` で組む。
     """
@@ -1371,26 +1372,26 @@ def _apply_core_ops(
 
     順番は追加 → 書き換え → 削除 (応答スキーマの欄の並びと同じ)。
 
-    CAS (Codex 第七巡 修正 2 — タスク帳 CAS の同族): ``core_snapshot`` は
+    CAS (Codex 第七巡 修正 2 — タスク帳 CAS と同じ仕組み): ``core_snapshot`` は
     プロンプト作成時に読んだコア記憶現況の {id: 本文ハッシュ}。update / remove は
     適用時に現在値と照合し、不一致 (LLM 実行中のユーザー編集・削除) はその要素
     だけ棄却して記録に明記する — 古い判断でユーザー編集を上書きしない。照合と
     書き込みは同じ adapter._db_lock 保持下で行う (check-then-act の隙間を作らない
-    — コア記憶の書き手は全て同じロックを通る)。スナップショットが無い
+    — コア記憶の書き込み処理は全て同じロックを通る)。スナップショットが無い
     (None = 旧形式の記録) / id がスナップショットに無い場合も要素棄却 —
-    推定で適用しない (第五巡の裁定と同族)。
+    推定で適用しない (第五巡の設計決定と同じ方針)。
 
     粒度分け (メモ/約束の適用と同じ規律): **入力の不正** (非 dict 要素・空本文・
     ``core:N`` の形でない / 一覧に無い memory_ref) はその要素だけ棄却して結果行に残す。
-    **ストレージ例外** (DB 書き込み障害等) は送出してゲート (退場停止 → 台帳
-    applied のまま → 次回再適用) に乗せる — 要素失敗へ丸めると台帳が completed
-    になり、本人が指定した記憶操作が静かに永遠に失われる。
+    **ストレージ例外** (DB 書き込み障害等) は送出してゲート (古い会話の圧縮 (eviction) 停止 →
+    DB 記録は applied のまま → 次回再適用) に乗せる — 要素単位の失敗として扱うと DB 記録が
+    completed になり、本人が指定した記憶操作がサイレントに永遠に失われる。
 
     冪等性: add は**同一本文の生存コア記憶があればスキップ**する (成功扱い)。
     ゲート化 (v3 §13.3) で「部分適用 → 失敗 → 同じ結果の再適用」が正規の経路に
     なったため。core_memory 側に冪等キーの機構は無い (2026-08-19 確認) ので
     適用側の内容一致ガードで守る — LLM が既存と同じ内容を再提案したときの
-    抑止 (プロンプトの「既にあるものは再度採らない」の保険) も兼ねる。
+    抑止 (プロンプトの「既にあるものは再度抽出しない」の保険) も兼ねる。
     update は同値上書きで自然に冪等、remove は再適用時「見つからない」の
     失敗行になるだけで二重の害が無い。
     """
@@ -1449,12 +1450,12 @@ def _apply_core_ops(
             new_id = add_core_memory(
                 adapter.conn, content,
                 metadata=json.dumps({"source": "sluice"}),
-                confirmed=0,  # 自動採取はユーザー確認待ち
+                confirmed=0,  # 自動抽出はユーザー確認待ち
             )
         applied += 1
         alive_contents[content] = new_id
         # 記録はシステム通知 (role=system) として SAIMemory に残る
-        # (_persist_record 参照)。省略・切り詰めは採取事実の改変になるため、
+        # (_persist_record 参照)。省略・切り詰めは抽出事実の改変になるため、
         # 本文は全文を書く (不変条件 §5-8 / 2026-07-07 まはー指摘)。
         lines.append(f"コア記憶 core:{new_id} に採取: {content}")
 
@@ -1500,10 +1501,10 @@ def _apply_core_ops(
             #
             # scene は実際の会話の写しで、本人が「直す」ことは会話の写しを
             # 書き換えること、つまり捏造にあたる (このモジュール冒頭の
-            # 不変条件「scene は参照コピーのみ」)。提示は先頭 80 字に
-            # 刻んでいるが、歯止めをその長さで書くと 80 字以下の scene だけ
-            # 書き換えられる穴が残る — 目的 (写しを改変させない) から導けば
-            # 条件は種類の一行になる (2026-08-22 裁定、
+            # 不変条件「scene は参照コピーのみ」)。提示時は先頭 80 字に
+            # 切り詰めているが、歯止めをその長さで書くと 80 字以下の scene だけ
+            # 書き換えられる仕様の抜け漏れが残る — 目的 (写しを改変させない) から導けば
+            # 条件は種類の一行になる (2026-08-22 設計決定、
             # docs/issues/sluice_truncated_scene_update.md)。
             #
             # 削除は対象外にしない (写しを消すことは改変ではない)。
@@ -1615,10 +1616,10 @@ def _apply_memos(
     """want/did メモを手帳 (pocketbook) に書く。(成功数, 失敗数, 結果行) を返す。
 
     ``event_date`` / ``origin`` は二つの時刻と由来の刻印
-    (docs/intent/sluice_coverage_gaps.md B-2)。``event_date`` は採取元の会話の
+    (docs/intent/sluice_coverage_gaps.md B-2)。``event_date`` は抽出元の会話の
     メッセージ時刻から呼び出し側が機械で導いた「できごとの日」(None = 導け
-    なかった — 読み手は date で代替する)。``origin`` は 'live' (定常のスルース) /
-    'readback' (本人の読み返し)。どちらも本人の申告は使わない。
+    なかった — 読み手は date で代替する)。``origin`` は 'live' (定常の Sluice (記憶抽出)) /
+    'readback' (本人の読み返し)。どちらも本人の自己報告は使わない。
 
     - ``new_activity_name`` は get_or_create_activity(origin='sluice') で収束させる。
     - ``activity_ref`` は ``act:N`` の形の写しだけを受け取り (:func:`_parse_ref`)、
@@ -1626,12 +1627,12 @@ def _apply_memos(
       その要素だけ捨ててログに残す (LLM の発明 id を書かせない)。
     - 冪等キーは「安定プレフィックス (span 由来) + 操作番号」— 同じ担当範囲の
       再適用 (部分失敗 → 次回 Metabolism の再処理) で重複しない。
-    - span_start_id / span_end_id はこのスルースの一手が担当した範囲 (前回の
-      パンマーカーから、実際に LLM に渡した末尾まで) の機械刻印。本人の申告は
+    - span_start_id / span_end_id はこの Sluice 実行が担当した範囲 (前回の
+      処理済み位置マーカーから、実際に LLM に渡した末尾まで) の機械刻印。本人の自己報告は
       使わない (§13.6)。
-    - 一連の書き込みは commit=False で束ね、最後に一括 commit する。要素単位の
+    - 一連の書き込みは commit=False でまとめ、最後に一括 commit する。要素単位の
       不正 (空本文・一覧外 id) はその要素だけ捨てるが、ストレージ例外は送出する
-      (スルース失敗 = 退場停止のゲートに乗せる)。
+      (Sluice 失敗 = 古い会話の圧縮 (eviction) 停止のゲートに乗せる)。
     - 内容ベースの重複防止 (コア記憶 add の内容一致ガードと同じ二段構え): 同じ
       できごとの日・同じアクティビティ・同じ種類・同じ本文の既存メモがあれば
       スキップする (成功扱い)。冪等キーは担当範囲が変わると別キーになるので、
@@ -1765,12 +1766,12 @@ class _RevisionUnknown:
     Codex 第八巡 修正 4: ``offered_tasks`` の値 (= CAS の照合値) では、
     ``None`` は「revision 列が NULL の行」という**正当な期待値**であり、
     ``update_entry(expected_revision=None)`` は IS NULL に一致する本物の CAS に
-    なる。一方、台帳の旧形式記録 (``offered_task_ids`` しか持たない) から
+    なる。一方、DB 記録の旧形式記録 (``offered_task_ids`` しか持たない) から
     復元した場合の「不明」を同じ ``None`` で表すと、``update_entry`` は
-    「現在値を読み直して CAS する」経路に落ち、**どんな現在値にも当たる
-    = CAS 無効**になる (古い判断が実行中のユーザー編集を黙って上書きする)。
+    「現在値を読み直して CAS する」経路に入り、**どんな現在値にも当たる
+    = CAS 無効**になる (古い判断が実行中のユーザー編集をサイレントに上書きする)。
     不明は不明として別の値で持ち、その要素は棄却して判断ターンに残す
-    (推定で適用しない — 第五巡・第七巡の裁定と同族)。
+    (推定で適用しない — 第五巡・第七巡と同じ設計方針)。
     """
 
     __slots__ = ()
@@ -1783,8 +1784,8 @@ class _RevisionUnknown:
 _REVISION_UNKNOWN = _RevisionUnknown()
 
 #: 復元した対応表で「期限のスナップショットが分からない」を表す番兵。
-#: None (= 一覧の時点で期限なし、clear_due の空振り成功の根拠になる) と
-#: 区別するために置く。台帳へ再直列化されることはない (凍結されるのは
+#: None (= 一覧の時点で期限なし、clear_due の対象なし (no-op) 成功の根拠になる) と
+#: 区別するために置く。DB 記録へ再シリアライズされることはない (保存されるのは
 #: 新規コール側の :func:`_offered_task_map` の生の値だけ)。
 _DUE_AT_UNKNOWN = object()
 
@@ -1802,20 +1803,20 @@ _DUE_MAX_YEAR = 9999
 def parse_due(raw: str) -> tuple[Optional[int], Optional[str]]:
     """LLM 出力の期限文字列を epoch 秒へ変換する。(epoch, 解釈不能の理由) を返す。
 
-    「期限の文字列をどう読むか」の規則はこの関数**一箇所**が持つ — スルースだけ
+    「期限の文字列をどう読むか」の規則はこの関数**一箇所**が持つ — Sluice (記憶抽出) だけ
     でなく、本人が唱える手帳のスペル (``pocketbook_write``) も同じ入力形
     ('YYYY-MM-DD') を同じ意味で読む必要があるため公開している。二箇所に同じ
     規則を書くと、同じ日付文字列がタスク帳の中で二つの epoch を持つ。
 
-    理由が非 None のとき、呼び出し側は**約束を失わない方向**で処理する (まはー
-    裁定 2026-08-19 — タスク帳の芯は「失くすことが許されない」): add は期限なしで
-    保存、update は期限の変更だけを見送る。どちらも判断ターン記録に明記する
-    (発明しない・黙って落とさない・約束は失わない、の三立)。日付のみ
+    理由が非 None のとき、呼び出し側は**約束を失わない方向**で処理する (まはーによる
+    設計決定 2026-08-19 — タスク帳の核心は「失くすことが許されない」): add は期限なしで
+    保存、update は期限の変更だけをスキップする。どちらも判断ターン記録に明記する
+    (発明しない・サイレントに破棄しない・約束は失わない、の三立)。日付のみ
     (YYYY-MM-DD) はその日の終わり (23:59:59 ローカル) と解釈する (「〜までに」の
     意味論)。「解釈不能」の判定は ValueError (書式不正) に加えて年範囲検証と
     OSError / OverflowError (環境の timestamp() が受けない日付 — Windows では
-    0001-01-01 が OSError) まで広く畳む: 台帳に凍結された結果の再適用でこの例外が
-    送出されると、同じ例外で退場が永久に止まり続けるため。
+    0001-01-01 が OSError) まで広くまとめて扱う: execution_ledger に保存された結果の
+    再適用でこの例外が送出されると、同じ例外で古い会話の圧縮 (eviction) が永久に止まり続けるため。
     """
     if not raw:
         return (None, None)
@@ -1861,20 +1862,20 @@ def _apply_promises(
 
     - 追加は content 必須 (空は要素棄却)。同じ本文の約束が既に生きていれば
       追加しない (一覧にあるものの再 add の歯止め)。origin='sluice'・安定
-      idem_key (span 由来プレフィックス + 操作番号) で冪等化・origin_ref に
-      span 由来の参照。同じ担当範囲の再適用で重複しない。
+      idem_key (span 由来プレフィックス + 操作番号) で冪等 (再実行しても安全) にし・
+      origin_ref に span 由来の参照。同じ担当範囲の再適用で重複しない。
     - counterpart は 'user' 固定 — 応答スキーマに相手欄が無いため実装上の既定。
-      スルースの捕獲対象はユーザーとの会話から生まれる約束で、相手の既定は
+      Sluice (記憶抽出) の取得対象はユーザーとの会話から生まれる約束で、相手の既定は
       ユーザーが最も嘘が少ない。ペルソナ同士の約束を拾うと相手名義がユーザーに
       化ける限界がある (スキーマに相手欄を足すまでの割り切り)。
     - due は日付文字列を epoch へ変換。解釈不能 (書式不正・範囲外・環境の
-      timestamp() 例外) のときも**約束は失わない** (まはー裁定 2026-08-19 —
-      タスク帳の芯は「失くすことが許されない」): add は期限なしで保存し、
-      update は期限の変更だけを見送る (content 等の変更は適用)。どちらも
-      判断ターン記録に明記する (発明しない・黙って落とさない・約束は失わない)。
+      timestamp() 例外) のときも**約束は失わない** (まはーによる設計決定 2026-08-19 —
+      タスク帳の核心は「失くすことが許されない」): add は期限なしで保存し、
+      update は期限の変更だけをスキップする (content 等の変更は適用)。どちらも
+      判断ターン記録に明記する (発明しない・サイレントに破棄しない・約束は失わない)。
     - ``clear_due=True`` は変更で期限を外す (期限の撤回)。due との同時指定は
       矛盾なので入力不正として要素棄却する。期限の無い約束への clear_due は
-      無害な空振りとして「期限は変更しなかった」を記録する (棄却しない)。
+      無害な no-op (対象なし) として「期限は変更しなかった」を記録する (棄却しない)。
     - 変更は promise_ref を ``promise:N`` の完全一致だけ受け (:func:`_parse_ref`
       の流儀)、N を同梱一覧 (``offered_tasks``) で引く。形の崩れた参照・一覧に
       無い N はその要素だけ棄却してログに残す (activity_ref と同じ閉語彙の
@@ -1884,10 +1885,10 @@ def _apply_promises(
       (``offered_tasks`` の値を ``update_entry(expected_revision=...)`` へ渡す)。
       LLM 実行中にユーザーが同じ行を編集していたら CAS が外れ、その要素だけ
       棄却して「実行中に変更されたため適用しなかった」を判断ターン記録に明記
-      する — 黙って上書きしない + 黙って消さない、を棄却の記録で両立する。
-      ゲート失敗にはしない (稀な競合のたびに退場を止めて LLM を焼き直すのは
-      重すぎ、ユーザー編集が続くと膠着する)。
-    - TaskBookError は握りつぶさずログしてその要素だけ失敗扱い — スルース全体は
+      する — サイレントに上書きしない + サイレントに消さない、を棄却の記録で両立する。
+      ゲート失敗にはしない (稀な競合のたびに古い会話の圧縮 (eviction) を止めて
+      LLM を再実行するのは重すぎ、ユーザー編集が続くと膠着する)。
+    - TaskBookError は無視せずログに残してその要素だけ失敗扱い — Sluice 全体は
       成功扱いのまま (情報は失われていない)。ストレージ自体の例外 (DB 接続断等)
       は送出してゲートに乗せる。
     """
@@ -1928,7 +1929,7 @@ def _apply_promises(
         idem_key = f"{idem_prefix}:pa{idx}"
         if open_by_content is None:
             # 生きている約束の本文 → idem_key。読み出しの例外は送出する
-            # (fail-closed — 空へ丸めると重複の歯止めが黙って外れる)。
+            # (fail-closed — 空にフォールバックすると重複の歯止めがサイレントに外れる)。
             open_by_content = {
                 str(entry.get("content") or "").strip(): entry.get("idem_key")
                 for entry in list_open(manager, persona_id)
@@ -1938,14 +1939,14 @@ def _apply_promises(
             # 別の担当範囲・別の形式世代で追加済み)。同じ idem_key の行は
             # この要素自身の再適用なので、下の add_entry (get-or-create) に通す。
             # 数え方は手帳メモ・コア記憶の同一内容スキップと揃えて成功扱い
-            # (約束は既に器にある = 情報は失われていない)。
+            # (約束は既に保存先にある = 情報は失われていない)。
             applied += 1
             lines.append(f"約束は既にタスク帳にあるため追加しませんでした: {content}")
             continue
         due_raw = (item.get("due") or "").strip()
         due_at, due_error = parse_due(due_raw)
         if due_error is not None:
-            # 約束は失わない (まはー裁定): 期限だけを落とし、記録に明記する。
+            # 約束は失わない (まはーによる設計決定): 期限だけを落とし、記録に明記する。
             LOGGER.warning(
                 "[sluice] unparsable due; keeping the promise without a "
                 "deadline (persona=%s, add): %s", persona_id, due_error,
@@ -1961,7 +1962,7 @@ def _apply_promises(
             )
         except TaskBookError as exc:
             # 受け入れ不変条件違反など。要素単位の失敗としてログと結果行に
-            # 残し、スルース全体は止めない。
+            # 残し、Sluice 全体は止めない。
             failed += 1
             lines.append(f"約束の追加に失敗: {exc}")
             LOGGER.warning(
@@ -2049,15 +2050,15 @@ def _apply_promises(
             continue
         due_at, due_error = parse_due(due_raw)
         if due_error is not None:
-            # 約束は失わない (まはー裁定): 期限の変更だけを見送り、記録に明記する。
+            # 約束は失わない (まはーによる設計決定): 期限の変更だけをスキップし、記録に明記する。
             LOGGER.warning(
                 "[sluice] unparsable due; keeping the deadline unchanged "
                 "(persona=%s, task=%s): %s", persona_id, task_id, due_error,
             )
-        # 期限の無い約束への clear_due は無害な空振り (実験で軽量モデルが稀に
+        # 期限の無い約束への clear_due は無害な no-op (対象なし) (実験で軽量モデルが稀に
         # 余分に付けた)。要素棄却にはせず「期限は変更しなかった」と記録し、
         # 併記された content は適用する。期限の有無は**一覧に見せた時点の
-        # スナップショット**で見る — 空振りだけの要素は update_entry を呼ばず
+        # スナップショット**で見る — 対象なしの要素だけは update_entry を呼ばず
         # CAS を通らないので、実行中にユーザーが期限を付けていた場合は
         # その期限が残る (ユーザーの編集が勝つ。約束は失われない)。記録の
         # 文言も「一覧の時点で」と現在形を避ける。
@@ -2066,7 +2067,7 @@ def _apply_promises(
         if content:
             kwargs["content"] = content
         if clear_due and not clear_due_noop:
-            # 期限の撤回 (update_entry の明示 due_at=None)。スルースが足す行は
+            # 期限の撤回 (update_entry の明示 due_at=None)。Sluice が足す行は
             # counterpart='user' なので「期限も相手も無い行」の受け入れ
             # 不変条件には抵触しない。相手なしの既存行が対象だったときは
             # update_entry の TaskBookError が要素失敗として拾う。
@@ -2075,7 +2076,7 @@ def _apply_promises(
             kwargs["due_at"] = due_at
         if not kwargs:
             if clear_due_noop:
-                # 空振りの成功 (望まれた状態 = 期限なし は一覧の時点で既に
+                # no-op (対象なし) としての成功 (望まれた状態 = 期限なし は一覧の時点で既に
                 # 成り立っている)。下の「変更内容がありません」(failed) と
                 # 扱いが違うのは意図的 — こちらは意味のある意図 (期限を外す)
                 # が既に満たされている形、あちらは意図そのものが空の形で、
@@ -2146,11 +2147,11 @@ def _persist_record(
 ) -> None:
     """判断ターンを main_line / (committed|discardable) で SAIMemory に残す。
 
-    採取ありなら committed (コンテキストに残る来歴)、なしなら discardable
+    抽出ありなら committed (コンテキストに残る来歴)、なしなら discardable
     (DB には残るが context 復元から除外)。生 JSON は保存しない (自然文のみ)。
-    ``scope_override`` はこの規則の差し替え — 後から通す採取 (本人の読み返し)
+    ``scope_override`` はこの規則の差し替え — 後から通す記憶抽出 (本人の読み返し)
     は過程を本線の context に載せない (入口は一本 — ダイジェスト一行だけが
-    committed で立つ) ため、採取ありでも 'discardable' を渡す。
+    committed で立つ) ため、抽出ありでも 'discardable' を渡す。
 
     role は "system"、``record_text`` はタグ無しのシステム通知の本文で渡る
     (docs/intent/system_notice_delivery.md 不変条件 1)。プロンプト無しの
@@ -2158,8 +2159,8 @@ def _persist_record(
     なるため、ペルソナ発話ではなくナレーションとして残す (2026-07-07 まはー指摘)。
     ``paired_action_text`` (``prompt_snapshot``) の形はここでは変えない。
 
-    書き込み失敗は握り潰さず送出する (Codex 第六巡 修正 2) — finalize 失敗として
-    台帳が applied のまま残り、次回の再適用 → 再 finalize で回収される。
+    書き込み失敗は無視せず送出する (Codex 第六巡 修正 2) — finalize 失敗として
+    execution_ledger の記録が applied のまま残り、次回の再適用 → 再 finalize で回収される。
     """
     adapter = getattr(persona, "sai_memory", None)
     if adapter is None:
@@ -2173,7 +2174,7 @@ def _persist_record(
         pulse_ctx = get_active_pulse_context()
         pulse_id = getattr(pulse_ctx, "pulse_id", None) if pulse_ctx else None
     except Exception:
-        pulse_id = None  # pulse 文脈は任意メタ — 取得失敗は記録を止めない
+        pulse_id = None  # pulse コンテキストは任意メタ — 取得失敗は記録を止めない
 
     from sai_memory.memory.storage import SYSTEM_NOTICE_KEY
 
@@ -2185,7 +2186,7 @@ def _persist_record(
         "timestamp": datetime.now(timezone.utc).isoformat(),
         # internal/event_message タグは機構名義の印 (storage.MECHANISM_TAGS)。
         # scene 切り出し・会話キーワード検索からは自動除外される。Chronicle
-        # 編纂には 2026-08-29 裁定から材料として入る (長文は決定論の一行に縮む)。
+        # 生成には 2026-08-29 の設計決定から材料として入る (長文は決定論の一行に縮む)。
         "metadata": {
             "tags": ["internal", "event_message", "sluice"],
             SYSTEM_NOTICE_KEY: "sluice_capture",
@@ -2200,12 +2201,12 @@ def _persist_record(
 
 
 # ---------------------------------------------------------------------------
-# pan マーカー永続化 (再起動を跨ぐ「前回採取した末尾 id」)
+# 処理済み位置マーカー永続化 (再起動を跨ぐ「前回抽出した末尾 id」)
 # ---------------------------------------------------------------------------
 #
-# マーカーはメモの span (担当範囲) の起点であり、同じ範囲を採り直したときに
-# 適用を重複させないための冪等キーの土台でもある。消えると窓全体が新規扱いに
-# なり採取 LLM コールが 1 回余分に走る。message id と同じ memory.db
+# 処理済み位置マーカーはメモの span (担当範囲) の起点であり、同じ範囲を抽出し直したときに
+# 適用を重複させないための重複防止キー (冪等キー) の土台でもある。消えるとコンテキストウィンドウ全体が
+# 新規扱いになり記憶抽出 (Sluice) の LLM コールが 1 回余分に走る。message id と同じ memory.db
 # (embed_metadata KV) に置くことで、memory.db のリストア/差し替えでも id の
 # 指す先とマーカーがずれない。
 # read-through: 取得は persona 属性→無ければ永続ストア→属性にキャッシュ。
@@ -2216,13 +2217,13 @@ _PAN_MARKER_KEY = "sluice_last_pan_id"
 #: 新キーへ写す (永続データの移行であって、コード API の互換シムではない)。
 _LEGACY_PAN_MARKER_KEY = "gold_panning_last_pan_id"
 
-#: 本人モードの読み返しダイジェスト (本線の一行) の材料を、走行を跨いで貯める
+#: 本人モードの読み返しダイジェスト (本線の一行) の材料を、実行を跨いで貯める
 #: 永続キー。値は JSON: ``{"period_start", "period_end", "messages", "memos",
 #: "core", "promises", "last_chunk_id", "flush_nonce"}``
 #: (:data:`_PENDING_DIGEST_COUNTS` / :data:`_PENDING_DIGEST_STRINGS`)。
 #: in-memory のカウンタだけで組んでいた頃は、
-#: (i) 中断 (cancelled / cooldown / 例外) した走行の採取分がどの走行の
-#: ダイジェストにも入らず、(ii) 記録の縮めの後に本線への追記が落ちると、範囲の
+#: (i) 中断 (cancelled / cooldown / 例外) した実行の抽出分がどの実行の
+#: ダイジェストにも入らず、(ii) 記録の短縮の後に本線への追記が落ちると、範囲の
 #: 記録は消えているので再実行が noop になりダイジェストが永久に立たなかった
 #: (2026-09-09 Codex 指摘)。手帳・コア記憶への書き込みには本線の痕跡が必ず残る、
 #: という透明性の約束を守るために、材料を memory.db へ耐久化する。
@@ -2230,17 +2231,17 @@ _CAPTURE_PENDING_DIGEST_KEY = "sluice_capture_pending_digest"
 
 
 def _load_pan_marker(persona: Any) -> Optional[str]:
-    """pan マーカー (前回採取した末尾 message id) を取得する (read-through)。
+    """処理済み位置マーカー (前回抽出した末尾 message id) を取得する (read-through)。
 
     persona 属性にキャッシュがあればそれを返す。無ければ永続ストア (memory.db の
     embed_metadata KV) からロードし、属性にキャッシュしてから返す。
 
     fail-closed (Codex 第八巡 修正 5): **未存在と読み取り失敗を区別する**。
-    「キーが無い」(初回 pan) は None を返すが、ストア読み出しの例外は
-    :class:`SluiceStorageUnavailableError` として送出し、pan・確定・退場を
-    止める — 例外を None へ丸めると一時的な読み取り障害が「初回 pan」に化け、
-    ①担当範囲が窓全体に広がって処理済みの履歴を採り直し、②確定時に
-    マーカーを**現在値より後ろへ書き戻す**縁ができる (マーカーは進む一方で
+    「キーが無い」(初回抽出) は None を返すが、ストア読み出しの例外は
+    :class:`SluiceStorageUnavailableError` として送出し、記憶抽出・確定・
+    古い会話の圧縮 (eviction) を止める — 例外を None にフォールバックすると一時的な読み取り障害が
+    「初回抽出」に化け、①担当範囲がコンテキストウィンドウ全体に広がって処理済みの履歴を
+    再抽出し、②確定時にマーカーを**現在値より後ろへ書き戻す**エッジケース (edge case) が生じる (マーカーは進む一方で
     なければならない)。
     """
     cached = getattr(persona, "_sluice_last_pan_id", None)
@@ -2274,7 +2275,7 @@ def _load_pan_marker(persona: Any) -> Optional[str]:
         # 読み取り障害はこの型に揃える (2026-09-09 Codex 指摘) — 呼び出し側は
         # 「マーカーが読めない」を一つの型で捕まえて前進・飛ばしを止められる。
         # 生の例外のままだと、捕まえる側が provider 依存の型を列挙することに
-        # なり、取りこぼした型が呼び出し元まで素通りする。
+        # なり、取りこぼした型が呼び出し元まで未捕捉のまま伝播する。
         raise SluiceStorageUnavailableError(
             f"pan marker read failed: {exc}"
         ) from exc
@@ -2284,12 +2285,13 @@ def _load_pan_marker(persona: Any) -> Optional[str]:
 
 
 def _save_pan_marker(persona: Any, last_id: str) -> None:
-    """pan マーカーを永続ストアと persona 属性の両方に書く。
+    """処理済み位置マーカーを永続ストアと persona 属性の両方に書く。
 
-    **永続が先、属性は成功後** (Codex 第六巡 修正 2)。永続化の失敗は握り潰さず
-    送出する — finalize 失敗として台帳が applied のまま残り、次回の再適用 →
-    再 finalize で回収される。属性だけ先に進めると、確定していないのに次回の
-    span 起点 (= 台帳の identity キー) が動き、記録済み結果に合流できなくなる。
+    **永続が先、属性は成功後** (Codex 第六巡 修正 2)。永続化の失敗は無視せず
+    送出する — finalize 失敗として execution_ledger の記録が applied のまま残り、
+    次回の再適用 → 再 finalize で回収される。属性だけ先に進めると、確定していないのに
+    次回の span 起点 (= execution_ledger の identity キー) が動き、記録済み結果に
+    合流できなくなる。
     """
     adapter = getattr(persona, "sai_memory", None)
     conn = getattr(adapter, "conn", None) if adapter is not None else None
@@ -2312,9 +2314,9 @@ _PENDING_DIGEST_COUNTS = ("messages", "memos", "core", "promises")
 #: 貯まっている材料の文字列の欄 (無ければ None)。
 #: - ``period_start`` / ``period_end``: 読み返した期間 ('YYYY-MM-DD')。
 #: - ``last_chunk_id``: 最後に足したチャンクの先頭 message id。同じチャンクを
-#:   やり直した回に二重加算しないための冪等キー (修正 B)。
-#: - ``flush_nonce``: 本線へ立てる一行に刻む識別子。追記の前に採番して永続する
-#:   ことで、「追記成功・消し込み失敗」の後の再実行が二度目の一行を立てない
+#:   やり直した回に二重加算しないための重複防止キー (冪等キー / 修正 B)。
+#: - ``flush_nonce``: 本線へ立てる一行に埋め込む識別子。追記の前に採番して永続する
+#:   ことで、「追記成功・クリア失敗」の後の再実行が二度目の一行を立てない
 #:   (修正 C)。
 _PENDING_DIGEST_STRINGS = (
     "period_start", "period_end", "last_chunk_id", "flush_nonce",
@@ -2339,10 +2341,10 @@ def _pending_digest_conn(persona: Any):
 
 
 def _load_pending_digest(persona: Any) -> Dict[str, Any]:
-    """貯まっているダイジェストの材料を読む (無ければ空の器)。
+    """貯まっているダイジェストの材料を読む (無ければ空のデータ構造)。
 
     壊れた値 (JSON にならない / 辞書でない) は空として扱う — ダイジェスト一行の
-    材料であって、採取そのものの成立条件ではないので、ここで走行を止めない。
+    材料であって、記憶抽出そのものの成立条件ではないので、ここで実行を止めない。
 
     一方、**ストアが読めない**例外は送出する (Codex 第二巡 修正 A)。読めないのを
     「空」と誤認したまま :func:`_merge_pending_digest` が書き戻すと、貯まっていた
@@ -2395,15 +2397,15 @@ def _merge_pending_digest(
 ) -> None:
     """チャンク 1 個ぶんの適用数を、貯まっている材料へ足して書き戻す。
 
-    ``chunk_start_id`` (そのチャンクの先頭 message id = 実行台帳の identity と
-    同じ値) で**冪等**にする (Codex 第二巡 修正 B)。貯まっている材料の
-    ``last_chunk_id`` と一致したら何も足さずに返る — 台帳の記録済み結果で同じ
+    ``chunk_start_id`` (そのチャンクの先頭 message id = execution_ledger の identity と
+    同じ値) で**再実行しても安全 (冪等)** にする (Codex 第二巡 修正 B)。貯まっている材料の
+    ``last_chunk_id`` と一致したら何も足さずに返る — execution_ledger の記録済み結果で同じ
     チャンクをやり直した回 (LLM は呼ばず適用だけ再実行する経路) が、同じ件数を
     二度足さないため。足すときは ``last_chunk_id`` を更新して書く。
 
     適用ゼロのチャンクは呼び出し側がそもそも呼ばない (``last_chunk_id`` は適用の
     あったチャンクだけ進む) — ゼロのチャンクのやり直しは足すものが無いので、
-    冪等キーが進んでいなくても二重にはならない。
+    重複防止キー (冪等キー) が進んでいなくても二重にはならない。
     """
     current = _load_pending_digest(persona)
     if chunk_start_id and current.get("last_chunk_id") == chunk_start_id:
@@ -2449,12 +2451,12 @@ def _compute_span(
     current_messages: List[Dict[str, Any]],
     prev_marker: Optional[str],
 ) -> tuple[Optional[str], Optional[str]]:
-    """このスルースの一手が担当した範囲 (span_start_id, span_end_id) を計算する。
+    """この Sluice (記憶抽出) の一手が担当した範囲 (span_start_id, span_end_id) を計算する。
 
-    範囲 = 前回のパンマーカーの次のメッセージ〜今回の窓の末尾。機械が知っている
-    値だけで組む — 本人の申告は使わない (§13.6)。マーカーが窓に無い (押し出されて
-    消えた / 初回) ときは窓の先頭が起点。マーカーが窓の末尾と一致する (新規なし)
-    ときは末尾 1 点に縮退する。
+    範囲 = 前回の処理済み位置マーカーの次のメッセージ〜今回のウィンドウの末尾。システムが
+    保持する値だけで組む — 本人 (LLM) の自己指定には依存しない (§13.6)。マーカーが
+    ウィンドウに無い (押し出されて消えた / 初回) ときはウィンドウの先頭が起点。
+    マーカーがウィンドウの末尾と一致する (新規なし) ときは末尾 1 点に縮退する。
     """
     ids = [
         m.get("id") for m in current_messages
@@ -2475,11 +2477,11 @@ def _message_event_date(persona: Any, message_id: Optional[str]) -> Optional[str
     """メッセージ id から「できごとの日」('YYYY-MM-DD') を機械で導く。
 
     二つの時刻の刻印 (docs/intent/sluice_coverage_gaps.md B-2) の供給源。
-    採取元の範囲の**末尾メッセージ**の保存時刻 (messages.created_at) を日粒度に
-    落とす — 本人・LLM に申告させない。読めない (行が無い・時刻が欠落・変換
+    抽出元の範囲の**末尾メッセージ**の保存時刻 (messages.created_at) を日単位に
+    変換する — 本人・LLM には指定させない。読めない (行が無い・時刻が欠落・変換
     不能) ときは None を返し、記録は event_date NULL で書かれる (読み手は
-    作成日で代替する)。刻印できない事情で採取を止めない — 時刻の欄は提示の
-    並びのためのもので、採取の成立条件ではない。
+    作成日で代替する)。刻印できない事情で抽出を止めない — 時刻の欄は提示の
+    並びのためのもので、抽出の成立条件ではない。
     """
     if not message_id:
         return None
@@ -2514,11 +2516,11 @@ def _message_event_date(persona: Any, message_id: Optional[str]) -> Optional[str
 
 # (旧: コンテキスト超過の後退 §13.5-1 — 2026-09-08 廃止。
 #  docs/intent/sluice_coverage_gaps.md 第一段 A: 「直近の組を外して再試行」は
-#  1 組はみ出したための設計で、巨大な冷たい窓には無力なまま 429 の連打だけを
+#  1 組はみ出したための設計で、巨大なキャッシュ期限切れのウィンドウには無力なまま 429 の連打だけを
 #  生んだ。しかも文字列マーカー "request too large" が OpenAI の 429 TPM 超過に
 #  一致してレート制限をコンテキスト超過に誤分類していた。現行は「入らない量の
 #  ときは走らせない」(run_metabolism 側の量判定) に一本化し、本物の超過は
-#  通常の失敗として送出 → 退場停止 → 次回再試行に乗る。)
+#  通常の失敗として送出 → 古い会話の圧縮 (eviction) 停止 → 次回再試行に乗る。)
 
 
 # ---------------------------------------------------------------------------
@@ -2528,45 +2530,46 @@ def _message_event_date(persona: Any, message_id: Optional[str]) -> Optional[str
 class SluiceOutputError(RuntimeError):
     """構造化出力がスキーマに適合しない。
 
-    壊れた応答を「採取なし」へ丸めると、ゲート (§13.3) が通ったことにされて
-    未採取のまま退場が進む — だから fail-closed: 送出して退場を止め、次回
-    再試行に乗せる。「採取なし」と認めるのはスキーマに適合した明示的な空
-    (各欄が空配列) だけ。
+    壊れた応答を「抽出なし」として扱うと、ゲート (§13.3) が通ったことにされて
+    未抽出のまま古い会話の圧縮 (eviction) が進む — だから fail-closed: 送出して
+    圧縮 (eviction) を止め、次回再試行に乗せる。「抽出なし」と認めるのはスキーマに
+    適合した明示的な空 (各欄が空配列) だけ。
     """
 
 
 class SluiceExecutionBlockedError(RuntimeError):
-    """実行台帳が同じ担当範囲の実行をブロックしている (running / unknown 等)。"""
+    """execution_ledger が同じ担当範囲の実行をブロックしている (running / unknown 等)。"""
 
 
 class SluiceStorageUnavailableError(RuntimeError):
-    """記憶ストレージ (SAIMemory adapter) が未準備でスルースを実行できない。
+    """記憶ストレージ (SAIMemory adapter) が未準備で Sluice (記憶抽出) を実行できない。
 
     fail-closed: 成功扱いのスキップは**明示的な disabled だけ**。ストレージ
-    未準備を skip=成功へ丸めると、採取ゼロのまま退場が進み「全経験は退場前に
-    一度本人の目を通る」(v3 §13.3) が静かに破れる — 送出して退場を止める。
+    未準備を skip=成功として扱うと、抽出ゼロのまま古い会話の圧縮 (eviction) が進み
+    「全経験は圧縮前に一度本人の目を通る」(v3 §13.3) が静かに破れる — 送出して
+    圧縮 (eviction) を止める。
     """
 
 
 class SluiceContextUnavailableError(RuntimeError):
     """実入力の履歴 ID 列 (presented_message_ids) が取得できない。
 
-    見た集合 (退場の包含検算の一次データ) は _prepare_context が実際に組み込んだ
-    履歴の ID 列だけを正とする (Codex 第四巡 修正 1)。取得できない = 何を見たか
-    証明できないので fail-closed — 別読みの近似や「渡された窓で代用」の
-    fail-open はしない。送出して退場を止め、次回再試行に乗せる。
+    見た集合 (古い会話の圧縮 (eviction) の包含検証の一次データ) は _prepare_context が
+    実際に組み込んだ履歴の ID 列だけを正とする (Codex 第四巡 修正 1)。取得できない =
+    何を見たか証明できないので fail-closed — 別読みの近似や「渡されたウィンドウで代用」の
+    fail-open はしない。送出して圧縮 (eviction) を止め、次回再試行に乗せる。
     """
 
 
 class SluiceEmptySeenSetError(RuntimeError):
-    """このスルースが 1 通も見ていない (見た集合が空)。
+    """この Sluice (記憶抽出) が 1 通も見ていない (見た集合が空)。
 
     Codex 第八巡 修正 2: 履歴の実入力が空等で「何も見ていない」結果に
     なったとき、それを適用・確定してしまうと、マーカーは進まない
-    のに台帳が completed になり、以降は**同じ安定キーの記録が永久に再利用**
-    されて新しい LLM コールが起きない (退場側は空の見た集合を拒むので、末尾の
-    退場が止まったままになる)。完了の条件は「最低 1 通は本人の目を通った」—
-    満たさない結果は適用前に送出し、mark_failed → 次回の新しい LLM コールで
+    のに execution_ledger の記録が completed になり、以降は**同じ安定キーの記録が
+    永久に再利用**されて新しい LLM コールが起きない (圧縮 (eviction) 側は空の見た集合を
+    拒むので、末尾の圧縮処理が止まったままになる)。完了の条件は「最低 1 通は本人の目を
+    通った」— 満たさない結果は適用前に送出し、mark_failed → 次回の新しい LLM コールで
     やり直す (副作用ゼロの段なので再試行が安全)。
     """
 
@@ -2576,10 +2579,10 @@ _LIST_FIELDS = (
     "want_memos", "did_memos", "promise_adds", "promise_updates",
 )
 
-#: コア記憶の三一覧 (棄却の件数を「コア記憶の操作」へ束ねるときに使う)。
+#: コア記憶の三一覧 (棄却の件数を「コア記憶の操作」へ集計するときに使う)。
 _CORE_FIELDS = ("core_adds", "core_updates", "core_removes")
 
-#: 約束の二一覧 (棄却の件数を「約束」へ束ねるときと、旧世代判定に使う)。
+#: 約束の二一覧 (棄却の件数を「約束」へ集計するときと、旧世代判定に使う)。
 _PROMISE_FIELDS = ("promise_adds", "promise_updates")
 
 #: 判断ターン記録・ログ用の欄の呼び名 (まはーが読む面には実装名を出さない)。
@@ -2596,9 +2599,9 @@ _FIELD_LABELS: Dict[str, str] = {
 #: 各欄の要素が持ちうるフィールドの実行時型 (Codex 第八巡 修正 6)。
 #: 応答スキーマは型を宣言しているが、**保証はされない** (プロバイダによっては
 #: 型が崩れる)。ここを通さないと ``.strip()`` などが要素単位の棄却より外側で
-#: 例外になり、pan 全体が落ちる。しかも落ちるのが台帳への凍結より後だと、
-#: 壊れた記録が再利用され続けて同じ例外を繰り返す — だから**凍結より前**に
-#: 検査し、型の壊れた要素だけを落とす。
+#: 例外になり、記憶抽出処理全体が失敗する。しかも失敗するのが execution_ledger への保存より後だと、
+#: 壊れた記録が再利用され続けて同じ例外を繰り返す — だから**保存より前**に
+#: 検査し、型の壊れた要素だけを除外する。
 _ELEMENT_FIELD_TYPES: Dict[str, Dict[str, str]] = {
     "core_adds": {"content": "string"},
     "core_updates": {"memory_ref": "string", "content": "string"},
@@ -2653,11 +2656,11 @@ def _first_type_error(field: str, item: Dict[str, Any]) -> Optional[str]:
     """要素の中で最初に見つかった形の不正の説明。問題が無ければ None。
 
     **必須欄** (応答スキーマの required と同じ集合) の欠落・null は要素の
-    形の不正として拾う (Codex 四巡目) — 「未指定」へ丸めて適用側の要素棄却に
-    落とすと、凍結後の破損検出 (:func:`_recorded_response_unusable` の
-    「再読で棄却が出る = 破損」) がこの形だけ素通りし、壊れた記録が採り直され
-    ないまま completed になる。**任意欄**の省略と null は従来どおり未指定として
-    通し、値があるのに型が違うものだけを拾う。
+    形の不正として拾う (Codex 四巡目) — 「未指定」にフォールバックして適用側の要素棄却に
+    回すと、保存後の破損検出 (:func:`_recorded_response_unusable` の
+    「再読で棄却が出る = 破損」) がこの形だけすり抜けて通過し、壊れた記録が
+    再抽出されないまま completed になる。**任意欄**の省略と null は従来どおり
+    未指定として通し、値があるのに型が違うものだけを拾う。
     """
     for name in _ELEMENT_REQUIRED_FIELDS.get(field, ()):
         if item.get(name) is None:
@@ -2708,17 +2711,17 @@ def _parse_structured_result(
             f"{type(result).__name__}"
         )
     # 旧世代の欄が混ざった応答は fail-closed で全体棄却する — 適用側は現行の
-    # 欄しか読まないので、旧欄に入った操作は黙って失われる (schema は
+    # 欄しか読まないので、旧欄に入った操作はサイレントに失われる (schema は
     # 旧欄を含まないが、制約の緩いプロバイダは未知キーを出力しうる)。
-    # additionalProperties での禁止は Gemini が受け付けないため、関所は
-    # ここに置く。台帳の旧記録は :func:`_is_legacy_response` が別途弾く。
+    # additionalProperties での禁止は Gemini が受け付けないため、検証処理は
+    # ここに置く。execution_ledger の旧記録は :func:`_is_legacy_response` が別途弾く。
     for legacy_field in ("ops", "promises"):
         if legacy_field in result:
             raise SluiceOutputError(
                 f"legacy field {legacy_field!r} present in structured output "
                 f"(persona={persona_id}); rejecting to avoid silent loss"
             )
-    # 全欄必須 (Codex 第七巡 修正 1): 欄の省略・null を「採取なし」へ丸めない。
+    # 全欄必須 (Codex 第七巡 修正 1): 欄の省略・null を「抽出なし」へ丸めない。
     # 「空」と認めるのは明示的な空配列だけ。
     reflection = result.get("reflection")
     if not isinstance(reflection, str):
@@ -2760,46 +2763,46 @@ def _parse_structured_result(
 
 
 # ---------------------------------------------------------------------------
-# 実行台帳 (execution ledger) — 再試行の LLM 重複と適用重複を塞ぐ
+# 実行記録テーブル (execution_ledger) — 再試行の LLM 重複と適用重複を塞ぐ
 # ---------------------------------------------------------------------------
 #
 # ゲート化 (§13.3) で「部分適用 → 失敗 → 次回 Metabolism で再処理」が正規の
 # 経路になった。再処理が新しい LLM コールをすると、結果が揺れて前回の部分適用と
-# 重複する — だから **LLM の構造化結果そのものを台帳 (RESULT_JSON) に記録し、
+# 重複する — だから **LLM の構造化結果そのものを execution_ledger (RESULT_JSON) に記録し、
 # 同じ担当範囲の再処理は記録済み結果を再利用して適用だけやり直す**。
 #
-# 実行の identity は (persona, span_start_id)。担当範囲の起点はパンマーカーで
+# 実行の identity は (persona, span_start_id)。担当範囲の起点は処理済み位置マーカーで
 # 決まり、マーカーは成功時にしか進まないので、同じ論理単位の再試行は必ず同じ
 # 起点を持つ。終端 (span_end) を identity に含めないのは意図的 — 終端は
-# 退場が止まっている間に窓へ新着が積まれることで試行ごとに動き、
+# 古い会話の圧縮 (eviction) が止まっている間にウィンドウへ新着が積まれることで試行ごとに動き、
 # キーに含めると「同じ仕事の再試行」が別キーになって
-# 記録済み結果に合流できない (= 重複の穴が戻る)。実際に見た終端は identity
+# 記録済み結果に合流できない (= 重複を防ぐ仕組みに抜け漏れが生じる)。実際に見た終端は identity
 # ではなく記録の中身 (result.span_end_id) が持つ。
 #
 # 状態の使い方 (saiverse/execution_ledger.py の状態機械に素直に乗せる):
 # - claim → try_mark_running → LLM 呼び出し
 # - LLM 成功 + 出力検証通過 → mark_applied(result=構造化結果 + span + 同梱一覧)
-#   (適用ステップは冪等 (span 由来 idem_key・内容一致ガード) なので、ここが
+#   (適用ステップは再実行しても安全 (冪等: span 由来 idem_key・内容一致ガード) なので、ここが
 #   「不可逆な実行 = LLM コール」の確定点)
 # - 適用まで完走 → mark_completed / LLM・検証の失敗 → mark_failed (適用前の
 #   検証棄却 — 副作用ゼロなので claim がキーを退避して次回の新実行を許す)
 # - 適用の途中で失敗 → applied のまま残す → 次回が結果を再利用
 # - claim が running / unknown を返したら SluiceExecutionBlockedError (unknown は
-#   台帳の大原則どおり自動再実行しない — list_unknown での裁定待ち)
+#   execution_ledger の原則どおり自動再実行しない — list_unknown での確認・判断待ち)
 
 _LEDGER_KIND = "sluice.pan"
 
 
 #: 応答形式の世代印。旧世代の記録 (``ops`` 一本 = 2026-08-24 まで、
 #: ``promises`` 一本 = 2026-09-28 まで) が同じ担当範囲に残っている環境で、
-#: 新しい実行を**別キー**に立てるために使う。台帳は applied → failed の
+#: 新しい実行を**別キー**に立てるために使う。execution_ledger は applied → failed の
 #: 遷移を許さない (状態機械の規約) ので、読めない旧行は退避も上書きもせず
 #: そのまま残し、こちらが別キーで走り直す。
 _RESPONSE_FORMAT_TAG = "promise2"
 
 
 def _get_ledger(lifecycle: Any) -> Optional[Any]:
-    """manager 所有の ExecutionLedger を引く。無ければ None (台帳なしで動く)。"""
+    """manager 所有の ExecutionLedger を引く。無ければ None (execution_ledger なしで動く)。"""
     manager = getattr(lifecycle, "manager", None)
     if manager is None:
         return None
@@ -2811,9 +2814,9 @@ def _is_legacy_response(response: Any) -> bool:
 
     現行形式はコア記憶の三一覧 (``core_adds`` / ``core_updates`` /
     ``core_removes``) と約束の二一覧 (``promise_adds`` / ``promise_updates``)
-    を必ず全部持つ — :func:`_parse_structured_result` が凍結より前に全欄必須で
+    を必ず全部持つ — :func:`_parse_structured_result` が保存より前に全欄必須で
     検証しているため。旧形式をそのまま適用側へ渡すと欠けた一覧が空として
-    読まれ、「採取ゼロ」で completed になる (本人が指定したコア記憶や約束の
+    読まれ、「抽出ゼロ」で completed になる (本人が指定したコア記憶や約束の
     操作が静かに消える)。だから再利用せず、新しい LLM コールでやり直す
     (fail-closed)。
     """
@@ -2827,20 +2830,20 @@ def _is_legacy_response(response: Any) -> bool:
 
 
 def _recorded_response_unusable(response: Any, persona_id: Optional[str]) -> bool:
-    """記録済み応答が再適用に使えない形か (旧世代、または凍結後の破損)。
+    """記録済み応答が再適用に使えない形か (旧世代、または保存後の破損)。
 
     旧世代 (:func:`_is_legacy_response`) に加えて、現行の欄は揃っているのに
     形が壊れている記録 (欄が null・配列でない等) も「使えない」と判定する —
-    凍結の前には :func:`_parse_structured_result` の検証があるので正規の書き手
-    からは生まれないが、凍結後の破損・版ずれの記録を再適用側の寛容な読み
-    (:code:`_as_list` は非配列を空へ丸める) に通すと、**採取ゼロのまま
+    保存の前には :func:`_parse_structured_result` の検証があるので正規の書き手
+    からは生まれないが、保存後の破損・版ずれの記録を再適用側の寛容な読み
+    (:code:`_as_list` は非配列を空リストにフォールバックする) に通すと、**抽出ゼロのまま
     completed になり、本人が指定した操作が静かに失われる** (Codex 二巡目)。
     使えない記録は旧世代と同じ扱い — 再利用せず、別キーの新しい LLM コールで
-    採り直す。
+    再抽出する。
 
     要素単位の型不正 (content が int 等) も「使えない」と判定する (Codex
-    三巡目): 凍結されるのは検証済み (sanitized) の応答なので、再読で棄却が
-    一件でも出る = 凍結後の破損。生の記録をそのまま適用側へ流すと、適用側の
+    三巡目): 保存されるのは検証済み (sanitized) の応答なので、再読で棄却が
+    一件でも出る = 保存後の破損。生の記録をそのまま適用側へ流すと、適用側の
     ``.strip()`` 等が非文字列で例外化し、applied の行が残ったまま毎回同じ
     クラッシュを繰り返す (LLM 呼び出しの失敗処理の外なので mark_failed も
     走らない)。
@@ -2880,22 +2883,22 @@ def _recorded_result_unusable(
 
 
 def _restore_offered_tasks(raw: Any) -> Optional[Dict[str, Dict[str, Any]]]:
-    """台帳に凍結した約束の対応表 (:func:`_offered_task_map` の形) を読み戻す。
+    """execution_ledger に保存した約束の対応表 (:func:`_offered_task_map` の形) を復元する。
 
     読めるのは ``{"N": {"task_id": str, "revision": int, ...}}`` の形だけ。
     それ以外は **None (= 対応表の破損)** を返す (Codex 三巡目): 破損した
-    対応表で再適用すると、応答に凍結済みの約束の変更が「一覧にありません」
+    対応表で再適用すると、応答に保存済みの約束の変更が「一覧にありません」
     「スナップショット情報が無い」の要素棄却で失われたまま completed になり、
-    採り直しの機会が二度と来ない。None を受けた呼び出し側は記録ごと
-    「使えない」として別キーの採り直しへ回す。破損と判定するもの:
+    再抽出の機会が二度と来ない。None を受けた呼び出し側は記録ごと
+    「使えない」として別キーの再抽出へ回す。破損と判定するもの:
     dict でない / 要素が dict でない / ``task_id`` が非空文字列でない /
     ``revision`` が int でない (欠落・None を含む — 正規の書き手は常に int を
-    凍結する。None は update_entry で「省略 = 読み直し CAS」に化けるため
+    保存する。None は update_entry で「省略 = 読み直し CAS」に化けるため
     受けない)。
 
-    ``due_at`` の欠落・不正だけは破損ではなく :data:`_DUE_AT_UNKNOWN` へ倒す —
-    None は「一覧の時点で期限なし」の主張で clear_due の空振り成功の根拠に
-    なるため丸めないが、「不明」でも変更自体は実際の update_entry + CAS へ
+    ``due_at`` の欠落・不正だけは破損ではなく :data:`_DUE_AT_UNKNOWN` にフォールバックする —
+    None は「一覧の時点で期限なし」の主張で clear_due が対象なし (no-op) で
+    成功する根拠になるため「不明」と同一視しないが、「不明」でも変更自体は実際の update_entry + CAS へ
     進めて完全に適用できる (失われる操作が無い) ので、記録ごと捨てる理由に
     ならない。``content`` も同じ理由で不正は None (表示ラベルにしか使わない)。
     """
@@ -2903,7 +2906,7 @@ def _restore_offered_tasks(raw: Any) -> Optional[Dict[str, Dict[str, Any]]]:
         return None
     restored: Dict[str, Dict[str, Any]] = {}
     for position, snapshot in raw.items():
-        # 鍵は正典の書き手 (enumerate 1 始まり) が作る十進表記そのもの。
+        # 辞書のキーは正規の書き手 (enumerate 1 始まり) が作る十進表記そのもの。
         # "01" のような別表記は、応答の promise:1 が引く "1" と一致せず
         # 「一覧にありません」の静かな喪失になるので破損扱い (Codex 四巡目)。
         # 桁数上限は参照 (_PROMISE_REF_RE) と同じ 9 桁。
@@ -2946,14 +2949,14 @@ def _restore_offered_tasks(raw: Any) -> Optional[Dict[str, Dict[str, Any]]]:
 
 
 def _restore_offered_activities(raw: Any) -> Optional[Dict[int, str]]:
-    """台帳に凍結したアクティビティ一覧 ``{id: name}`` を読み戻す。
+    """execution_ledger に保存したアクティビティ一覧 ``{id: name}`` を復元する。
 
-    鍵は凍結時に ``str(id)`` で書かれるので、十進の非負整数表記だけを int へ
-    戻す。それ以外の鍵・str でない名前は **None (= 記録の破損)** — 約束の
+    辞書のキーは保存時に ``str(id)`` で書かれるので、十進の非負整数表記だけを int へ
+    戻す。それ以外のキー・str でない名前は **None (= 記録の破損)** — 約束の
     対応表 (:func:`_restore_offered_tasks`) と同じ理由で、破損した一覧で
-    再適用するとメモの採取が要素棄却で失われたまま completed になるか、
-    鍵の ``int()`` が例外化して applied の行が残ったまま毎回クラッシュする
-    (Codex 三巡目・四巡目の同族を自前で掃いた分)。
+    再適用するとメモの抽出が要素棄却で失われたまま completed になるか、
+    キーの ``int()`` が例外化して applied の行が残ったまま毎回クラッシュする
+    (Codex 三巡目・四巡目と同系統の不具合を自前で修正した分)。
     """
     if not isinstance(raw, dict):
         return None
@@ -2961,9 +2964,9 @@ def _restore_offered_activities(raw: Any) -> Optional[Dict[int, str]]:
     for key, name in raw.items():
         # 凍結形式は str(id) の正準十進表記だけ。"01" のような別表記を int へ
         # 正規化すると "1" と衝突して別の活動の名前を上書きできるため、
-        # 正準でない鍵は破損として記録ごと採り直す (Codex 五巡目)。正準性は
+        # 正準でない辞書のキーは破損として記録ごと採り直す (Codex 五巡目)。正準性は
         # パターンで判定する (先頭ゼロ無し + 桁数上限) — str(int(key)) の
-        # 比較は 4300 桁超の鍵で int() 自体が ValueError になり、None を
+        # 比較は 4300 桁超のキーで int() 自体が ValueError になり、None を
         # 返せずクラッシュループに化ける (Codex 六巡目)。
         if not (isinstance(key, str) and re.fullmatch(r"0|[1-9][0-9]{0,8}", key)):
             return None
@@ -2979,13 +2982,13 @@ def _find_recorded_result(ledger: Any, ledger_key: str) -> Optional[Dict[str, An
     見つかれば ``{execution_id, status, response, span_start_id, span_end_id,
     seen_ids, rejections, offered_activities, offered_tasks, core_snapshot,
     prompt}`` を返す。**記録が無ければ** None。``offered_tasks`` は
-    :func:`_restore_offered_tasks` の読み戻しで、**破損なら None** — 呼び出し
-    側は :func:`_recorded_result_unusable` で記録ごと採り直しへ回す。
+    :func:`_restore_offered_tasks` による復元結果で、**破損なら None** — 呼び出し
+    側は :func:`_recorded_result_unusable` で記録ごと再抽出へ回す。
 
-    fail-closed (第八巡 修正 5 の同族): 台帳の読み出し例外は「記録なし」へ
-    丸めず送出する。丸めると、記録があるのに無いものとして扱って新しい LLM
+    fail-closed (第八巡 修正 5 と同系統): execution_ledger の読み出し例外は「記録なし」に
+    フォールバックせず送出する。フォールバックすると、記録があるのに無いものとして扱って新しい LLM
     コールへ進み (課金と結果の揺れ)、その先の claim が既存行に当たって
-    ブロック例外になる — 失敗の顔が本当の原因 (台帳が読めない) から遠ざかる。
+    ブロック例外になる — 見かけのエラーが本当の原因 (execution_ledger が読めない) から遠ざかる。
     """
     existing = ledger.find_execution(_LEDGER_KIND, ledger_key)
     if not existing:
@@ -3042,20 +3045,20 @@ def _call_sluice_llm(
         "core_snapshot": {core_id: 本文ハッシュ (スナップショット時点)},
         "prompt": 注入プロンプト}``
 
-    例外 (LLM エラー・出力不適合) はそのまま送出する — 呼び出し元が台帳の
-    mark_failed とゲート失敗 (退場停止) に写像する。送る中身が実際に使う
+    例外 (LLM エラー・出力不適合) はそのまま送出する — 呼び出し元が execution_ledger の
+    mark_failed とゲート失敗 (古い会話の圧縮 eviction の停止) に写像する。送る中身が実際に使う
     モデルに入らないときは LLM を呼ばずに :class:`SluiceInputTooLargeError` を
     送出する (run_metabolism はこれを量による飛ばしと同じ扱いにする)。
     """
     runtime = lifecycle.runtime
     persona_id = getattr(persona, "persona_id", None)
 
-    # model は呼び出し元 (run_metabolism) が窓を撮ったのと同じ model_key に
-    # 揃える (Codex 2026-08-24 #2): 窓と畳み (folds) と anchor 行は
-    # (persona, model) ごとなので、ここで別 model に解決すると退場計画の窓と
-    # スルース入力が別物になり、prefix の凍結 (pinned_anchor_id) も別 Session
-    # の起点を凍結する誤りになる。窓取得・畳み適用・hot 判定・prefix 組成・
-    # LLM 呼び出しの全部がこの一つの model_key で揃う。
+    # model は呼び出し元 (run_metabolism) がウィンドウを取得したのと同じ model_key に
+    # 揃える (Codex 2026-08-24 #2): ウィンドウと要約圧縮 (folds) と anchor 行は
+    # (persona, model) ごとなので、ここで別 model に解決すると古い会話の圧縮 (eviction) 計画の
+    # ウィンドウと Sluice (記憶抽出) 入力が別物になり、prefix の固定 (pinned_anchor_id) も別 Session
+    # の起点を固定する誤りになる。ウィンドウ取得・圧縮 (folds) 適用・キャッシュ有効期限内 (hot) 判定・
+    # prefix 組成・LLM 呼び出しの全部がこの一つの model_key で揃う。
     # intent gold_panning §5-7「lightweight への分岐は書かない」は tier 分岐の
     # 禁止 (判断の質を軽量 tier へ落とさない) であって、セッションの model へ
     # の統一とは別問題 (§5-7 の注記参照)。model_key が来ない互換経路
@@ -3069,19 +3072,19 @@ def _call_sluice_llm(
         execution_context = execution_context.with_model(model_key)
 
     # メインラインと同じ context を組み、末尾に注入プロンプトを 1 つ足す。
-    # 直前の応答コールで prefix が温まっている前提 (defer-to-hot が保証)。
-    # 起点の凍結 (window_anchor_id → pinned_anchor_id): 呼び出し元
-    # (run_metabolism) が実行頭に撮った窓の起点をそのまま使い、組成中の起点
+    # 直前の応答コールで prefix のキャッシュが有効期限内 (hot) である前提 (defer-to-hot が保証)。
+    # 起点の固定 (window_anchor_id → pinned_anchor_id): 呼び出し元
+    # (run_metabolism) が実行頭に取得したウィンドウの起点をそのまま使い、組成中の起点
     # 前進 (§14-2 機構1) を判定ごと走らせない — 「一回の整理は一つの一貫した
-    # 窓で最後まで走る」(2026-08-24 まはー裁定)。前回の会話 prefix はこの
-    # 起点で組まれているので、凍結は温まった prefix を守る方向でもある
+    # ウィンドウで最後まで走る」(2026-08-24 まはーによる設計決定)。前回の会話 prefix はこの
+    # 起点で組まれているので、固定はキャッシュ済みの有効な prefix を守る方向でもある
     # (実行中の前進はむしろ prefix を変えてキャッシュを壊していた)。
     # context_meta: 今回の prefix の anchor を call-local で受け取る (§3.2)。
     context_meta: Dict[str, Any] = {}
     context_messages = list(runtime._prepare_context(
         persona, building_id, None, model_key=execution_context.model_key,
         context_meta=context_meta,
-        # コア記憶・手帳の採取はメインラインへの一手 = ペルソナ本人の判断として残る。
+        # コア記憶・手帳の記憶抽出はメインラインへの一手 = ペルソナ本人の判断として残る。
         persona_voiced=True,
         pinned_anchor_id=window_anchor_id,
     ) or [])
@@ -3102,7 +3105,7 @@ def _call_sluice_llm(
     offered_activities = dict(activities)
     open_tasks = _list_open_tasks(lifecycle, persona)
     # 約束は一覧の位置 N → スナップショット (task_id と、CAS 用の revision —
-    # 実行中のユーザー編集へ黙って上書きしないための照合値)。
+    # 実行中のユーザー編集へサイレントに上書きしないための照合値)。
     offered_tasks = _offered_task_map(open_tasks)
     # コア記憶の現況を一度読み、プロンプト同梱と CAS スナップショット
     # (id → 本文ハッシュ。Codex 第七巡 修正 2 — タスク帳 CAS の同族) の両方に使う。
@@ -3111,7 +3114,7 @@ def _call_sluice_llm(
         str(mem.id): _core_content_hash(mem.content) for mem in core_memories
     }
     # 今日すでに手帳に書いたもの (本人がスペルで書いた分を含む) — 同じ日の
-    # 再採取を減らすため、アクティビティ一覧と同じ読みの配下から一度で取る。
+    # 再抽出を減らすため、アクティビティ一覧と同じ読みの配下から一度で取る。
     today_memos = _list_today_memos(persona, activities)
     prompt = _build_sluice_prompt(
         persona, activities, open_tasks, core_memories, core_total_chars,
@@ -3131,7 +3134,7 @@ def _call_sluice_llm(
     # 第一段 A)。旧 §13.5-1 の後退方式 (超過エラーで直近の組を外して再試行) は
     # 廃止した — 入らない量の窓はそもそも呼び出し元 (run_metabolism) の量判定が
     # 走らせない。本物のコンテキスト超過を含むあらゆる失敗は送出し、呼び出し元の
-    # 退場停止 → 次回再試行に乗る。
+    # 古い会話の圧縮 (eviction) 停止 → 次回再試行に乗る。
     # 注入プロンプトは role=system のシステム通知として足す (head を組んだ列
     # なので、送り先のモデルに合わせた変換はクライアント層が行う —
     # docs/intent/system_notice_delivery.md)。記録の paired_action_text には
@@ -3143,7 +3146,7 @@ def _call_sluice_llm(
     # 比べるのは実際に使うモデル (構造化出力の都合で差し替わった後) の上限で、
     # 応答の枠はそのクライアントが送る上限、答えの形の指定も入力に数える。
     # 入らなければ LLM を呼ばずに送出する — run_metabolism は量による飛ばしと
-    # 同じ扱いにする (範囲を記録して畳みを進める)。
+    # 同じ扱いにする (範囲を記録して圧縮を進める)。
     _ensure_input_fits(
         messages, execution_context.model_key, persona_id=persona_id,
         llm_client=llm_client, response_schema=_RESPONSE_SCHEMA,
@@ -3154,8 +3157,8 @@ def _call_sluice_llm(
         response_schema=_RESPONSE_SCHEMA,
         temperature=runtime._default_temperature(persona),
         # このコールだけの出力上限 (per-call)。対応していない
-        # プロバイダのクライアントは generate の **kwargs が
-        # 黙って落とす — 上限が効かないだけで、例外にはしない。
+        # プロバイダのクライアントは generate の **kwargs で
+        # サイレントに無視する — 上限が効かないだけで、例外にはしない。
         max_output_tokens=_MAX_OUTPUT_TOKENS,
         **runtime._get_cache_kwargs(persona_id),
     )
@@ -3188,19 +3191,19 @@ def _call_sluice_llm(
         except Exception:
             LOGGER.warning("[sluice] anchor touch failed (persona=%s)", persona_id, exc_info=True)
 
-    # 構造化出力の検証 (fail-closed — 壊れた応答を「採取なし」へ丸めない)。
-    # 要素内フィールドの型検査もここ = **台帳への凍結より前**で行う
+    # 構造化出力の検証 (fail-closed — 壊れた応答を「抽出なし」として扱わない)。
+    # 要素内フィールドの型検査もここ = **記録テーブル (execution_ledger) への凍結より前**で行う
     # (Codex 第八巡 修正 6: 壊れた要素を凍結しないので、再適用が同じ例外を
-    # 繰り返す縁ができない)。
+    # 繰り返すエッジケース (edge case) が生じない)。
     parsed, rejections = _parse_structured_result(result, persona_id)
 
     # 見た集合 = 実入力の履歴 ID 列そのもの (後退方式の廃止で件数の引き算は
-    # 無くなった)。退場側の包含検算 (_eviction_within_seen) の一次データ。
+    # 無くなった)。古い会話の圧縮 (eviction) 側の包含検証 (_eviction_within_seen) の一次データ。
     seen_ids = list(presented_ids)
     if not seen_ids:
         # 1 通も見ていない結果は完了させない (Codex 第八巡 修正 2)。凍結すると
         # マーカー据え置きのまま completed になり、以後は同じ記録が再利用されて
-        # LLM が二度と走らず、末尾の退場が永久に止まる。
+        # LLM が二度と走らず、末尾の古い会話の圧縮 (eviction) が永久に止まる。
         raise SluiceEmptySeenSetError(
             f"the sluice saw no messages (persona={persona_id}, "
             f"presented={len(presented_ids)}); "
@@ -3236,42 +3239,42 @@ def run_sluice(
     window_anchor_id: Optional[str] = None,
     model_key: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """スルース本体。押し出し直前のメインライン prefix に 1 手足して採取を判断させる。
+    """Sluice (記憶抽出) 本体。押し出し直前のメインライン prefix に 1 手足して抽出を判断させる。
 
-    例外は送出する — 隔離しない。呼び出し元 (run_metabolism) はスルースの失敗で
-    退場を止め、次の Metabolism 機会に再試行する (§13.3 の「確実に通るゲート」)。
+    例外は送出する — 隔離しない。呼び出し元 (run_metabolism) は Sluice の失敗で
+    古い会話の圧縮 (eviction) を止め、次の Metabolism 機会に再試行する (§13.3 の「確実に通るゲート」)。
 
     確定の二段階化 (Codex 第五巡 修正 2): 適用 (コア記憶・メモ・約束) までは
-    本体が行い、**確定 (台帳の mark_completed + 判断ターン記録の永続 + 完了通知 +
-    パンマーカー前進)** は返り値の ``finalize`` クロージャに割ってある。
+    本体が行い、**確定 (記録テーブル (execution_ledger) の mark_completed + 判断ターン記録の永続 + 完了通知 +
+    処理済み位置マーカー前進)** は返り値の ``finalize`` クロージャに分離してある。
     ``finalize=True`` (既定) は本体内で即確定する (Memory 窓からの手動生成など
     直接呼びの経路)。``finalize=False`` の呼び出し元
-    (run_metabolism) は、マーカー前進が未提示メッセージを跨がないことを検算して
-    からクロージャを呼ぶ — 確定を保留した回の記録は台帳に applied のまま残り、
-    次回は記録の再適用から入り直す (適用は冪等なので重複しない)。
+    (run_metabolism) は、マーカー前進が未提示メッセージを跨がないことを検証して
+    からクロージャを呼ぶ — 確定を保留した回の記録は記録テーブル (execution_ledger) に applied のまま残り、
+    次回は記録の再適用から入り直す (適用は再実行しても安全 (冪等) なので重複しない)。
 
     Args:
         lifecycle: SessionLifecycle インスタンス (lifecycle.runtime で SEARuntime)。
         current_messages: run_metabolism の手元の提示窓。
-        evict_count: 今回押し出される件数 (ログ用。退場は episode 単位になったので
+        evict_count: 今回押し出される件数 (ログ用。古い会話の圧縮 (eviction) は episode 単位になったので
             窓の先頭からの連続とは限らない — chronicle_eviction.md §5)。
-        run_id: スルース実行 ID (冪等キーの種)。省略時は乱数採番。テストと
+        run_id: Sluice 実行 ID (冪等キーの元)。省略時は乱数採番。テストと
             再適用検証用に注入可能にしてある。
         window_anchor_id: ``current_messages`` を撮った窓の起点。渡されると
-            スルースのプロンプト組成はこの起点に**凍結**され、組成中の起点
-            前進 (§14-2 機構1) は判定ごと走らない — 退場計画の土台とスルース
-            入力が同じ窓になる (2026-08-24 まはー裁定「一回の整理は一つの
+            Sluice のプロンプト組成はこの起点に**凍結**され、組成中の起点
+            前進 (§14-2 機構1) は判定ごと走らない — 古い会話の圧縮 (eviction) 計画の土台と Sluice
+            入力が同じ窓になる (2026-08-24 まはー設計決定「一回の整理は一つの
             一貫した窓で最後まで走る」)。凍結起点で組めなければ
             :class:`~sea.runtime_context.PinnedAnchorUnavailableError` が
-            送出され、退場停止に乗る (通常解決へのフォールバック禁止)。
+            送出され、eviction 停止に乗る (通常解決へのフォールバック禁止)。
             None は互換経路 (窓が起点を持たないブートストラップ等) で、
             従来どおり組成側が起点を解決する。**契約: 非空の
             ``current_messages`` を渡す呼び出し元は必ず起点も渡すこと** —
-            渡さないと組成側の解決 (§14-2 前進つき) が復活し、退場計画の
-            土台とスルース入力が別々の窓になる (run_metabolism は関所で
-            この形を "failed" に落とす)。
+            渡さないと組成側の解決 (§14-2 前進つき) が復活し、eviction 計画の
+            土台と Sluice 入力が別々の窓になる (run_metabolism はチェックポイント・検証処理で
+            この形を "failed" としてエラーにする)。
         model_key: 呼び出し元 (run_metabolism) が窓を撮った model。プロンプト
-            組成 (head / 畳み / prefix) と LLM 呼び出しをこの model の
+            組成 (head / 圧縮 / prefix) と LLM 呼び出しをこの model の
             Session に揃える。None は互換経路で standard tier を解決する。
 
     Returns:
@@ -3281,12 +3284,12 @@ def run_sluice(
          "skipped": bool, "reason": str|None,
          "seen_span_end": str|None, "seen_ids": list[str]|None}
 
-        ``seen_ids`` は**このスルースが実際に LLM 入力に含めたメッセージ ID の
+        ``seen_ids`` は**この Sluice が実際に LLM 入力に含めたメッセージ ID の
         集合** (記録済み結果の再適用ではその記録の集合)。呼び出し元
-        (run_metabolism) は退場計画の対象 ID 全件がここに含まれるかを検算する —
-        欠けがあれば退場は見送り (§13.3 の不変条件: 全経験は退場前に一度本人の
-        目を通る)。None は skipped (disabled) だけで、そのとき退場は「採取なしで
-        忘れる」設計どおり進む。``seen_span_end`` は見た範囲の末尾 (パンマーカー
+        (run_metabolism) は eviction 計画の対象 ID 全件がここに含まれるかを検証する —
+        欠けがあれば eviction はスキップ (§13.3 の不変条件: 全経験は圧縮 (eviction) 前に一度本人の
+        目を通る)。None は skipped (disabled) だけで、そのとき eviction は「抽出なしで
+        忘れる」設計どおり進む。``seen_span_end`` は見た範囲の末尾 (処理済み位置マーカー
         と同じ値 — 観測・テスト用)。
 
         skipped=True で返るのは**明示的な disabled だけ**。ストレージ未準備は
@@ -3294,7 +3297,7 @@ def run_sluice(
         1 通も見ないまま終わった回は :class:`SluiceEmptySeenSetError` を送出する
         (Codex 第八巡 修正 2 — 「最低 1 通は本人の目を通った」が完了の条件)。
         送る中身が使うモデルに入らない回は LLM を呼ばずに
-        :class:`SluiceInputTooLargeError` を送出する (台帳は failed。呼び出し元の
+        :class:`SluiceInputTooLargeError` を送出する (記録テーブル (execution_ledger) は failed。呼び出し元の
         run_metabolism は量による飛ばしと同じ扱いにする)。
     """
     def _skipped(reason: str) -> Dict[str, Any]:
@@ -3315,7 +3318,7 @@ def run_sluice(
     adapter = getattr(persona, "sai_memory", None)
     if adapter is None or not getattr(adapter, "is_ready", lambda: False)():
         # fail-closed (Codex 第三巡 修正 3): 成功扱いのスキップは disabled だけ。
-        # ストレージ未準備は送出してゲート失敗 (退場停止) に写像する。
+        # ストレージ未準備は送出してゲート失敗 (古い会話の圧縮 (eviction) 停止) に写像する。
         raise SluiceStorageUnavailableError(
             f"persona memory storage is not ready (persona={persona_id}); "
             "eviction must not proceed without capture"
@@ -3334,7 +3337,7 @@ def run_sluice(
         except Exception:
             LOGGER.debug("[sluice] start event_callback raised", exc_info=True)
 
-    # 担当範囲 (span) は前回のパンマーカーから始まる。マーカーのロードは保存
+    # 担当範囲 (span) は前回の処理済み位置マーカーから始まる。マーカーのロードは保存
     # (末尾の _save_pan_marker) より前に行う。
     prev_marker = _load_pan_marker(persona)
     span_ids = [
@@ -3350,7 +3353,7 @@ def run_sluice(
         else None
     )
 
-    # 実行台帳: identity は (persona, span_start_id)。同じ担当範囲の記録済み
+    # 実行記録テーブル (execution_ledger): identity は (persona, span_start_id)。同じ担当範囲の記録済み
     # 構造化結果があれば LLM を呼ばず再利用する (設計は _LEDGER_KIND 上のコメント)。
     ledger = _get_ledger(lifecycle)
     ledger_key = (
@@ -3372,7 +3375,7 @@ def run_sluice(
             if recorded is not None and _recorded_result_unusable(recorded, persona_id):
                 # 採り直し用の別キーの記録まで使えない — さらに別のキーへ
                 # 逃がすとキーが無限に育つので、ここは fail-closed で送出する
-                # (退場停止 → 人の裁定)。静かに completed へ進めない。
+                # (古い会話の圧縮 (eviction) 停止 → 人の設計決定)。静かに completed へ進めない。
                 raise SluiceOutputError(
                     f"recorded result at {ledger_key} is unusable "
                     f"(persona={persona_id}); refusing silent completion"
@@ -3386,23 +3389,23 @@ def run_sluice(
         parsed_result = recorded["response"]
         span_start_id = recorded.get("span_start_id")
         span_end_id = recorded.get("span_end_id")
-        # 対応表は _find_recorded_result が読み戻し済み (破損 = None は上の
+        # 対応表は _find_recorded_result が読み込み済み (破損 = None は上の
         # _recorded_result_unusable が採り直しへ回すので、ここでは dict)。
         offered_activities = dict(recorded.get("offered_activities") or {})
         offered_tasks = dict(recorded.get("offered_tasks") or {})
         core_snapshot = recorded.get("core_snapshot")
         if not isinstance(core_snapshot, dict):
-            # 旧形式の記録 (スナップショット無し): 再構成しない (第五巡の裁定と
+            # 旧形式の記録 (スナップショット無し): 再構成しない (第五巡の設計決定と
             # 同族)。None のまま渡し、update / remove は要素棄却になる。
             core_snapshot = None
         seen_ids = recorded.get("seen_ids")
         if not isinstance(seen_ids, list) or not seen_ids:
             # fail-closed (Codex 第五巡 修正 1): seen_ids の無い記録を span から
-            # 再構成するのは「別読みの近似」の同族 — 推定せず送出して退場を
+            # 再構成するのは「別読みの近似」の同族 — 推定せず送出して古い会話の圧縮 (eviction) を
             # 止める。空リストも同じ (Codex 五巡目): 書き手は空の見た集合を
             # 凍結しない (SluiceEmptySeenSetError で failed にする) ので、空の
             # 記録は破損 — 通すと、見ていない会話の上をマーカーが進んで
-            # 畳まれる。
+            # 圧縮される。
             raise SluiceContextUnavailableError(
                 f"recorded result for {ledger_key} lacks seen_ids; refusing to "
                 "reconstruct the seen set from the span (fail-closed)"
@@ -3432,7 +3435,7 @@ def run_sluice(
             if not runnable:
                 # running = 走行中 (通常は Beat ロックで起きない)、unknown =
                 # 観測途絶 — どちらも自動の LLM 再実行はしない
-                # (execution_ledger intent §2.5。unknown は list_unknown で裁定)。
+                # (execution_ledger intent §2.5。unknown は list_unknown で設計決定)。
                 raise SluiceExecutionBlockedError(
                     f"sluice execution blocked by ledger (key={ledger_key}, "
                     f"status={existing_status})"
@@ -3473,7 +3476,7 @@ def run_sluice(
             span_start_id = None
         if execution_id is not None:
             # LLM の構造化結果を凍結 (running → applied)。以降の適用ステップは
-            # 冪等なので、途中で失敗しても次回はこの記録を再利用する。
+            # 再実行しても重複しない (冪等) ため、途中で失敗しても次回はこの記録を再利用する。
             try:
                 ledger.mark_applied(execution_id, result={
                     "response": parsed_result,
@@ -3490,11 +3493,11 @@ def run_sluice(
                 })
             except Exception as exc:
                 # 凍結そのものの失敗 (DB 障害・コミット失敗)。ここを素通しすると
-                # 台帳が running のまま残り、次回の claim が拒否して
+                # 記録テーブル (execution_ledger) が running のまま残り、次回の claim が拒否して
                 # SluiceExecutionBlockedError になる — 起動時回収で unknown に
-                # 入っても人裁定までブロックし続ける (Codex 第八巡 修正 1)。
+                # 入っても人の設計決定までブロックし続ける (Codex 第八巡 修正 1)。
                 # この時点で世界側の適用はまだ 1 件も走っていない (適用は下の
-                # _apply_ops から) ので、running → failed は台帳の規約どおりの
+                # _apply_ops から) ので、running → failed は execution_ledger の規約どおりの
                 # 「適用前の検証棄却」— 次回は claim がキーを退避して新しい
                 # LLM コールでやり直せる。mark_failed も失敗したら送出して
                 # pan ごと失敗させる (fail-closed。commit は成功していたのに
@@ -3524,9 +3527,9 @@ def run_sluice(
     promise_adds = _as_list("promise_adds")
     promise_updates = _as_list("promise_updates")
 
-    # 冪等キーの安定プレフィックス: span 由来 (再適用で不変 — §13.3 のゲート化で
+    # 重複防止 (冪等) キーの安定プレフィックス: span 由来 (再適用で不変 — §13.3 のゲート化で
     # 「部分適用 → 失敗 → 再適用」が正規経路のため)。span が無いときは
-    # execution_id (台帳あり = 再利用でも不変)、それも無ければ run_id (台帳なし・
+    # execution_id (記録テーブル (execution_ledger) あり = 再利用でも不変)、それも無ければ run_id (記録テーブルなし・
     # span なしの縮退 — このときだけ再試行間の重複防止は効かない)。
     if span_start_id and span_end_id:
         idem_prefix = f"sluice:{span_start_id}..{span_end_id}"
@@ -3553,8 +3556,8 @@ def run_sluice(
         idem_prefix=idem_prefix, span_start_id=span_start_id, span_end_id=span_end_id,
         offered_tasks=offered_tasks,
     )
-    # 検証段で型不正として落とした要素 (Codex 第八巡 修正 6) も、その欄の失敗と
-    # して数え、判断ターン記録の先頭に残す — 黙って捨てない。記録は台帳に凍結
+    # 検証段で型不正として除外した要素 (Codex 第八巡 修正 6) も、その欄の失敗と
+    # して数え、判断ターン記録の先頭に残す — サイレントに破棄しない。記録は記録テーブル (execution_ledger) に凍結
     # されているので、再適用でも同じ行が出る。
     rejection_lines: List[str] = []
     for item in rejections:
@@ -3586,26 +3589,26 @@ def run_sluice(
     record_text = "\n".join(body_lines)
 
     # 6. 確定クロージャ (Codex 第五巡 修正 2)。適用は済んでいるが、
-    #    ①台帳を閉じる (applied → completed) ②判断ターン記録の永続 ③完了通知
-    #    ④パンマーカー前進 (実際に見た範囲の末尾まで) は「確定」として
+    #    ①記録テーブル (execution_ledger) を閉じる (applied → completed) ②判断ターン記録の永続 ③完了通知
+    #    ④処理済み位置マーカー前進 (実際に見た範囲の末尾まで) は「確定」として
     #    一塊にする。呼び出し元
     #    (run_metabolism) はマーカー前進が未提示メッセージを跨がないことを
-    #    検算してから呼ぶ — 確定しなかった回の記録は applied のまま残り、
-    #    次回は再適用 (冪等) から入り直す。二重呼びは no-op。
+    #    検証してから呼ぶ — 確定しなかった回の記録は applied のまま残り、
+    #    次回は再適用 (再実行しても重複しない冪等処理) から入り直す。二重呼びは no-op。
     finalize_state = {"done": False}
 
     def _finalize() -> None:
         if finalize_state["done"]:
             return
         # 順序 (Codex 第六巡 修正 2): **永続化が先、completed が最後**。
-        # ①ナレーション永続 → ②パンマーカー保存 → ③mark_completed → ④完了通知。
-        # ①②の失敗は握り潰さず送出する — 台帳は applied のまま残り、呼び出し元は
-        # 退場を見送って、次回の再適用 (冪等) → 再 finalize で回収する。これで
+        # ①ナレーション永続 → ②処理済み位置マーカー保存 → ③mark_completed → ④完了通知。
+        # ①②の失敗は握りつぶさず送出する — 記録テーブル (execution_ledger) は applied のまま残り、呼び出し元は
+        # 古い会話の圧縮 (eviction) をスキップして、次回の再適用 (冪等・重複なし) → 再 finalize で回収する。これで
         # 不変条件「completed ⇒ ナレーションとマーカーが永続済み」が成立する
-        # (旧順序は completed 後の永続失敗が握り潰され、再起動後に旧マーカーで
-        # 重複解釈する縁があった)。done は③まで成功した後にだけ立てる —
+        # (旧順序は completed 後の永続失敗が握りつぶされ、再起動後に旧マーカーで
+        # 重複解釈するエッジケースがあった)。done は③まで成功した後にだけ立てる —
         # 途中失敗後の再呼びは頭から再実行される (①の再実行はナレーション重複の
-        # 縁 — 大きさは run_sluice docstring ではなく報告に記す)。
+        # エッジケース — 大きさは run_sluice docstring ではなく報告に記す)。
         _persist_record(
             persona, record_text, prompt_snapshot, applied_total=applied_total,
         )
@@ -3615,7 +3618,7 @@ def run_sluice(
         if span_end_id:
             _save_pan_marker(persona, span_end_id)
         if execution_id is not None and ledger_status == "applied":
-            # ここで失敗したらスルース全体が失敗し (退場停止)、次回が記録済み
+            # ここで失敗したら Sluice (記憶抽出) 全体が失敗し (古い会話の圧縮 (eviction) 停止)、次回が記録済み
             # 結果を再利用して再適用する。
             ledger.mark_completed(execution_id)
         finalize_state["done"] = True
@@ -3653,34 +3656,34 @@ def run_sluice(
 
 
 # ---------------------------------------------------------------------------
-# 後から通す採取 (capture) — docs/intent/sluice_coverage_gaps.md 第一段 B
+# 後から通す抽出 (capture) — docs/intent/sluice_coverage_gaps.md 第一段 B
 # ---------------------------------------------------------------------------
 #
-# ``sluice_skipped_spans`` に記録された「スルースを通っていない範囲」を、
-# チャンクに刻んで順に通すジョブの実行部。入口 (UI) は第二段で、
+# ``sluice_skipped_spans`` に記録された「Sluice (記憶抽出) を通っていない範囲」を、
+# チャンクに分割して順に通すジョブの実行部。入口 (UI) は第二段で、
 # 第一段では API (api/routes/people/sluice.py) までを作る。
 #
 # 判断の主体は二本立て (B 節、2026-09-08 再設計): **機構** (候補を拾って
 # ``sluice_candidate_memos`` に置くだけ — 既定) と **現在の本人** (読み返しだと
-# 明示して読み、定常のスルースと同じ器を操作する)。「本人のシステムプロンプト
-# だけ着せた器」は当時の本人でも今の本人でもない第三の主体だった (棄却)。
+# 明示して読み、定常の Sluice と同じ記憶領域を操作する)。「本人のシステムプロンプト
+# だけを設定した処理単位」は当時の本人でも今の本人でもない第三の主体だった (棄却)。
 #
-# 定常のスルース (run_sluice) との違い (本人モード):
-# - 文脈は提示窓ではなく、記録された範囲のメッセージを DB から読み直して組む。
-#   前置き (本人のシステムプロンプト + 短い自己認識) は毎チャンク同一に固定し、
-#   プロバイダのプロンプトキャッシュに乗せる (帯の全量は載せない — intent 決定 3)。
-# - パンマーカーは動かさない。このジョブは過去の範囲の採取で、定常のスルースの
+# 定常の Sluice (run_sluice) との違い (本人モード):
+# - コンテキストは提示窓ではなく、記録された範囲のメッセージを DB から読み直して組む。
+#   プロンプト先頭 (本人のシステムプロンプト + 短い自己認識) は毎チャンク同一に固定し、
+#   プロバイダのプロンプトキャッシュに乗せる (同レベル要約のグループ (band) の全量は載せない — intent 決定 3)。
+# - 処理済み位置マーカーは動かさない。このジョブは過去の範囲の抽出で、定常の Sluice の
 #   担当範囲 (マーカーから窓の末尾) とは独立。
 # - 進みの記録は ``sluice_skipped_spans`` の行そのもの: チャンクを処理し終える
 #   たびに行の start_message_id を前進させ、全部済んだら行を消す — 中断しても
 #   続きから再開できる。
-# - 実行台帳は定常のスルースと同じ kind (:data:`_LEDGER_KIND`)・同じ identity
-#   (persona, チャンクの起点 message id) に乗る。チャンクの起点は記録の縮めで
-#   一意に決まるので、再試行は同じキーへ合流する。定常のスルースが同じ起点で
-#   残した記録 (例: 記録範囲の末尾 1 通 = 新しい窓の頭を、後の温かい回が採取
+# - 実行記録テーブル (execution_ledger) は定常の Sluice と同じ kind (:data:`_LEDGER_KIND`)・同じ identity
+#   (persona, チャンクの起点 message id) に乗る。チャンクの起点は記録範囲の縮小で
+#   一意に決まるので、再試行は同じキーへ合流する。定常の Sluice が同じ起点で
+#   残した記録 (例: 記録範囲の末尾 1 通 = 新しい窓の頭を、後のキャッシュ有効期限内の回が抽出
 #   済み) があれば再利用され、二重の LLM コールと二重適用が自然に防がれる。
 
-#: 前置きの「短い自己認識」— 毎チャンク同一の固定文 (intent 決定 3 / 追加の
+#: プロンプト先頭の「短い自己認識」— 毎チャンク同一の固定文 (intent 決定 3 / 追加の
 #: 決定 4: 文面はコード中の定数に置き、実装の検収でまはーが読む)。本人の
 #: システムプロンプトの直後に置かれ、いま読んでいるものが進行中の会話ではなく
 #: 過去の読み返しであることを本人に伝える。
@@ -3695,17 +3698,17 @@ _CAPTURE_SELF_RECOGNITION = (
 
 
 def _capture_instruction_message(prompt: str) -> Dict[str, Any]:
-    """後からの採取 (本人モード) で末尾に足す注入プロンプトのメッセージ。
+    """後からの抽出 (本人モード) で末尾に足す注入プロンプトのメッセージ。
 
-    この呼び出しは head を組まない (前置きの system + 会話の写し + 注入
-    プロンプト) ので、クライアント層のシステム通知の変換が働かない
-    (llm_clients/system_notice.py は head の印を持つ列だけを変換する)。
+    この呼び出しは通常の head を組まない (プロンプト先頭の system + 会話テキスト +
+    注入プロンプト) ので、クライアント層のシステム通知の変換が働かない
+    (llm_clients/system_notice.py は head のマーカーを持つ列だけを変換する)。
     role=system で足すと Gemini / Anthropic では先頭の system 欄へまとめられて
     末尾から消えるので、従来と同じ「``<system>`` で囲んだ role=user」の形に
-    する。囲み方はクライアント層と同じ一枚 (:func:`tag_system_notice`、合言葉
-    無し) を使う (docs/intent/system_notice_delivery.md)。刻みの見積もり
-    (:func:`_capture_input_fit`) と LLM 呼び出し (:func:`_call_capture_llm`) が
-    同じこの一枚を通る。
+    する。囲み方はクライアント層と同じヘルパー (:func:`tag_system_notice`、
+    passphrase 無し) を使う (docs/intent/system_notice_delivery.md)。
+    チャンク分割の見積もり (:func:`_capture_input_fit`) と LLM 呼び出し
+    (:func:`_call_capture_llm`) が同じこの関数を通る。
     """
     from llm_clients.system_notice import tag_system_notice
 
@@ -3715,19 +3718,19 @@ def _capture_instruction_message(prompt: str) -> Dict[str, Any]:
 class SluiceCaptureSpanUnreadableError(RuntimeError):
     """記録された範囲のメッセージが読み出せない (端の行の欠落・thread 不一致)。
 
-    fail-closed: 読めない範囲を黙って消したり飛ばしたりせず、送出してジョブを
+    fail-closed: 読めない範囲をサイレントに削除したりスキップしたりせず、送出してジョブを
     失敗させる — 記録は残るので、原因 (行の削除等) を直せば再実行できる。
     """
 
 
 def _build_capture_preamble(persona: Any) -> str:
-    """毎チャンク同一の前置き (system 面)。本人のシステムプロンプト + 短い自己認識。
+    """毎チャンク同一のプロンプト先頭 (system メッセージ)。本人のシステムプロンプト + 短い自己認識。
 
     「## あなたについて」の見出しは head の persona_self セクション
     (sea/head_pipeline/sections/persona_self.py) と同じ形 — 本人が普段の会話で
-    受け取っている自己定義と同じ姿で渡す。帯 (Memory Weave) の全量は載せない
-    (intent 決定 3) — 前置きが毎チャンク同一であることがプロンプトキャッシュの
-    前提なので、変化する材料を混ぜない。
+    受け取っている自己定義と同じ姿で渡す。Memory Weave の全量は載せない
+    (intent 決定 3) — プロンプト先頭が毎チャンク同一であることがプロンプト
+    キャッシュの前提なので、変化する材料を混ぜない。
     """
     instruction = (
         getattr(persona, "persona_system_instruction", "") or ""
@@ -3740,7 +3743,7 @@ def _build_capture_preamble(persona: Any) -> str:
 
 
 def _capture_scope_sentence(count: int) -> str:
-    """後から通す採取での「今回どこが対象か」の一行 (:func:`_scope_sentence` の差し替え)。"""
+    """後からの抽出での「今回どこが対象か」の一行 (:func:`_scope_sentence` の差し替え)。"""
     return (
         f"今回の対象は、上に写した過去の会話 {count} 通です。"
         "いま進行中の会話とは独立した、後からの読み返しです。"
@@ -3779,19 +3782,19 @@ def _plan_capture_chunks(
     max_chars: int,
     fit: Optional[Tuple[int, Callable[[Any, int], int]]] = None,
 ) -> List[List[Any]]:
-    """メッセージ列を、A と同じ閾値以下のチャンク列に刻む (各チャンク最低 1 通)。
+    """メッセージ列を、A と同じ閾値以下のチャンク列に分割する (各チャンク最低 1 通)。
 
-    貪欲法: 先頭から字数を積み、超える直前で切る。**1 通だけで閾値を超える
+    貪欲法: 先頭から文字数を積み、超える直前で切る。**1 通だけで閾値を超える
     メッセージは、その 1 通だけのチャンクにする** — メッセージより細かい単位は
-    無く、飛ばすと範囲の縮めが進まなくなる (採取は冪等なので過大な 1 チャンクを
+    無く、飛ばすと対象範囲の縮小が進まなくなる (抽出は再実行しても安全 (冪等) なので過大な 1 チャンクを
     許す方が安全)。1 通だけでモデルに入らないチャンクは、LLM を呼ぶ直前の比較
     (:func:`_ensure_input_fits`) が止める。
 
     ``fit`` は :func:`_capture_input_fit` の ``(会話に使える量, 1 通の数え方)``。
-    渡されると、会話の字数の閾値 (``max_chars``、429 を避ける固定の上限) とは
-    別に、写しの書式を含めた量がそのモデルに入る量を超える直前でも切る。
-    数え方はチャンク内の位置 (1 始まり) を受け取る — 機構モードの行番号
-    ``msg:N`` の桁が位置で変わるため。
+    渡されると、会話の文字数の閾値 (``max_chars``、429 を避ける固定の上限) とは
+    別に、整形済み会話テキストの書式を含めた量がそのモデルに入る量を超える直前でも
+    切る。数え方はチャンク内の位置 (1 始まり) を受け取る — 機構モードの行番号
+    ``msg:N`` の桁数が位置で変わるため。
     """
     fit_limit = fit[0] if fit is not None else None
     cost_of = fit[1] if fit is not None else None
@@ -3819,10 +3822,10 @@ def _plan_capture_chunks(
 
 
 def _capture_execution_context(persona: Any, model_key: Optional[str]) -> Any:
-    """後から通す採取で使う実行の身分証 (構造化出力の都合で差し替わる前)。
+    """後からの抽出で使う実行コンテキスト (execution_context。構造化出力の都合で差し替わる前)。
 
     使用モデルの既定は本人のモデル。明示指定 (第二段 UI の選択肢) が来たとき
-    だけ差し替える (intent 決定 3 — 後から通す操作は明示の操作なので、モデルが
+    だけ差し替える (intent 決定 3 — 後から実行する操作は明示の操作なので、モデルが
     通常の会話と違ってよい)。実際に使うモデルは :func:`_select_capture_llm` が
     ここから決める。
     """
@@ -3837,22 +3840,22 @@ def _capture_execution_context(persona: Any, model_key: Optional[str]) -> Any:
 def _select_capture_llm(
     lifecycle: Any, persona: Any, model_key: Optional[str],
 ) -> Tuple[Any, Any]:
-    """後から通す採取で実際に使うクライアントと実行の身分証 (決め方の一本化)。
+    """後からの抽出で実際に使うクライアントと実行コンテキスト (決め方の一本化)。
 
     LLM 呼び出し (:func:`_call_capture_llm` / :func:`_call_mechanism_llm`) と
-    刻みの見積もり (:func:`_capture_input_fit`) が同じモデルとクライアントを見る
-    ために、決め方をここに揃える: 呼び出しと同じ ``runtime.select_llm_client``
+    チャンク分割の見積もり (:func:`_capture_input_fit`) が同じモデルとクライアントを
+    参照するために、決め方をここに揃える: 呼び出しと同じ ``runtime.select_llm_client``
     (``needs_structured_output=True``) を通し、構造化出力に対応しないモデルが
-    軽量モデルへ差し替わったら、身分証も差し替わった後のモデルにする
-    (docs/issues/sluice_skip_ignores_model_context.md「レビューの裁定」第一巡の 4)。
+    軽量モデルへ差し替わったら、execution_context も差し替わった後のモデルにする
+    (docs/issues/sluice_skip_ignores_model_context.md のレビュー設計決定・第一巡の 4)。
 
     接続を作る (``select_llm_client`` は接続を作り、llama.cpp のサーバーを必要なら
-    起動する) ので、LLM を呼ぶ実行の側だけが使う。見積もり (dry) は接続を作らない
+    起動する) ので、LLM を呼ぶ実行側だけが使う。見積もり (dry) は接続を作らない
     :func:`_resolve_capture_model` を使う。
 
     Returns:
         ``(llm_client, execution_context)``。``lifecycle`` か runtime が無い呼び出し
-        は ``(None, 差し替え前の身分証)``。
+        は ``(None, 差し替え前の execution_context)``。
     """
     execution_context = _capture_execution_context(persona, model_key)
     runtime = getattr(lifecycle, "runtime", None)
@@ -3871,14 +3874,14 @@ def _select_capture_llm(
 def _resolve_capture_model(
     lifecycle: Any, persona: Any, model_key: Optional[str],
 ) -> str:
-    """後から通す採取で実際に使うモデルを、接続を作らずに決める (見積もり用)。
+    """後からの抽出で実際に使うモデルを、接続を作らずに決める (見積もり用)。
 
     規則は :func:`_select_capture_llm` と同じ — runtime の
     ``resolve_llm_model`` (``select_llm_client`` と同じ規則で、構造化出力に対応
     しないモデルを軽量モデルへ差し替える) を ``needs_structured_output=True`` で
-    通す。接続の作成・サーバーの起動・疎通の確認はしない (dry の「LLM ゼロ・
+    通す。接続の作成・サーバーの起動・疎通確認はしない (dry の「LLM ゼロ・
     書き込みゼロ」— docs/issues/sluice_skip_ignores_model_context.md
-    「レビューの裁定」第二巡の 1)。``lifecycle`` か runtime が無い呼び出しは
+    のレビュー設計決定・第二巡の 1)。``lifecycle`` か runtime が無い呼び出しは
     差し替え前のモデル。
     """
     execution_context = _capture_execution_context(persona, model_key)
@@ -3899,28 +3902,28 @@ def _capture_input_fit(
     model_key: Optional[str],
     dry: bool = False,
 ) -> Optional[Tuple[int, Callable[[Any, int], int]]]:
-    """後から通す採取で、会話の写しに使える量 (トークン) と 1 通の数え方。
+    """後からの抽出で、会話テキストに使えるトークン上限と 1 通あたりのサイズ計算方法。
 
     実行 (``dry=False``) では、モデルとクライアントを呼び出しと同じ決め方
     (:func:`_select_capture_llm` — 接続を作る) で決める。そのチャンクの LLM
     呼び出しが直後に同じ接続を使う。見積もり (``dry=True``) では、同じ規則で
     モデルだけを接続を作らずに決め (:func:`_resolve_capture_model`)、接続が無い
-    ので応答の枠は :data:`_MAX_OUTPUT_TOKENS` で数える — 応答の枠が大きい
-    クライアントでは、実行の刻みが見積もりより細かくなりうる。
-    会話に使える量 = そのモデルの上限 (:func:`_input_token_budget` — 応答の
-    枠はそのクライアントが送る上限) − 会話以外の部分の見積もり。会話以外の部分は、
-    本人モードなら前置き (:func:`_build_capture_preamble`) と指示文と答えの形の
-    指定 (:data:`_RESPONSE_SCHEMA`)、機構モードなら空のチャンクで組んだ指示文
-    (:func:`_build_mechanism_prompt`) と候補の形の指定 (:data:`_CANDIDATE_SCHEMA`)。
-    どちらも件数の桁の余白 (:data:`_CAPTURE_COUNT_DIGITS_SLACK`) を足す。
-    ``lifecycle`` が無いときは、差し替え前のモデルと既定の応答の枠で見積もる。
+    ので出力トークン枠は :data:`_MAX_OUTPUT_TOKENS` で数える — 出力トークン枠が
+    大きいクライアントでは、実行時のチャンク分割が見積もりより細かくなりうる。
+    会話に使えるトークン数 = そのモデルの上限 (:func:`_input_token_budget` — 出力
+    トークン枠はそのクライアントが送る上限) − 会話以外の部分の見積もり。会話以外の
+    部分は、本人モードならプロンプト先頭 (:func:`_build_capture_preamble`) と指示文と
+    出力スキーマ (:data:`_RESPONSE_SCHEMA`)、機構モードなら空のチャンクで組んだ指示文
+    (:func:`_build_mechanism_prompt`) と候補スキーマ (:data:`_CANDIDATE_SCHEMA`)。
+    どちらも件数の桁数分の余裕 (:data:`_CAPTURE_COUNT_DIGITS_SLACK`) を足す。
+    ``lifecycle`` が無いときは、差し替え前のモデルと既定の出力トークン枠で見積もる。
 
-    1 通の数え方は、LLM を呼ぶ直前の見積もり (:func:`_estimate_input_tokens`) が
-    その 1 通に数える量以上になるようにする — 刻んだチャンク (2 通以上) が
-    呼び出し直前の比較を必ず通るため。本人モードは本文の字数 + 1 通ごとの 4、
-    機構モードは写しの一行 (``[msg:N] 日付 名前: 本文``) と改行の字数。
+    1 通あたりのサイズ計算は、LLM を呼ぶ直前の見積もり (:func:`_estimate_input_tokens`) が
+    その 1 通に数える量以上になるようにする — 分割したチャンク (2 通以上) が
+    呼び出し直前のサイズチェックを必ず通るため。本人モードは本文の文字数 + 1 通ごとの 4、
+    機構モードは整形済み 1 行 (``[msg:N] 日付 名前: 本文``) と改行の文字数。
 
-    モデル設定が引けないときは None (刻みは固定の字数の上限だけで決まる)。
+    モデル設定が引けないときは None (分割サイズは固定の文字数上限だけで決まる)。
     """
     if dry:
         llm_client = None
@@ -3965,11 +3968,11 @@ def _capture_input_fit(
 
 
 def _read_span_messages(persona: Any, span: Dict[str, Any]) -> Optional[List[Any]]:
-    """記録された範囲 [start, end] の実会話メッセージを正典順で読む。
+    """記録された範囲 [start, end] の実会話メッセージを正規順 (時系列順) で読む。
 
-    読みは :func:`sai_memory.memory.storage.get_conversation_messages_between`
+    読み取りは :func:`sai_memory.memory.storage.get_conversation_messages_between`
     — 機構名義の行 (event_message / handy_tool / spell) と role=system の
-    通知は対象に入れない。本人の目で読み返して採取する材料は発話であって、
+    通知は対象に入れない。本人が読み返して抽出する材料は発話であって、
     機構の定型文ではない。端の行が無い・thread が食い違うときは None (呼び出し
     側が fail-closed で止める)。
     """
@@ -3995,35 +3998,35 @@ def plan_sluice_capture(
     model_key: Optional[str] = None,
     lifecycle: Any = None,
 ) -> Dict[str, Any]:
-    """後から通す採取の見積もり (dry)。LLM ゼロ・書き込みゼロ。
+    """後からの抽出の見積もり (dry)。LLM 呼び出しなし・書き込みなし。
 
-    接続を作らない: LLM の接続の作成・llama.cpp のサーバーの起動・疎通の確認・
+    接続を作らない: LLM の接続作成・llama.cpp のサーバー起動・疎通確認・
     ファイルやディレクトリの作成をしない (docs/issues/sluice_skip_ignores_model_context.md
-    「レビューの裁定」第二巡の 1)。
+    のレビュー設計決定・第二巡の 1)。
 
     ``mode`` と ``model_key`` は実行 (:func:`run_sluice_capture`) に渡すのと同じ
-    値を渡す — 刻みの大きさは使うモデルと判断の主体で変わる
+    値を渡す — チャンク分割サイズは使うモデルと実行モードで変わる
     (:func:`_capture_input_fit`)。既定は実行の既定 (機構モード・本人のモデル)。
     ``lifecycle`` は、実行の ``runtime.select_llm_client`` と同じ規則で実際に使う
     モデル (構造化出力の都合で軽量モデルへ差し替わった後) を接続を作らずに決める
-    のと (runtime の ``resolve_llm_model``)、本人モードの指示文に載る約束の一覧を
-    読むのに使う。None (runtime の無い呼び出し) なら、差し替え前のモデルで、
-    約束の一覧なしで見積もる — 差し替わるモデルでは実行側の刻みと違う数になりうる。
+    処理 (runtime の ``resolve_llm_model``) と、本人モードの指示文に載る約束の一覧を
+    読む処理に使う。None (runtime の無い呼び出し) なら、差し替え前のモデルで、
+    約束の一覧なしで見積もる — 差し替わるモデルでは実行側の分割数と違う数になりうる。
 
     Returns:
         ``{"spans": [{id, start_message_id, end_message_id, created_at,
         message_count, estimated_chunks, readable}], "target_messages": int,
         "estimated_chunks": int, "unreadable_spans": int,
-        "max_span_chars": int}``。件数・チャンク数は実行部と同じ読み
-        (:func:`_read_span_messages`) と同じ刻み (:func:`_plan_capture_chunks`)
-        から数える。チャンク数は**見積もった時点の状態での数**で、実行の刻みの方が
-        細かくなりうる理由が二つある。一つは、本人モードでは採取でコア記憶や手帳が
-        増えると指示文が伸び、実行はチャンクごとにその時点の状態で刻み直すこと
+        "max_span_chars": int}``。件数・チャンク数は実行部と同じ読み取り
+        (:func:`_read_span_messages`) と同じ分割ロジック (:func:`_plan_capture_chunks`)
+        から数える。チャンク数は**見積もった時点の状態での数**で、実行時の分割の方が
+        細かくなりうる理由が二つある。一つは、本人モードでは抽出でコア記憶や手帳が
+        増えると指示文が伸び、実行はチャンクごとにその時点の状態で再分割すること
         (状態が変わらなければ一致する)。もう一つは、見積もりは接続を作らないので
-        応答の枠を 4,096 (:data:`_MAX_OUTPUT_TOKENS`) で数え、実行はそのクライアントが
-        送る応答の上限で数えること — 応答の枠が大きいクライアント (Anthropic、
-        ``max_tokens`` を送る OpenAI 互換) では実行の刻みが見積もりより細かくなりうる。
-        ``max_span_chars`` は見積もりで使った刻みの大きさ (固定の字数の上限と、
+        出力トークン枠を 4,096 (:data:`_MAX_OUTPUT_TOKENS`) で数え、実行はそのクライアントが
+        送る応答上限で数えること — 出力トークン枠が大きいクライアント (Anthropic、
+        ``max_tokens`` を送る OpenAI 互換) では実行時の分割が見積もりより細かくなりうる。
+        ``max_span_chars`` は見積もりで使ったチャンク分割の上限 (固定の文字数上限と、
         そのモデルに入る量の小さい方)。
     """
     from sai_memory.memory.storage import list_sluice_skipped_spans
@@ -4080,9 +4083,9 @@ def _build_capture_instruction(
 ) -> Dict[str, Any]:
     """本人モードの指示文 (末尾の注入プロンプト) と、その時点の照合値を組む。
 
-    LLM 呼び出し (:func:`_call_capture_llm`) と刻みの見積もり
+    LLM 呼び出し (:func:`_call_capture_llm`) と分割サイズの見積もり
     (:func:`_capture_input_fit`) が同じ組み方を使う — 別々に組むと、見積もりが
-    実物より短くなって刻んだチャンクが呼び出し直前の比較で止まる。
+    実物より短くなって分割したチャンクが呼び出し直前の比較で止まる。
 
     Returns:
         ``{"prompt": str, "offered_activities": {id: name},
@@ -4115,15 +4118,15 @@ def _call_capture_llm(
     *,
     model_key: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """チャンク 1 つの LLM 呼び出し (前置き + 会話の写し + 注入プロンプト)。
+    """チャンク 1 つの LLM 呼び出し (プロンプト先頭 + 会話テキスト + 注入プロンプト)。
 
-    定常の :func:`_call_sluice_llm` と違い、文脈は提示窓ではなくチャンクの
-    メッセージから直接組む。anchor には触らない — この呼び出しは会話の
-    Session prefix を温めるものではないので、touch すると温かさの偽装になる。
-    例外 (LLM エラー・出力不適合) はそのまま送出する。送る中身が実際に使う
-    モデルに入らないときは LLM を呼ばずに :class:`SluiceInputTooLargeError` を
-    送出する (刻みは :func:`_capture_input_fit` で入る量に合わせてあるので、
-    ここで止まるのは 1 通だけで入らないメッセージを含むチャンク)。
+    通常の :func:`_call_sluice_llm` と違い、コンテキストは会話履歴のウィンドウではなく
+    チャンクのメッセージから直接組む。アンカーには触らない — この呼び出しは会話の
+    Session prefix のキャッシュを維持・延長するものではないので、touch すると
+    キャッシュ有効期限内の誤判定になる。例外 (LLM エラー・出力不適合) はそのまま
+    送出する。送信内容が実際に使うモデルの上限に入らないときは LLM を呼ばずに
+    :class:`SluiceInputTooLargeError` を送出する (チャンク分割は :func:`_capture_input_fit` で
+    入る量に合わせてあるので、ここで止まるのは 1 通だけで上限に入らないメッセージを含むチャンク)。
     """
     runtime = lifecycle.runtime
     persona_id = getattr(persona, "persona_id", None)
@@ -4215,17 +4218,19 @@ def _run_capture_chunk(
     *,
     model_key: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """チャンク 1 つを台帳 → LLM → 適用 → 記録 → 完了まで通す。
+    """チャンク 1 つを DB 記録 (execution_ledger) → LLM → 適用 → 永続化 → 完了まで実行する。
 
-    振り付けは :func:`run_sluice` と同じ状態機械 (claim → running → 凍結
-    (applied) → 冪等適用 → 永続 → completed) の縮約形。パンマーカーの前進と
-    finalize の保留 (退場との検算) はこのジョブには無い — 進みの記録は
-    呼び出し側 (:func:`run_sluice_capture`) が範囲の行の縮めで持つ。
+    処理フローは :func:`run_sluice` と同じ状態機械 (claim → running → 確定
+    (applied) → 冪等適用 (再実行安全) → 永続化 → completed) の簡略版。処理済み位置マーカーの
+    前進と finalize の保留 (古い会話の圧縮 (eviction) との整合確認) はこのジョブには
+    無い — 進捗の記録は呼び出し側 (:func:`run_sluice_capture`) が対象範囲レコードの
+    縮小によって保持する。
 
-    途中失敗の再実行はチャンクの起点 (= 記録の縮めで一意) が同じ台帳キーへ
-    合流する: applied/completed の記録があれば LLM を呼ばず再適用する (適用は
-    冪等)。completed 済みの記録を再適用した回は判断ターンの永続が二重になる
-    縁があるが、これは run_sluice の finalize 再実行と同じ大きさの既知の縁。
+    途中失敗からの再実行はチャンクの起点 (= 対象範囲の縮小により一意) が同じ
+    execution_ledger キーに一致する: applied/completed の記録があれば LLM を呼ばず
+    再適用する (適用は再実行しても安全 (冪等))。completed 済みの記録を再適用した回は判断ターンの
+    永続化が重複するエッジケースがあるが、これは run_sluice の finalize 再実行と
+    同規模の既知の境界挙動。
     """
     persona_id = getattr(persona, "persona_id", None)
     chunk_start_id = str(getattr(chunk_messages[0], "id"))
@@ -4253,9 +4258,9 @@ def _run_capture_chunk(
 
     execution_id: Optional[str] = None
     ledger_status: Optional[str] = None
-    # 適用の冪等キーと span 刻印の素材。再利用の回は**記録側の span** を使う —
-    # 定常のスルースが同じ起点で残した記録 (終端が違う) を別キーで適用し直すと
-    # 冪等キーが揃わず、同じメモが二重に入る (run_sluice の再利用と同じ規律)。
+    # 適用の重複防止 (冪等) キーと span 付与の元データ。再利用時は**記録側の span** を使う —
+    # 通常の Sluice (記憶抽出) が同じ起点で残した記録 (終端が違う) を別キーで適用し直すと
+    # 冪等キーが揃わず、同じメモが二重に入る (run_sluice の再利用と同じルール)。
     apply_span_start = chunk_start_id
     apply_span_end = chunk_end_id
     if recorded is not None:
@@ -4268,8 +4273,8 @@ def _run_capture_chunk(
             item for item in (recorded.get("rejections") or [])
             if isinstance(item, dict)
         ]
-        # 対応表は _find_recorded_result が読み戻し済み (破損 = None は
-        # _recorded_result_unusable が採り直しへ回すので、ここでは dict)。
+        # 対応表は _find_recorded_result が DB から読み込み済み (破損 = None は
+        # _recorded_result_unusable が再抽出へ回すので、ここでは dict)。
         offered_activities = dict(recorded.get("offered_activities") or {})
         offered_tasks = dict(recorded.get("offered_tasks") or {})
         core_snapshot = recorded.get("core_snapshot")
@@ -4308,8 +4313,8 @@ def _run_capture_chunk(
             )
         except Exception as exc:
             # LLM 失敗・出力不適合 = 適用前の検証棄却 (副作用ゼロ) → failed。
-            # レート制限起因なら persona 単位の小休止 (C-1) を置く — 呼び出し
-            # 側のループはこの小休止を見て走行を閉じる。
+            # レート制限起因なら persona 単位のクールダウン (C-1) を設定する —
+            # 呼び出し側のループはこのレート制限後のクールダウンを見て処理を終了する。
             noter = getattr(lifecycle, "_note_metabolism_rate_limit", None)
             if callable(noter):
                 noter(persona_id, exc)
@@ -4399,9 +4404,9 @@ def _run_capture_chunk(
     applied_total = ops_applied + memos_applied + promises_applied
     result_lines = rejection_lines + ops_lines + memo_lines + promise_lines
 
-    # 判断ターンの記録 (run_sluice と同じ event_message 形式・同じ永続経路)。
-    # 見出しで「過去の読み返し」であることを明示する — 定常のスルースの記録と
-    # 混ざっても、いつの何を読んだ判断かが本人にも読める。
+    # 判断ターンの記録 (run_sluice と同じ event_message 形式・同じ永続化経路)。
+    # 見出しで「過去の読み返し」であることを明示する — 通常の Sluice (記憶抽出) の
+    # 記録と混ざっても、いつの何を読んだ判断かがペルソナ本人にも読める。
     persona_name = getattr(persona, "persona_name", None) or persona_id or "assistant"
     period = _capture_period_label(chunk_messages)
     header = "過去の会話の読み返し — スルースの採取判断"
@@ -4418,10 +4423,10 @@ def _run_capture_chunk(
         body_lines.append("今回は採取しませんでした。")
     record_text = "\n".join(body_lines)
 
-    # 永続が先、completed が最後 (run_sluice の finalize と同じ順序)。
-    # 読み返しの過程は本線の context に載せない (入口は一本 — 走行の締めに
-    # ダイジェスト一行だけが committed で立つ) ので、判断ターン記録は採取の
-    # 有無に関わらず discardable (DB には残る = 監査は可能)。
+    # 永続化が先、completed が最後 (run_sluice の finalize と同じ順序)。
+    # 読み返しの過程はメイン会話履歴 (main_line) のコンテキストに載せない (反映経路は
+    # 1 つだけ — 処理完了時にダイジェスト 1 行だけが committed で追加される) ので、
+    # 判断ターン記録は抽出の有無に関わらず discardable (DB には残る = 監査は可能)。
     _persist_record(
         persona, record_text, prompt_snapshot, applied_total=applied_total,
         scope_override="discardable",
@@ -4454,8 +4459,8 @@ def _run_capture_chunk(
 #
 # 誰でもない機構がその範囲だけを見て、手帳のメモの**候補**を拾う。Chronicle の
 # 生成と同じ型 (本人のシステムプロンプトを着せない・単発の user プロンプト)。
-# 機構はコア記憶・手帳へ代筆できない (本人の言葉の器) ので、出力は
-# ``sluice_candidate_memos`` に候補として置くだけ — 本人の器 (コア記憶・手帳・
+# 機構はコア記憶・手帳へ代筆できない (本人の言葉の保存先) ので、出力は
+# ``sluice_candidate_memos`` に候補として置くだけ — 本人の記憶領域 (コア記憶・手帳・
 # 約束・会話ログ) には何も書かない。採用・却下は第二段の UI。
 # コア記憶・約束の候補は出さない (第一段の範囲外)。
 
@@ -4545,12 +4550,12 @@ def _mechanism_transcript_line(persona_name: str, msg: Any, index: int) -> str:
 def _build_mechanism_prompt(
     persona_name: str, chunk_messages: List[Any],
 ) -> str:
-    """機構モードの単発プロンプト (機構の声 — Chronicle 生成と同じ型)。
+    """機構モードの単発プロンプト (システム機構名義 — Chronicle 生成と同じ型)。
 
-    本人のシステムプロンプトは着せない。会話の写しに ``msg:N`` の行番号を
-    振り、候補の根拠 (source_refs) はその写しで受け取る — できごとの日時
-    (event_date) は根拠のメッセージの保存時刻から**機械が刻印**するので、
-    日付を LLM に申告させる欄は無い。
+    ペルソナ本人のシステムプロンプトは付与しない。会話テキストに ``msg:N`` の
+    行番号を振り、候補の根拠 (source_refs) はその行番号で受け取る — できごとの日時
+    (event_date) は根拠メッセージの保存時刻から**システム側で自動付与**するので、
+    日付を LLM に出力させる欄は無い。
     """
     transcript = "\n".join(
         _mechanism_transcript_line(persona_name, msg, index)
@@ -4590,7 +4595,7 @@ def _parse_candidate_result(
     fail-closed の粒度は :func:`_parse_structured_result` と同じ思想:
     **全体の型** (dict でない / 必須欄の欠落・非配列 / 要素が object でない)
     は :class:`SluiceOutputError` を送出。**要素の中身の不正** (text が空・
-    文字列でない等) はその要素だけ落として WARNING に残す — 候補は本人の器に
+    文字列でない等) はその要素だけ落として WARNING に残す — 候補は本人の記憶領域に
     触れないので、要素の棄却を本人向けの記録に書く先は無い。
     """
     if isinstance(result, str):
@@ -4637,11 +4642,11 @@ def _parse_candidate_result(
 def _candidate_event_date(
     persona: Any, item: Dict[str, Any], chunk_messages: List[Any],
 ) -> Optional[str]:
-    """候補一件の「できごとの日」を機械で導く (B-2 の刻印)。
+    """候補 1 件の「できごとの日」をプログラム側で導出する (B-2 の自動付与)。
 
     根拠 (source_refs の msg:N) が解決できれば、その中で最も新しい
     メッセージの日付。解決できなければチャンクの末尾メッセージの日付で代替。
-    どの経路でも LLM の申告は使わない。
+    どの経路でも LLM が出力した日付は使わない。
     """
     best_ts = 0
     refs = item.get("source_refs")
@@ -4737,13 +4742,13 @@ def _run_mechanism_chunk(
     *,
     model_key: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """チャンク 1 つを機構モードで処理する (候補テーブルへ置くだけ)。
+    """チャンク 1 つを機構モードで処理する (候補テーブルへ保存するだけ)。
 
-    振り付けは :func:`_run_capture_chunk` の縮約形 (claim → running → 凍結
-    (applied) → 冪等適用 → completed)。本人の器 (コア記憶・手帳・約束・会話
-    ログ) には一切書かない — 判断ターンの永続 (_persist_record) も無い。
-    台帳キーは本人モードと**別** (``#mechanism`` 接尾) — 同じチャンクでも
-    主体が違えば別の実行で、互いの記録を再利用しない。
+    処理フローは :func:`_run_capture_chunk` の簡略版 (claim → running → 確定
+    (applied) → 冪等適用 (再実行安全) → completed)。ペルソナ本人の記憶ストア (コア記憶・手帳・
+    約束・会話ログ) には一切書かない — 判断ターンの永続化 (_persist_record) も無い。
+    execution_ledger の記録キーは本人モードと**別** (``#mechanism`` 接尾辞) —
+    同じチャンクでも実行モードが違えば別の実行となり、互いの記録を再利用しない。
     """
     persona_id = getattr(persona, "persona_id", None)
     chunk_start_id = str(getattr(chunk_messages[0], "id"))
@@ -4900,16 +4905,16 @@ def _run_mechanism_chunk(
     }
 
 
-#: 後から通す採取の判断の主体 (docs/intent/sluice_coverage_gaps.md B 節)。
-#: 'mechanism' = 機構が候補を拾う (安い方 — 既定) / 'persona' = 現在の本人が
-#: 読み返す。
+#: 後からの抽出における判断主体 (docs/intent/sluice_coverage_gaps.md B 節)。
+#: 'mechanism' = システム機構が候補を抽出する (低コスト — 既定) /
+#: 'persona' = 現在のペルソナ本人が読み返す。
 CAPTURE_MODES = ("mechanism", "persona")
 
 
 def _capture_digest_exists(persona: Any, nonce: str) -> bool:
     """この nonce のダイジェスト一行が、既に本線に立っているか。
 
-    「追記は成功したが消し込み (:func:`_clear_pending_digest`) が落ちた」あとの
+    「追記は成功したが保留データの削除 (:func:`_clear_pending_digest`) が失敗した」あとの
     再実行が、同じ一行をもう一度立てないための照会 (Codex 第二巡 修正 C)。
     本人の目には「同じ読み返しが二度あった」ように見えるのを止める。
 
@@ -4930,21 +4935,21 @@ def _capture_digest_exists(persona: Any, nonce: str) -> bool:
 def _append_capture_digest(
     persona: Any, digest_text: str, *, nonce: Optional[str] = None,
 ) -> None:
-    """読み返しのダイジェスト一行を本線へ立てる (長期記憶への入口は一本)。
+    """読み返しのダイジェスト 1 行をメイン会話履歴 (main_line) へ追加する (長期記憶への反映経路は 1 つ)。
 
-    器は作業セッションのダイジェスト行 (:data:`sea.work_session.DIGEST_TAG` /
-    main_line / committed) をそのまま使う — 一日新聞 (day_report) と就寝判断
-    (day_close の _collect_today_session_digests) がタグで拾う既存の読み手に、
-    「今日、過去の会話を読み返した」という事実がそのまま乗る。
-    role は作業セッションの digest (assistant = 本人の言葉) と違って
+    保存形式は作業セッションのダイジェスト行 (:data:`sea.work_session.DIGEST_TAG` /
+    main_line / committed) をそのまま使う — 日報 (day_report) と日次締め処理
+    (day_close の _collect_today_session_digests) がタグで拾う既存の読み取り処理に、
+    「今日、過去の会話を読み返した」という事実がそのまま含まれる。
+    role は作業セッションの digest (assistant = 本人の発言) と違って
     system (タグ無し本文のシステム通知 — docs/intent/system_notice_delivery.md
-    不変条件 1) — この一行は件数から機械が組んだ文で、機構の代筆を本人名義
-    (assistant) にしない (発話の尊厳の規律)。
-    書き込みの失敗は送出する — 採取は適用済みなので、呼び出し元のジョブが
-    失敗として報告し、記録の欠けを黙って飲まない。
+    不変条件 1) — この 1 行は件数からシステムが生成した文で、機構の代筆を本人名義
+    (assistant) にしない (発話の尊厳の原則)。
+    書き込みの失敗は例外として送出する — 抽出は適用済みなので、呼び出し元のジョブが
+    失敗として報告し、記録の欠損をサイレントに無視しない。
 
     ``nonce`` は :func:`_capture_digest_exists` が照会する識別子で、metadata の
-    ``capture_digest_nonce`` として一行に刻まれる (修正 C)。
+    ``capture_digest_nonce`` として行に記録される (修正 C)。
     """
     from sea.work_session import DIGEST_TAG
 
@@ -4973,7 +4978,7 @@ def _append_capture_digest(
         # adapter は行が入らなかったとき (未準備・INSERT 例外) に例外でなく
         # None を返す — docstring の「書き込みの失敗は送出する」の契約は
         # ここで実装する (2026-09-09 Codex 第三巡)。送出しないと呼び出し元が
-        # 材料 (pending) を消し込み、一行が立たないまま回収不能になる。
+        # 材料 (pending) を削除してしまい、行が追加されないまま回収不能になる。
         raise SluiceStorageUnavailableError(
             "capture digest append returned no message id; keeping the "
             "pending tally for the next run"
@@ -4989,47 +4994,47 @@ def run_sluice_capture(
     event_callback: Optional[Any] = None,
     cancellation_token: Optional[Any] = None,
 ) -> Dict[str, Any]:
-    """記録された「通っていない範囲」を、チャンクごとに順に通す。
+    """記録された「未処理の範囲」を、チャンクごとに順に通す。
 
     docs/intent/sluice_coverage_gaps.md 第一段 B の実行部。範囲の行を古い順に
     取り、A と同じ閾値 (:func:`get_max_span_chars`) 以下で、かつ使うモデルに
     入る量 (:func:`_capture_input_fit` — docs/issues/sluice_skip_ignores_model_context.md)
-    以下のチャンクへ刻んで処理する。1 通だけでモデルに入らないメッセージが
+    以下のチャンクへ分割して処理する。1 通だけでモデルに入らないメッセージが
     あれば、LLM を呼ぶ直前に :class:`SluiceInputTooLargeError` で止まる。
-    チャンクを終えるたびに範囲の行を縮める (行の start_message_id を
-    前進、全部済んだら行を削除) — 中断しても続きから。パンマーカーは動かさない。
+    チャンクを終えるたびに範囲の行を短縮する (行の start_message_id を
+    前進、全部済んだら行を削除) — 中断しても続きから再開できる。処理済み位置マーカーは動かさない。
 
     判断の主体 (``mode`` — B 節の再設計):
 
-    - ``"mechanism"`` (既定 — 安い方): 誰でもない機構が範囲を読み、手帳のメモの
+    - ``"mechanism"`` (既定 — 安い方): ペルソナ以外の機構が範囲を読み、手帳のメモの
       **候補**を ``sluice_candidate_memos`` に置く (:func:`_run_mechanism_chunk`)。
-      本人の器 (コア記憶・手帳・約束・会話ログ) には何も書かない。
+      本人の記憶領域 (コア記憶・手帳・約束・会話ログ) には何も書かない。
     - ``"persona"``: 現在の本人が「読み返し」だと明示されて読み、コア記憶・
-      手帳・約束を定常のスルースと同じ経路で操作する
+      手帳・約束を定常の Sluice (記憶抽出) と同じ経路で操作する
       (:func:`_run_capture_chunk`)。拾われたメモは origin='readback' と
       できごとの日 (event_date) の機械刻印を持つ。読み返しの過程は本線の
       context に載せず (判断ターン記録は discardable)、範囲を全部通し終えた
-      走行で、貯まっている採取が 1 件以上あれば本線にダイジェスト一行だけを
+      実行で、貯まっている抽出結果が 1 件以上あれば本線にダイジェスト一行だけを
       立てる (:func:`_append_capture_digest` — 入口は一本)。件数の材料は
       チャンクごとに memory.db へ貯める (:func:`_merge_pending_digest`) ので、
-      中断した走行の採取分も次の完走のダイジェストに合流する。採取ゼロなら
+      中断した実行の抽出分も次の完走のダイジェストに合流する。抽出ゼロなら
       立てない。
 
-    直列化: チャンクごとに Beat ロック (purpose="sluice_capture") を取る —
-    ロックはチャンク間で手放すので、走行中も会話 (Pulse) が間に挟まれる
-    (「普通の会話を妨げない」が本設計の芯)。
+    排他制御（直列実行）: チャンクごとに Beat ロック (purpose="sluice_capture") を取る —
+    ロックはチャンク間で手放すので、実行中も会話 (Pulse) が間に挟まれる
+    (「普通の会話を妨げない」が本設計の要点)。
 
-    小休止 (C-1): チャンクの頭ごとに persona 単位のレート制限小休止を見て、
-    小休止中なら走行を閉じる (status="cooldown" — 進んだ分は確定済み)。
-    チャンクの LLM がレート制限で落ちた場合も同じ小休止が置かれる
+    レート制限後のクールダウン (C-1): チャンクの先頭ごとに persona 単位のクールダウン状態を確認し、
+    クールダウン中なら実行を閉じる (status="cooldown" — 進んだ分は確定済み)。
+    チャンクの LLM がレート制限で落ちた場合も同じクールダウンが置かれる
     (:func:`_run_capture_chunk`)。
 
     Returns:
         ``{"status": "ok"|"noop"|"disabled"|"cooldown"|"cancelled",
         "chunks_processed": int, "messages_processed": int,
         "captures_applied": int, "captures_failed": int,
-        "spans_remaining": int}``。例外 (LLM 失敗・台帳ブロック・範囲が
-        読めない) は送出する — 進んだ分の縮めは確定済みなので、再実行は
+        "spans_remaining": int}``。例外 (LLM 失敗・execution_ledger によるブロック・範囲が
+        読めない) は送出する — 進んだ分の範囲短縮は確定済みなので、再実行は
         続きから。
     """
     from sai_memory.memory.storage import (
@@ -5044,8 +5049,8 @@ def run_sluice_capture(
         )
 
     if not is_enabled():
-        # スルースを env で切っている環境では、後から通す採取も動かさない —
-        # 「採取 (課金) を止めている」意思の尊重 (定常のスルースと同じ判定)。
+        # Sluice (記憶抽出) を env で切っている環境では、後から通す抽出も動かさない —
+        # 「抽出 (課金) を止めている」意思の尊重 (定常の Sluice と同じ判定)。
         return {
             "status": "disabled", "chunks_processed": 0,
             "messages_processed": 0, "captures_applied": 0,
@@ -5070,9 +5075,9 @@ def run_sluice_capture(
     captures_failed = 0
     status = "ok"
     processed_any = False
-    # 本人モードのダイジェスト一行の材料 (期間と器ごとの件数) は memory.db 側に
-    # 貯める (_merge_pending_digest) — in-memory の累計だと、中断した走行の
-    # 採取分がどの走行のダイジェストにも入らない。
+    # 本人モードのダイジェスト一行の材料 (期間と保存先ごとの件数) は memory.db 側に
+    # 貯める (_merge_pending_digest) — in-memory の累計だと、中断した実行の
+    # 抽出分がどの実行のダイジェストにも入らない。
 
     def _spans() -> List[Dict[str, Any]]:
         with adapter._db_lock:
@@ -5131,7 +5136,7 @@ def run_sluice_capture(
             manager, persona_id, purpose="sluice_capture", check_gate=False,
         ):
             # 刻みはチャンクごとに、ロックの内側で見積もり直す — 本人モードでは
-            # 採取でコア記憶や手帳が増えると指示文が伸びるので、走行の頭の
+            # 抽出でコア記憶や手帳が増えると指示文が伸びるので、実行開始時の
             # 見積もりのままだと後半のチャンクがモデルに入らなくなりうる。
             fit = _capture_input_fit(
                 lifecycle, persona, mode=mode, model_key=model_key,
@@ -5150,24 +5155,24 @@ def run_sluice_capture(
             + chunk_summary["promises_applied"]
         )
         if mode == "persona" and chunk_applied:
-            # ダイジェストの材料は memory.db に貯める — この走行が中断しても
-            # (cancelled / cooldown / 例外)、次に完走した走行が本線の一行を
-            # 立てて拾う。
+            # ダイジェストの材料は memory.db に貯める — この実行が中断しても
+            # (cancelled / cooldown / 例外)、次に完走した実行が本線の一行を
+            # 立てて処理する。
             #
-            # **縮めより先**に足す (Codex 第二巡 修正 B)。逆順だと「縮めは確定 →
-            # マージが落ちる」の窓で、チャンクは台帳上完了済みなのに件数が
+            # **範囲短縮より先**に足す (Codex 第二巡 修正 B)。逆順だと「範囲短縮は確定 →
+            # マージが落ちる」の隙間で、チャンクは execution_ledger 上完了済みなのに件数が
             # どこにも残らず、そのチャンクの適用分がダイジェストから永久に
-            # 欠けた。マージを先にしても二重にはならない — 失敗の各窓の帰結:
-            #   - マージ後・縮め前に落ちる → 再実行は台帳の記録済み結果で同じ
+            # 欠けた。マージを先にしても二重にはならない — 各タイミングでの失敗時の挙動:
+            #   - マージ後・範囲短縮前に落ちる → 再実行は execution_ledger の記録済み結果で同じ
             #     チャンクをやり直し、マージは last_chunk_id で二重加算を止め、
-            #     縮めだけが進む。
-            #   - マージ前に落ちる → 縮めも進んでいないので、再実行がマージから
+            #     範囲短縮だけが進む。
+            #   - マージ前に落ちる → 範囲短縮も進んでいないので、再実行がマージから
             #     やり直す。
-            # どちらも欠けも二重も無い。残る縁が一つ (2026-09-09 Codex 第三巡、
-            # 記録して受け入れ): マージ前に落ちた回の再適用は、冪等スキップを
+            # どちらも欠けも二重も無い。残るエッジケースが一つ (2026-09-09 Codex 第三巡、
+            # 記録して受け入れ): マージ前に落ちた回の再適用は、重複防止 (冪等) スキップを
             # applied に数えない操作 (コア記憶の remove 等) の件数だけ少なく
-            # 数える。実体は器に残っており、欠けるのは通知の件数が控えめに
-            # 言うことだけ — 件数を台帳に凍結する架構はこの縁には過大。
+            # 数える。実体は記憶領域に残っており、欠けるのは通知の件数が控えめに
+            # なることだけ — 件数を execution_ledger に保存する設計はこのエッジケースには過剰。
             _merge_pending_digest(
                 persona,
                 chunk_start_id=chunk_summary.get("span_start_id"),
@@ -5178,9 +5183,9 @@ def run_sluice_capture(
                 period_start=chunk_summary.get("period_start"),
                 period_end=chunk_summary.get("period_end"),
             )
-        # 処理し終えたチャンクぶんだけ記録を縮める。縮めの失敗は送出 —
-        # 縮めずに次へ進むと同じチャンクを永久に回る。再実行は台帳の記録済み
-        # 結果に合流するので、縮め直前の失敗でも二重適用にはならない。
+        # 処理し終えたチャンクぶんだけ記録の範囲を短縮する。短縮の失敗は送出 —
+        # 短縮せずに次へ進むと同じチャンクを永久に回る。再実行は execution_ledger の記録済み
+        # 結果に合流するので、短縮直前の失敗でも二重適用にはならない。
         if len(chunk) == len(span_messages):
             with adapter._db_lock:
                 delete_sluice_skipped_span(adapter.conn, span["id"])
@@ -5206,16 +5211,16 @@ def run_sluice_capture(
             )
 
     # 本人モードのダイジェスト一行 (入口は一本): 記録された範囲を全部通し終えた
-    # 走行 (status "ok"、または貯まった材料だけが残っていて今回は範囲ゼロだった
+    # 実行 (status "ok"、または貯まった材料だけが残っていて今回は範囲ゼロだった
     # "noop") で、貯まっている適用数が 1 件以上あるときに本線へ一行を立てる。
-    # 件数は in-memory のカウンタではなく耐久化した累計から組む — 前の走行が
-    # 中断していたら、その採取分もここで一緒に報告される。追記が失敗したら
-    # 材料は残したまま送出する (ジョブは失敗になるが、次の完走が拾う = 復旧経路)。
+    # 件数は in-memory のカウンタではなく永続化した累計から組む — 前の実行が
+    # 中断していたら、その抽出分もここで一緒に報告される。追記が失敗したら
+    # 材料は残したまま送出する (ジョブは失敗になるが、次の完走が処理する = 復旧経路)。
     if mode == "persona" and status in ("ok", "noop"):
         pending = _load_pending_digest(persona)
         if _pending_digest_total(pending) > 0:
             # 追記の識別子は**追記より先に**永続する (Codex 第二巡 修正 C)。
-            # 「追記は成功・消し込みは失敗」で落ちると材料が残ったままになり、
+            # 「追記は成功・保留データの削除は失敗」で落ちると材料が残ったままになり、
             # 次の完走が同じ一行をもう一度本線へ立てていた (本人の目には同じ
             # 読み返しが二度あったように見える)。先に採番して残しておけば、
             # 再実行はその nonce の一行が既にあるかを見て追記を飛ばせる。
@@ -5281,11 +5286,11 @@ def run_sluice_capture(
 def _count_new_since_marker(
     current_messages: List[Dict[str, Any]], last_pan_id: Optional[str],
 ) -> int:
-    """マーカー (前回採取した末尾 id) 以降の「新規」件数を数える。
+    """マーカー (前回抽出した末尾 id) 以降の「新規」件数を数える。
 
     - マーカー無し (None) → 全件が新規。
-    - マーカーが窓内にあれば、その次以降の件数。
-    - マーカーが窓外 (押し出されて消えた) → 全件が新規。
+    - マーカーがコンテキストウィンドウ内にあれば、その次以降の件数。
+    - マーカーがウィンドウ外 (押し出されて消えた) → 全件が新規。
 
     マーカーが複数一致する場合は後勝ち (最新) を採用する。
     """

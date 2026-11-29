@@ -35,15 +35,25 @@ if TYPE_CHECKING:
 
 LOGGER = logging.getLogger(__name__)
 
-# head の weave section を覗く検査 (:meth:`SessionLifecycle._head_weave_snapshot`)
-# 自体が失敗したことを表す番人。「weave が正当に無い」(None) と区別するために
-# 要る — 両方 None に潰すと、検査が壊れている並びで stale な head が「組み直せ
-# ました」の顔で通り、知らせるための機構が黙る (Codex 指摘 2026-09-01)。
+# head の weave section を確認する検査 (:meth:`SessionLifecycle._head_weave_snapshot`)
+# 自体が失敗したことを表すセンチネル値。「weave が正当に無い」(None) と区別するために
+# 要る — 両方を None として同一視すると、検査が壊れている並びで stale な head が「組み直せ
+# ました」扱いになり、通知するための機構が動かなくなる (Codex 指摘 2026-09-01)。
 _WEAVE_INSPECT_FAILED = object()
+
+# キャッシュ期限切れを表す過去時刻のオフセット。アンカー自動前進 (§14-2)、
+# 履歴復元時の行初期化、キャッシュ無効化書き込みで共有する。epoch 0 を使わないのは
+# タイムゾーン次第で負になり Windows で扱えないため。
+_COLD_ANCHOR_AGE = timedelta(days=3650)
+
+
+def _cold_updated_at() -> datetime:
+    """キャッシュ期限切れを表す過去時刻 (UPDATED_AT 書き込み用)。"""
+    return datetime.now() - _COLD_ANCHOR_AGE
 
 
 def _rows_content_digest(rows: Sequence[Dict[str, Any]]) -> str:
-    """保存行の (id, 本文) を順序込みで畳んだダイジェスト (sha256 の hex)。
+    """保存行の (id, 本文) を順序込みでまとめたダイジェスト (sha256 の hex)。
 
     :meth:`SessionLifecycle._cold_sweep_fingerprint` が「行数も字数も同じまま
     本文だけが差し替わった」変化を見るために使う。content が None の行は空文字
@@ -52,7 +62,7 @@ def _rows_content_digest(rows: Sequence[Dict[str, Any]]) -> str:
     各フィールドは「バイト長を ASCII 数字で書いて ``:`` を置き、その後に本体」
     という形 (netstring) で流し込む。区切り文字を本文の中身から独立させるため:
     生の制御文字 (0x1f / 0x1e) を区切りに使うと、本文にその文字が入っている
-    行の並びが、別の行構成と同じバイト列に畳まれうる (Codex 指摘 2026-09-10)。
+    行の並びが、別の行構成と同じバイト列になりうる (Codex 指摘 2026-09-10)。
     長さを前置すれば、読み進める位置が本文の中身で動かないので衝突しない。
     """
     digest = hashlib.sha256()
@@ -75,12 +85,12 @@ def _rows_content_digest(rows: Sequence[Dict[str, Any]]) -> str:
 
 
 def invalidate_cold_sweep_fingerprints() -> None:
-    """走行中の世界の見張りの指紋を捨てる (設定を読み直す入口から呼ぶ)。
+    """稼働中の定期監視ワーカー (cold_precompaction) の状態スナップショットを破棄する (設定を読み直す入口から呼ぶ)。
 
     :meth:`SessionLifecycle.invalidate_cold_sweep_fingerprints` へ届けるだけの
     薄い口。model / provider / API キーを直す API ルートは manager を持って
     いないことがあるので、ここで app_state から引く。世界がまだ起動していない
-    (manager が None) 場合は何もしない — 起動時に指紋は空から始まる。
+    (manager が None) 場合は何もしない — 起動時に状態スナップショットは空から始まる。
     """
     try:
         from saiverse.app_state import manager
@@ -99,7 +109,7 @@ def invalidate_cold_sweep_fingerprints() -> None:
 
 
 def _rate_limit_cooldown_seconds() -> float:
-    """RateLimitError 後の Metabolism 小休止の長さ (秒)。env で調整できる。"""
+    """RateLimitError 後の Metabolism クールダウンの長さ (秒)。env で調整できる。"""
     raw = os.getenv("SAIVERSE_METABOLISM_RATE_LIMIT_COOLDOWN_S")
     if raw is None or not raw.strip():
         return 600.0
@@ -118,7 +128,7 @@ def _is_rate_limit_error(exc: BaseException) -> bool:
 
     docs/intent/sluice_coverage_gaps.md 第一段 C-1: 判定は例外の**型**で行い、
     文字列照合は新設しない (文字列照合が 429 をコンテキスト超過に化けさせた
-    のが本設計の出自)。``original_error`` (llm_clients.LLMError の包み) と
+    のが本設計の出自)。``original_error`` (llm_clients.LLMError によるラップ) と
     ``__cause__`` / ``__context__`` の連鎖も辿る。
     """
     from llm_clients.exceptions import RateLimitError
@@ -147,47 +157,47 @@ class SessionLifecycle:
     session_lifecycle_extraction_design.md Step 1 で SEARuntime から抽出した。
     """
 
-    #: §14-4 (arasuji_levels.md) の時計側見張りの間隔。失効からこの分だけ遅れて
-    #: 検知しても実害は無い — 先回り畳みは「次の会話再開より前」に済めばよい。
+    #: §14-4 (arasuji_levels.md) の時計側の定期監視ワーカー (cold_precompaction) の間隔。失効からこの分だけ遅れて
+    #: 検知しても実害は無い — 期限切れ時の事前圧縮は「次の会話再開より前」に済めばよい。
     COLD_SWEEP_INTERVAL_SECONDS = 600
     _COLD_SWEEP_KEY = "metabolism:cold_window_sweep"
-    #: :meth:`run_metabolism` の戻り値のうち「畳みを試行し終えた」もの。
-    #: :meth:`run_cold_precompaction` はこの回だけ見張りの指紋を記録する。
-    #: 本体へ入る前に戻った回 ("hot" = 温まったキャッシュを見て引き返した、
-    #: "deferred" = Beat の関所が閉じていた、"cool"、"skip") は記録しない —
+    #: :meth:`run_metabolism` の戻り値のうち「圧縮を試行し終えた」もの。
+    #: :meth:`run_cold_precompaction` はこの回だけ定期監視ワーカー (cold_precompaction) の状態スナップショットを記録する。
+    #: 本体へ入る前に戻った回 ("hot" = 有効期限内のキャッシュを見て引き返した、
+    #: "deferred" = Beat のチェックポイント (BeatGate) が閉じていた、"cool"、"skip") は記録しない —
     #: 次の tick で普通に再訪させる。
     #:
     #: "skip" (会話の行が残す量以下) も含めない。この経路は、知覚だけが大きい
     #: ペルソナの提示の節約 (:meth:`_handle_perception_over_budget`、
     #: presented_context_reduction.md 設計 6) の入口であり、その発火材料
-    #: (部屋の様子の変化) は指紋の外にある。記録するとこの入口が閉じたままに
+    #: (部屋の様子の変化) は状態スナップショットの対象外にある。記録するとこの入口が閉じたままに
     #: なる。LLM を呼ばない経路なので、毎 tick 再訪して構わない。
     #:
     #: "deferred_sluice_unseen" も含めない。:meth:`run_metabolism` はこの戻り値
-    #: で「退場だけ次回へ譲り、再実行すれば続きから整理する」と約束している —
-    #: 保存行が一行も動かなくても、スルース側の読み終えた位置は進んでいるので、
-    #: 同じ状態での再実行に意味がある。記録するとその約束を凍らせてしまう
+    #: で「古い会話の圧縮 (eviction) だけ次回へ譲り、再実行すれば続きから整理する」と約束している —
+    #: 保存行が一行も動かなくても、Sluice (記憶抽出) 側の読み終えた位置は進んでいるので、
+    #: 同じ状態での再実行に意味がある。記録するとその動作を止めてしまう
     #: (Codex 指摘 2026-09-10)。
     _COLD_SWEEP_ATTEMPTED_RESULTS = frozenset({"ok", "nothing", "failed"})
 
     def __init__(self, runtime: "SEARuntime", manager_ref: Any) -> None:
         self.runtime = runtime      # 過渡期の後方参照 (設計書 §4 で削減)
         self.manager = manager_ref
-        # §14-4 先回り畳みの実行中 persona (persona ごとに同時 1 本)
+        # §14-4 期限切れ時の事前圧縮の実行中 persona (persona ごとに同時 1 本)
         self._cold_sweep_lock = threading.Lock()
         self._cold_sweep_inflight: Set[str] = set()
-        # 見張りが前回**試行を終えた**ときの状態の指紋 (persona_id → tuple、
-        # :meth:`_cold_sweep_fingerprint`)。見張りに記憶が無いと、状態が変わらない
+        # 定期監視ワーカー (cold_precompaction) が前回**試行を終えた**ときの状態スナップショット (persona_id → tuple、
+        # :meth:`_cold_sweep_fingerprint`)。この記録が無いと、状態が変わらない
         # ペルソナへ同じ判定・同じ失敗を 10 分ごとに繰り返す (2026-09-10 実害:
-        # スルースの LLM が 404 を返す persona に 88 回連続で再試行した)。前回
+        # Sluice (記憶抽出) の LLM が 404 を返す persona に 88 回連続で再試行した)。前回
         # 試行時と保存行が同じなら素通しする。永続化しない — 再起動でクリアされ、
-        # 全員が一度だけ再検査されるのは設計どおり (錠は _cold_sweep_lock を共用)。
+        # 全員が一度だけ再検査されるのは設計どおり (ロックは _cold_sweep_lock を共用)。
         self._cold_sweep_fingerprints: Dict[str, tuple] = {}
-        # 指紋の「何回目の設定で取られたものか」を数える札。設定を読み直す
-        # (invalidate_cold_sweep_fingerprints) たびに +1 する。走行を始めた時点で
-        # 控えた札と、記録しようとする時点の札が違えば、その走行は捨てられた前提
+        # 状態スナップショットが「何回目の設定で取られたものか」を数える世代カウンタ。設定を読み直す
+        # (invalidate_cold_sweep_fingerprints) たびに +1 する。実行開始時点で
+        # 控えた値と、記録しようとする時点の値が違えば、その実行は破棄された前提
         # (古い endpoint / 古い API キー) の上で得た結果なので記録しない — clear
-        # した直後の dict へ古い走行の指紋が書き戻されると、直したのに二度と
+        # した直後の dict へ古い実行の状態スナップショットが書き戻されると、直したのに二度と
         # 再試行されない状態が復活する (Codex 指摘 2026-09-10)。
         self._cold_sweep_generation = 0
         # generate_chronicle が "failed" を返した直近の理由 (error_code /
@@ -200,33 +210,36 @@ class SessionLifecycle:
         # しないようにする (Codex 指摘 2026-09-03)。
         self._chronicle_failures_lock = threading.Lock()
         self._chronicle_failures: Dict[str, Dict[str, Any]] = {}
-        # generate_chronicle が "ok" で閉じた直近の走行の内訳 (編纂 / 吸収 /
-        # 発話ゼロの残り — 機構 G、docs/intent/chronicle_coverage_gaps.md)。
-        # 失敗理由と同じ器の形: 戻り値の契約 (status 文字列) を変えずに、
-        # 補修ジョブが完了メッセージへ内訳を写せるようにする口。persona_id を
-        # キーにして走行の重なりで混ざらないようにする (失敗理由と同じ理由)。
-        # 錠は _chronicle_failures_lock を共用する。
+        # generate_chronicle が "ok" で完了した直近の実行の内訳 (Chronicle 生成 /
+        # 短チャンクの統合 (absorption) / 発話ゼロの残り — 機構 G、
+        # docs/intent/chronicle_coverage_gaps.md)。
+        # 失敗理由と同じ構造: 戻り値の契約 (status 文字列) を変えずに、
+        # 修復ジョブが完了メッセージへ内訳を反映できるようにする。persona_id を
+        # キーにして実行の重なりで混ざらないようにする (失敗理由と同じ理由)。
+        # ロックは _chronicle_failures_lock を共用する。
         self._chronicle_breakdowns: Dict[str, Dict[str, Any]] = {}
-        # 「一度だけ警告」の既出集合 2 つを守る錠。集合への「確認して追加」は
-        # 素のままだと原子的でなく、並行呼び出しで同じ警告が重複する。錠が
+        # 「一度だけ警告」の既出集合 2 つを守るロック。集合への「確認して追加」は
+        # 素のままだと原子的でなく、並行呼び出しで同じ警告が重複する。ロックが
         # 覆うのは判定+追加のごく短い区間だけで、警告本体 (LOGGER 呼び出し)
-        # や水位解決は覆わない。
+        # や閾値の解決は覆わない。
         self._warn_lock = threading.Lock()
         # 「合計は上限超えだが会話の行は残す量以下 = 畳めるものが無い」を
         # ペルソナごとプロセスごとに 1 度だけ警告するための既出集合
         # (:meth:`_note_perception_over_budget`)。毎ターン同じ警告を出さない。
         self._perception_over_budget_warned: Set[str] = set()
-        # 解決済み水位の逆転 (残す量 > 上限) を (persona, model) ごとプロセス
+        # 解決済み閾値の逆転 (残す量 > 上限) を (persona, model) ごとプロセス
         # ごとに 1 度だけ警告するための既出集合
         # (:meth:`get_metabolism_watermarks`)。毎ターン同じ警告を出さない。
         self._watermark_inversion_warned: Set[Tuple[str, str]] = set()
-        # head を描き直せなかったことを (persona, model) ごとプロセスごとに
+        # head を再生成できなかったことを (persona, model) ごとプロセスごとに
         # 1 度だけ警告するための既出集合 (:meth:`_note_head_not_redrawn`)。
-        # 恒久的に描けない状態だと縮みの入口を通るたびに出てしまう。
+        # 恒久的に再生成できない状態だと知覚データの短縮 (reduce_presentation) の
+        # 入口を通るたびに警告が出てしまう。
         self._head_not_redrawn_warned: Set[Tuple[str, str]] = set()
         # 最終防衛ライン (:meth:`ensure_window_floor`) が最後に発火した時刻
-        # ((persona_id, model_key) → ISO 文字列)。発火は上流 (読み戻し) の
-        # 失敗の印なので context-status に出す。プロセス内の記録で永続化しない。
+        # ((persona_id, model_key) → ISO 文字列)。発火は上流 (履歴の復元 /
+        # window_refill) の失敗の印なので context-status に出す。
+        # プロセス内の記録で永続化しない。
         self._window_floor_applied_at: Dict[Tuple[str, str], str] = {}
         # 最終防衛ラインを「SAIMemory absent (従来のメモリ上の履歴)」で見送った
         # ことをペルソナごと 1 度だけ INFO に残すための既出集合。
@@ -237,15 +250,16 @@ class SessionLifecycle:
         # context-status のポーリングで毎回同じ警告を出さない。本番の読みは
         # 行を消すので毎回警告する (消えれば二度目は出ない)。
         self._dangling_anchor_preview_warned: Set[Tuple[str, str, str]] = set()
-        # Metabolism 系 LLM (スルース・編纂・束ね) が RateLimitError で失敗した
-        # persona の小休止 (docs/intent/sluice_coverage_gaps.md 第一段 C-1)。
-        # persona_id → 小休止が明ける時刻 (time.monotonic())。メモリ上のみ —
+        # Metabolism 系 LLM (Sluice (記憶抽出)・Chronicle 生成・上位要約への統合 (consolidation)) が
+        # RateLimitError で失敗した persona のレート制限後のクールダウン
+        # (docs/intent/sluice_coverage_gaps.md 第一段 C-1)。
+        # persona_id → クールダウンが明ける時刻 (time.monotonic())。メモリ上のみ —
         # プロセス再起動でリセットされてよい (429 は分単位の現象)。
         self._rate_limit_cooldown_lock = threading.Lock()
         self._metabolism_rate_limited: Dict[str, float] = {}
 
     # ------------------------------------------------------------------
-    # 勘定の単位 — 「実際に送る中身」(2026-09-02 まはー裁定)
+    # 勘定の単位 — 「実際に送る中身」(2026-09-02 まはー設計決定)
     # ------------------------------------------------------------------
 
     def perception_blocks_for(
@@ -255,24 +269,24 @@ class SessionLifecycle:
         raise_on_error: bool = False,
         model_key: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        """この窓と一緒に送られる知覚ブロック (組成は組み立て側と同じ一枚)。
+        """このウィンドウと一緒に送られる知覚ブロック (組み立て側と同じロジック)。
 
-        水位判定・整理・表示が数えるのは**実際に送る中身**であって、保存行だけ
+        閾値判定・整理・表示が数えるのは**実際に送る中身**であって、保存行だけ
         ではない。ブロックを組む規則は
         :func:`sea.runtime_context.list_presented_perception_blocks` にあり、
-        測る側もそれを呼ぶ (規則の二枚目を作らない —
+        測る側もそれを呼ぶ (重複実装を作らない —
         docs/issues/context_accounting_excludes_injected_rows.md)。
 
-        ``model_key`` はこの窓を届ける Session の実行 model。組成は読み取り専用
-        (2026-09-09 に知覚の合計上限を廃止して以降、台帳へ書く経路が無い) なので、
+        ``model_key`` はこのウィンドウを届ける Session の実行 model。組み立て処理は読み取り専用
+        (2026-09-09 に知覚の合計上限を廃止して以降、DB 記録へ書く経路が無い) なので、
         測るだけの呼び出しと実際に送る呼び出しの区別は要らない。ただし
-        **操作通知を下ろした境界は model ごと**なので、同じ窓でも model が違えば
+        **操作通知を除外した境界は model ごと**なので、同じウィンドウでも model が違えば
         通知の出方は変わる (docs/intent/presented_context_reduction.md 設計 1)。
 
         取得できない環境・失敗時は空リスト = 知覚ぶん 0 (従来値へ縮退)。WARN は
-        組成側が出す。``raise_on_error=True`` は失敗を例外で伝える — 透明性の
-        画面 (context-status) が内部失敗を正常なゼロとして表示しないための口
-        (門・発火・送信は fail-open のまま。Codex 指摘 2026-09-02)。
+        組み立て側が出す。``raise_on_error=True`` は失敗を例外で伝える — 透明性の
+        画面 (context-status) が内部失敗を正常なゼロとして表示しないための呼び出し口
+        (事前チェック・発火・送信は fail-open のまま。Codex 指摘 2026-09-02)。
         """
         try:
             from sea.runtime_context import list_presented_perception_blocks
@@ -299,7 +313,7 @@ class SessionLifecycle:
     ) -> List[Dict[str, Any]]:
         """保存行 + 知覚ブロックを時刻順にマージした「送る中身」の列。
 
-        水位の勘定 (:func:`~sea.eviction_plan.message_chars`) と退場計画
+        文字数の算出 (:func:`~sea.eviction_plan.message_chars`) と古い会話の圧縮 (eviction) 計画
         (:func:`~sea.eviction_plan.plan_eviction`) の入力はどちらもこれ。
         ``model_key`` は実行 model。
         """
@@ -322,7 +336,7 @@ class SessionLifecycle:
         """この窓で実際に送られる文字数 (保存行 + 知覚ブロック)。
 
         適用範囲は**履歴窓**: 時刻アンカー (49 字)・添付注記などの微小な整形と、
-        履歴の外のセクション (head / realtime) は含まない — 水位が束ねるのは
+        履歴の外のセクション (head / realtime) は含まない — 文字数閾値が対象とするのは
         履歴窓で、逸脱は issue (context_accounting_excludes_injected_rows.md)
         に既知として記録済み。``model_key`` は実行 model。
         """
@@ -338,12 +352,12 @@ class SessionLifecycle:
     ) -> bool:
         """「合計は上限超え・会話の行は残す量以下」なら 1 度だけ警告して True。
 
-        水位の主語は二つある (:class:`~sea.eviction_plan.Watermarks`): 上限は
+        閾値 (:class:`~sea.eviction_plan.Watermarks`) の対象は二つある: 上限は
         実際に送る合計、残す量は会話の行の量 (機構名義の行は数えない —
-        2026-09-04 裁定)。合計が上限を超えているのに会話が
-        残す量以下なら、保護範囲が会話を全部覆っていて退場できるものが無い —
-        超過の主は会話ではなく知覚やスペル結果の供給で、Metabolism を
-        走らせても空振り (LLM を呼ばない) にしかならない。呼び出し側はこの
+        2026-09-04 設計決定)。合計が上限を超えているのに会話が
+        残す量以下なら、保護範囲が会話を全部覆っていて古い会話を圧縮 (eviction) できるものが無い —
+        超過の主因は会話ではなく知覚や Spell 結果の供給で、Metabolism を
+        走らせても対象なし (no-op、LLM を呼ばない) にしかならない。呼び出し側はこの
         判定で本体へ進まず引き返す。警告はペルソナごとプロセスごとに 1 度
         (毎ターン同じ行でログを埋めない)。同じ事実は context-status の
         ``perception_over_budget``
@@ -374,12 +388,13 @@ class SessionLifecycle:
         self, persona, model_key: Optional[str],
         stale_sections: FrozenSet[str] = frozenset(),
     ) -> None:
-        """head を描き直せなかった回の警告 — (persona, model) ごとに 1 度だけ。
+        """head を再生成できなかった回の警告 — (persona, model) ごとに 1 度だけ。
 
         挙動は変えない (通知は提示に残る) — 変えるのはログの量だけ。head が
-        恒久的に描けない状態だと縮みの入口を通るたびに同じ行が出るので、
+        恒久的に再生成できない状態だと知覚データの短縮 (reduce_presentation) の
+        入口を通るたびに同じ行が出るので、
         :meth:`_note_perception_over_budget` と同じ形で抑止する。復帰しても
-        再武装しない (プロセスの間 1 度) — 目的は「毎ターン同じ行で埋めない」
+        再セットしない (プロセスの間 1 度) — 目的は「毎ターン同じ行で埋めない」
         ことで、故障の回数を数えることではない。
 
         ``stale_sections`` が空でないなら「dispatch は通ったが Section の
@@ -411,53 +426,58 @@ class SessionLifecycle:
     def _handle_perception_over_budget(
         self, persona, rows_chars: int, total_chars: int, watermarks: Watermarks,
         model_key: Optional[str] = None,
+        *, before_reply: bool = False,
     ) -> bool:
-        """入口の門が「合計は上限超え・会話は畳めない」を見つけた回の処置。
+        """入口の事前チェックで「合計は上限超え・会話は圧縮できない」と判定されたときの処置。
 
-        **Metabolism の 4 つの入口 (自動発火 / 手動の記憶の整理 / 冷えた先回り /
-        非常畳み) が共有する一点**。どの入口も「会話の行が残す量以下」だと
+        **Metabolism の 4 つの入口 (自動発火 / 手動の記憶の整理 / 期限切れ時の事前圧縮 /
+        返答前の緊急圧縮) が共有する一点**。どの入口も「会話の行が残す量以下」だと
         :meth:`_run_metabolism_locked` へ入らず引き返すので、会話がずっと小さく
         知覚 (会話以外の提示内容) だけが大きいペルソナでは、ロックの内側にある
         提示の節約 (:meth:`reduce_presentation`) に一度も届かない。
-        旧しきい値 (知覚の二水位、2026-09-09 廃止) はこの状態を独立に拾えて
+        旧しきい値 (知覚の 2 つの閾値、2026-09-09 廃止) はこの状態を独立に拾えて
         いたので、放置するとその型のペルソナには退行になる — だから引き返す
-        前にここで縮みを試す
+        前にここで知覚データの短縮 (:meth:`reduce_presentation`) を試す
         (docs/intent/presented_context_reduction.md 設計 1/2)。
 
-        やるのは旗を立てること (:meth:`_note_perception_over_budget`) と、
-        縮めるものが実際にあるときだけの縮み (:meth:`reduce_presentation` の
-        前提条件つきの呼び出し) の二つ。**LLM は呼ばない** — 門が今まで持って
+        やるのは警告フラグを立てること (:meth:`_note_perception_over_budget`) と、
+        短縮対象が実際にあるときだけの知覚データの短縮 (:meth:`reduce_presentation` の
+        前提条件つきの呼び出し) の二つ。**LLM は呼ばない** — 事前チェックが今まで持って
         いた「何も生成しない」性質はそのまま。
 
-        Returns: 旗が立ったか (呼び出し側の従来のログ分岐はこの値のまま)。
+        ``before_reply=True`` は返答直前の緊急圧縮経路
+        (:meth:`maybe_run_emergency_precompaction`) からの呼び出しで、短縮後の
+        キャッシュ状態更新において有効期限内の窓を維持する。
+
+        Returns: 警告フラグが立ったか (呼び出し側の従来のログ分岐はこの値のまま)。
         """
         if not self._note_perception_over_budget(
             persona, rows_chars, total_chars, watermarks,
         ):
             return False
-        self.reduce_presentation(persona, model_key)
+        self.reduce_presentation(persona, model_key, before_reply=before_reply)
         return True
 
     def get_metabolism_watermarks(
         self, persona, model_key: Optional[str] = None,
         persona_id: Optional[str] = None,
     ) -> Optional[Watermarks]:
-        """Metabolism の二水位 (残す量・上限、文字数) を解決する。
+        """Metabolism の 2 つの閾値 (残す量・上限、文字数) を解決する。
 
-        docs/intent/chronicle_eviction.md §4。水位はモデル依存
+        docs/intent/chronicle_eviction.md §4。閾値はモデル依存
         (beat_execution_context.md §3.2 — 各 Session は自分の model の閾値で
         自分の提示コンテキストを管理する)。``model_key`` は実行 model。None なら従来どおり
         ``persona.model`` にフォールバックする。``persona_id`` は警告の抑止キー用 —
         persona 未ロード (None) で呼ぶ経路 (context-status) が明示する。
 
-        水位は三層で決まる: 組み込み既定 < 全体設定 (user_settings、2026-09-03)
+        閾値は三層で決まる: 組み込み既定 < 全体設定 (user_settings、2026-09-03)
         < model 定義。解決は saiverse.model_configs の
         ``resolve_metabolism_watermarks`` に任せ、ここでは層を意識しない。二つを
         別々の getter で取らないのは、間に全体設定の差し替えが挟まると新旧の
         混ざった組になるから (一枚の既定からまとめて解く)。2026-07-30 に
         撤去した揮発性のグローバル上書きとは別物で、全体設定は「キー無しの model
         が従う既定」にすぎない (docs/concepts/metabolism.md)。model が解決できない
-        場合と、model 定義が水位を null にしている場合は None を返す (= Metabolism
+        場合と、model 定義が閾値を null にしている場合は None を返す (= Metabolism
         を持たない。これが唯一のオプトアウト — 全体設定では表せない)。
 
         **逆転のクランプ (2026-09-04)**: 解決した組が「残す量 > 上限」なら、実効の
@@ -465,15 +485,15 @@ class SessionLifecycle:
         既定値の変更 (残す量 4万・上限 12万) より前に保存されたデータ — 例えば
         model JSON に metabolism_target_chars=150000 だけ書いた組 — は保存 API の
         順序検証をすり抜けて逆転で合成されうる。逆転のまま走ると、上限超過で
-        発火しても会話の行が残す量以下なので退場計画が空になり、「知覚の供給
-        過多」という間違った旗が立つ。残す量は会話を守る約束、上限は予算の
+        発火しても会話の行が残す量以下なので古い会話の圧縮 (eviction) 計画が空になり、「知覚の供給
+        過多」という間違ったフラグが立つ。残す量は会話を守る約束、上限は予算の
         約束で、守る約束を勝たせる (記憶を削るくらいなら予算超過を受け入れる)。
         クランプを合成関数 (saiverse.model_configs の
         ``compose_metabolism_watermarks`` / ``resolve_metabolism_watermarks``)
         に入れないのは、保存 API の衝突検出
         (api/routes/config.py ``_models_conflicting_with_defaults``) が「生の
-        合成」を見て不正な組を検出しており、合成の中で直すと検出が盲目になる
-        から。ここ (実行時の解決点) でだけ実効値を安全側に倒す。
+        合成」を見て不正な組を検出しており、合成の中で直すと検出が機能しなくなる
+        から。ここ (実行時の解決点) でだけ実効値を安全側に寄せる。
         """
         persona_model = model_key or getattr(persona, "model", None)
         if not persona_model:
@@ -483,7 +503,7 @@ class SessionLifecycle:
         target, high = resolve_metabolism_watermarks(str(persona_model))
 
         if target is None:
-            # 残す量が無い設定は退場の量を決められない = Metabolism を持たない。
+            # 残す量が無い設定は古い会話の圧縮 (eviction) の量を決められない = Metabolism を持たない。
             return None
         target = int(target)
         if high is not None and high < target:
@@ -512,7 +532,7 @@ class SessionLifecycle:
         return Watermarks(target=target, high=high)
 
     def _get_ledger(self):
-        """実行台帳 (manager.execution_ledger)。無い環境 (旧テスト等) は None。"""
+        """実行記録 (manager.execution_ledger)。無い環境 (旧テスト等) は None。"""
         return getattr(self.manager, "execution_ledger", None) if self.manager else None
 
     # ------------------------------------------------------------------
@@ -540,6 +560,56 @@ class SessionLifecycle:
             entry["folded_ranges"] = folded
         return entry
 
+    # ------------------------------------------------------------------
+    # キャッシュ状態の更新 (docs/intent/cache_lifecycle_control.md §5.2)
+    #
+    # SessionAnchor 行の (TTL_SECONDS, UPDATED_AT) は「現在の提示コンテキストに
+    # 対して、有効なプロンプトキャッシュがいつまで残っているか」の記録。
+    # 提示内容 (アンカー位置や圧縮区間) を書き換える経路は、同じ書き込みでこの
+    # 2 値も必ず更新する。提示内容だけを変えて 2 値を放置すると、変更前の窓で
+    # 作ったキャッシュの TTL が新しい窓のものとして生き残ってしまう
+    # (2026-09-12 実機: 3 ヶ月半前の 1 時間キャッシュ行に履歴復元が UPDATED_AT=now
+    # だけを上書きし、実際は 5 分キャッシュなのに UI が「残り 58 分」と表示し続けた)。
+    # 更新パターンは「キャッシュ無効化」と「新規設定」の 2 種類。
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def cache_broken_stamp() -> Tuple[Optional[int], int]:
+        """キャッシュ無効化用の値 — 提示内容が変わり、既存キャッシュは使えない。
+
+        TTL_SECONDS は None (有効期限の主張をクリア)、UPDATED_AT は十分に過去の時刻
+        (期限切れ扱い) にする。「期限切れ」と判定させるには両方が必要:
+        TTL_SECONDS だけ None にして UPDATED_AT を now のままにすると、読み手
+        (:meth:`anchor_entry_ttl_seconds`) が現行設定の TTL へフォールバックして
+        「今作ったばかりの有効キャッシュ」と誤認してしまう。
+
+        §14-2 のアンカー自動前進 (:meth:`_advance_anchor_preserving_folds`) と同じ形。
+
+        Returns:
+            ``(TTL_SECONDS, UPDATED_AT)`` に書き込む値。
+        """
+        return (None, int(_cold_updated_at().timestamp()))
+
+    def cache_fresh_stamp(
+        self, model_key: Optional[str], persona_id: Optional[str],
+    ) -> Tuple[int, int]:
+        """キャッシュ新規設定用の値 — 直後の LLM 呼び出しで新しい窓がキャッシュされる。
+
+        UPDATED_AT は now、TTL_SECONDS は**現行設定** (= 次のキャッシュ作成に使う TTL。
+        §5.4 の消費者 a と同じ値で、:meth:`touch_anchor_after_llm_call` が LLM 成功後に
+        書く値と一致する)。返答直前の履歴復元 (:meth:`_write_refill`) で使う —
+        復元した窓はその返答でそのままキャッシュされるため、UPDATED_AT を過去時刻のまま
+        放置すると直後の解決処理で §14-2 のアンカー自動前進が走り、復元した範囲が
+        同じ Pulse 内で再び圧縮されてしまう (docs/intent/arasuji_levels.md §15-2)。
+
+        Returns:
+            ``(TTL_SECONDS, UPDATED_AT)`` に書き込む値。
+        """
+        return (
+            int(self.get_anchor_validity_seconds(str(model_key or ""), persona_id)),
+            int(datetime.now().timestamp()),
+        )
+
     def load_folded_ranges(
         self, persona_id: Optional[str], model_key: Optional[str],
         *, strict: bool = False,
@@ -564,8 +634,26 @@ class SessionLifecycle:
         persona_id: Optional[str],
         model_key: Optional[str],
         folds: List["FoldedRange"],
+        *,
+        preserve_active_window: bool = False,
     ) -> None:
-        """圧縮区間を session_anchor 行へ書く。anchor / TTL は触らない。"""
+        """圧縮区間を session_anchor 行へ保存する。ANCHOR_MESSAGE_ID は変更しない。
+
+        圧縮区間が変わると提示コンテキストも変わり、既存のプロンプトキャッシュは
+        ヒットしなくなるため、既定では同じコミットでキャッシュ無効化
+        (:meth:`cache_broken_stamp`) を書き込む。
+
+        ``preserve_active_window=True`` は返答直前の要約表示への再圧縮
+        (:meth:`_refold_raw_view_folds`) 専用:
+        - 保存時点でその行がキャッシュ有効期限内であれば、:meth:`cache_fresh_stamp`
+          (現行設定の TTL + 現在時刻) を書き込む。これにより、旧 1 時間キャッシュ
+          (経過 10 分) の状態で現行設定を 5 分へ下げて再圧縮しても、TTL クリアによる
+          フォールバック失効で直後の resolve が §14-2 のアンカー自動前進を発火させ、
+          残すべき会話範囲を同じ Pulse 内で閉じてしまう不具合を防げる (かつ古い 1 時間
+          TTL も現行設定へ置き換わる)。
+        - 保存時点で既に期限切れであれば、:meth:`cache_broken_stamp` を書き込む
+          (5 分キャッシュ失効後に 1 時間へ設定変更された場合でも、誤って有効化しない)。
+        """
         if not self.manager or not hasattr(self.manager, "SessionLocal"):
             return
         if not persona_id or not model_key:
@@ -580,7 +668,7 @@ class SessionLifecycle:
             ).first()
             if row is None:
                 # anchor 行が無い = 提示コンテキストの起点が無い。圧縮区間だけ先に持っても意味がない。
-                # ただし捨てる圧縮区間があるなら黙って落とさない (提示から体験が消える)。
+                # ただし捨てる圧縮区間があるならエラーを出さずに破棄しない (提示から体験が消える)。
                 if payload:
                     LOGGER.warning(
                         "[metabolism] no anchor row for %s/%s; %d folded ranges were "
@@ -589,10 +677,81 @@ class SessionLifecycle:
                     )
                 return
             row.FOLDED_RANGES_JSON = payload
+            if preserve_active_window and self._anchor_entry_is_hot(
+                self._row_to_entry(row), str(model_key), persona_id,
+            ):
+                ttl, updated_at = self.cache_fresh_stamp(model_key, persona_id)
+            else:
+                ttl, updated_at = self.cache_broken_stamp()
+            row.TTL_SECONDS = ttl
+            row.UPDATED_AT = updated_at
             db.commit()
         except Exception as exc:
             LOGGER.warning(
                 "[metabolism] Failed to save folded ranges for %s/%s: %s",
+                persona_id, model_key, exc,
+            )
+        finally:
+            db.close()
+
+    def _update_cache_state_after_presentation_change(
+        self,
+        persona_id: Optional[str],
+        model_key: Optional[str],
+        *,
+        preserve_active_window: bool = False,
+    ) -> None:
+        """提示内容が変わった直後に SessionAnchor の (TTL_SECONDS, UPDATED_AT) を更新する。
+
+        ``reduce_presentation`` が単発実行で実際に head の再生成や知覚データの短縮・
+        操作通知の除外を行ったときに呼ぶ。``ANCHOR_MESSAGE_ID`` と
+        ``FOLDED_RANGES_JSON`` には触らず、Beat ロック外からの呼び出しでも並走する
+        アンカー移動や直近のキャッシュ更新を上書きしないよう条件付き UPDATE (CAS) で
+        書き込む。
+
+        - ``preserve_active_window=False`` (返答後・手動整理・定期監視ワーカー):
+          :meth:`cache_broken_stamp` で失効扱いにする。
+        - ``preserve_active_window=True`` (返答直前の緊急圧縮経路):
+          :meth:`save_folded_ranges` と同じく、その行がキャッシュ有効期限内なら
+          :meth:`cache_fresh_stamp` (現行設定の TTL + 現在時刻) で有効状態を維持し、
+          既に期限切れなら :meth:`cache_broken_stamp` を書き込む。
+        """
+        if not self.manager or not hasattr(self.manager, "SessionLocal"):
+            return
+        if not persona_id or not model_key:
+            return
+        db = self.manager.SessionLocal()
+        try:
+            from database.models import SessionAnchor
+            row = db.query(SessionAnchor).filter_by(
+                PERSONA_ID=persona_id, MODEL_KEY=str(model_key),
+            ).first()
+            if row is None:
+                return
+            if preserve_active_window and self._anchor_entry_is_hot(
+                self._row_to_entry(row), str(model_key), persona_id,
+            ):
+                ttl, updated_at = self.cache_fresh_stamp(model_key, persona_id)
+            else:
+                ttl, updated_at = self.cache_broken_stamp()
+            db.query(SessionAnchor).filter(
+                SessionAnchor.PERSONA_ID == persona_id,
+                SessionAnchor.MODEL_KEY == str(model_key),
+                SessionAnchor.ANCHOR_MESSAGE_ID == row.ANCHOR_MESSAGE_ID,
+                SessionAnchor.UPDATED_AT == row.UPDATED_AT,
+                SessionAnchor.TTL_SECONDS == row.TTL_SECONDS,
+            ).update(
+                {
+                    SessionAnchor.TTL_SECONDS: ttl,
+                    SessionAnchor.UPDATED_AT: updated_at,
+                },
+                synchronize_session=False,
+            )
+            db.commit()
+        except Exception as exc:
+            LOGGER.warning(
+                "[metabolism] Failed to update cache state after presentation "
+                "reduction for %s/%s: %s",
                 persona_id, model_key, exc,
             )
         finally:
@@ -624,12 +783,12 @@ class SessionLifecycle:
     def load_anchor_entry_strict(
         self, persona_id: Optional[str], model_key: Optional[str],
     ) -> Optional[Dict[str, Any]]:
-        """:meth:`load_anchor_entry` の、読み取り失敗を握らない版 (最終防衛ライン用)。
+        """:meth:`load_anchor_entry` の、読み取り失敗を無視しない版 (最終防衛ライン用)。
 
-        通常版は DB 失敗を None (= 行なし) へ潰す。床はその行の圧縮区間の記録を
-        読んで書き戻すので、「読めなかった」を「無い」と見なすと既存の区間を
-        消してしまう — こちらは失敗を例外のまま返す。manager 未接続の部分構築
-        環境は行という器ごと無いので None (従来どおり)。
+        通常版は DB 失敗を None (= 行なし) へ変換する。最低限残す会話量 (window_floor) の
+        維持処理はその行の圧縮区間の記録を読んで書き戻すので、「読めなかった」を「無い」と
+        見なすと既存の区間を消してしまう — こちらは失敗を例外のまま返す。manager 未接続の
+        部分構築環境は行というテーブル自体が無いので None (従来どおり)。
         """
         if not self.manager or not hasattr(self.manager, "SessionLocal"):
             return None
@@ -668,13 +827,14 @@ class SessionLifecycle:
         return {}
 
     def load_anchor_entries_strict(self, persona_id: Optional[str]) -> Dict[str, Any]:
-        """:meth:`load_anchor_entries` の、読み取り失敗を握らない版 (§16 止め線用)。
+        """:meth:`load_anchor_entries` の、読み取り失敗を無視しない版 (§16 境界位置の判定用)。
 
-        通常版は DB 失敗を空 dict へ潰す (多数の read-only 消費者が縮退で
-        足りるため) が、被覆補修の止め線は「行が無い (温かい窓ゼロ = 全域
-        編纂可)」と「読めなかった (窓があるかも分からない)」を区別しないと
+        通常版は DB 失敗を空 dict へ変換する (多数の read-only 消費者が縮退で
+        足りるため) が、要約漏れの修復 (coverage_repair) の上限位置判定は「行が無い
+        (キャッシュ有効期限内のウィンドウがゼロ = 全域 Chronicle 生成可)」と
+        「読めなかった (ウィンドウがあるかも分からない)」を区別しないと
         fail-open になる — こちらは失敗を例外のまま返す。manager 未接続の
-        部分構築環境は行という器ごと無いので空 dict (従来どおり)。
+        部分構築環境は行というテーブル自体が無いので空 dict (従来どおり)。
         通常版の他の呼び出し元の挙動は変えない。
         """
         if not self.manager or not hasattr(self.manager, "SessionLocal"):
@@ -694,8 +854,9 @@ class SessionLifecycle:
     ) -> Optional[Set[str]]:
         """モジュール関数 :func:`collect_folded_chronicle_entry_ids` への委譲。
 
-        ``None`` = 照会失敗 (fold の有無が不明)。呼び出し側は吸収を見送ること
-        (束ねはこの集合を使わない — chronicle_consolidation_veto_removal 機構 A)。
+        ``None`` = 照会失敗 (fold の有無が不明)。呼び出し側は短チャンクの統合 (absorption) を
+        スキップすること (上位要約への統合 (consolidation) はこの集合を使わない —
+        chronicle_consolidation_veto_removal 機構 A)。
         """
         return collect_folded_chronicle_entry_ids(self.manager, persona_id)
 
@@ -715,13 +876,13 @@ class SessionLifecycle:
     ) -> bool:
         """(persona, model) 1 行の anchor entry を upsert する (行単位、S8 根治)。
 
-        TTL 延命規則 (旧 update_anchor_for_model の prev 比較) は行内の前回値との
+        TTL 延長規則 (旧 update_anchor_for_model の prev 比較) は行内の前回値との
         比較としてここに移植した。Anthropic 実機観測 (2026-05-25) に整合する
         更新規則 (モデルB):
 
         - 生存中のキャッシュは短い TTL の書き込みで「短縮されない」(max を維持)
         - 加えて、短い書き込みは expiry ウィンドウを **スライドさせない**。1h を
-          5m 書き込みで延命できると過大表示になるため (1h ウィンドウは「1h を
+          5m 書き込みで延長できると過大表示になるため (1h ウィンドウは「1h を
           確立した時刻」起点で減り続ける)。
         - 同じか長い TTL の書き込みのときだけ updated_at を entry の時刻に
           リフレッシュ (= 使用でウィンドウが延びる、keep-awake の前提)。
@@ -732,7 +893,7 @@ class SessionLifecycle:
         ``require_current_anchor_id`` は CAS (書き込み時仲裁、Codex 3巡目
         2026-07-30): 行が存在する場合、その現在の anchor がこの値と一致する
         ときだけ書く (条件付き UPDATE 1 文 = 原子的)。Beat ロックの外を走る
-        keepalive の touch 専用 — 呼び出し中に起きた anchor 前進 (§14-2 / 退場)
+        keepalive の touch 専用 — 呼び出し中に起きた anchor 前進 (§14-2 / 古い会話の圧縮 (eviction))
         の後から古い anchor の touch が届くと、書き戻しで圧縮区間の列クリア
         まで踏み、前進が丸ごと巻き戻るため。一致しない touch は「もう捨て
         られた提示ウィンドウのキャッシュの主張」なので棄却が正しい。行が
@@ -741,7 +902,7 @@ class SessionLifecycle:
 
         Returns:
             書き込みが適用されたら True。CAS 棄却・引数不足・DB 失敗は False。
-            touch 経路はこれで後続 (見張り予約の上書き) を抑止する。
+            touch 経路はこれで後続 (定期監視ワーカー (cold_precompaction) の予約上書き) を抑止する。
 
         docs/intent/cache_lifecycle_control.md §5.2
         """
@@ -778,7 +939,7 @@ class SessionLifecycle:
                     if new_updated < prev_updated + timedelta(seconds=prev_ttl_int):  # 生存中
                         effective_ttl = max(prev_ttl_int, requested_ttl)
                         if requested_ttl < prev_ttl_int:
-                            # 短い書き込み: 短縮も延命もしない (起点を維持)
+                            # 短い書き込み: 短縮も有効期限の延長もしない (起点を維持)
                             effective_updated = prev_updated
                 except (ValueError, TypeError):
                     pass
@@ -811,13 +972,13 @@ class SessionLifecycle:
                 row = SessionAnchor(PERSONA_ID=persona_id, MODEL_KEY=str(model_key))
                 db.add(row)
             if not row_created and row.ANCHOR_MESSAGE_ID != new_anchor_id and row.FOLDED_RANGES_JSON:
-                # 畳んだ範囲は「この anchor 以降の提示コンテキスト」に対する記録なので、anchor が
-                # 差し替わった時点で無効になる (chronicle_eviction.md §6)。退場経路
+                # 圧縮した範囲は「この anchor 以降の提示コンテキスト」に対する記録なので、anchor が
+                # 差し替わった時点で無効になる (chronicle_eviction.md §6)。古い会話の圧縮 (eviction) 経路
                 # 以外でも anchor は動く — TTL 失効後の最小ロードで新しい起点が立ち、
                 # LLM 成功後の touch がそれを永続化する。古い圧縮区間を残すと、提示コンテキストには
                 # 出ないのに head の Chronicle 枠からは除外され続け、その体験が
-                # どこにも現れなくなる。正規の退場経路は anchor 前進の直後に
-                # 圧縮区間を書き直すので、ここでクリアしても無傷。§14-2 の最前線
+                # どこにも現れなくなる。正規の eviction 経路は anchor 前進の直後に
+                # 圧縮区間を書き直すので、ここでクリアしても問題ない。§14-2 の未要約の先頭位置 (frontier)
                 # 前進だけは提示に残る fold を仕分けて保持する必要があるため、
                 # ここを通らず :meth:`_advance_anchor_preserving_folds` を使う。
                 LOGGER.info(
@@ -830,10 +991,10 @@ class SessionLifecycle:
             row.TTL_SECONDS = effective_ttl
             row.UPDATED_AT = int(effective_updated.timestamp())
             if row_created and new_anchor_id:
-                # §16-3 窓の誕生時の護り: 新しい (persona, model) の窓が被覆済み
-                # 領域の上に開くなら、覆っているエントリを §15 の印として初期
-                # 圧縮区間に載せて生まれる — head のあらすじ枠との二重提示の口を
-                # 誕生時点で塞ぐ。読めない環境 (adapter 無し等) は印なしの従来形。
+                # §16-3 ウィンドウ作成時の保護: 新しい (persona, model) のウィンドウが要約済み
+                # 領域の上に開くなら、要約済みのエントリを §15 の印として初期
+                # 圧縮区間に載せて作成する — head のあらすじ枠との二重提示の可能性を
+                # 作成時点で塞ぐ。読めない環境 (adapter 無し等) は印なしの従来形。
                 try:
                     initial_folds = self._initial_coverage_folds(
                         persona_id, str(new_anchor_id),
@@ -868,12 +1029,12 @@ class SessionLifecycle:
     def _initial_coverage_folds(
         self, persona_id: Optional[str], anchor_id: str,
     ) -> List["FoldedRange"]:
-        """新規 anchor 行の初期圧縮区間 — 窓を覆う既存エントリの §15 の印 (§16-3)。
+        """新規 anchor 行の初期圧縮区間 — ウィンドウを覆う既存エントリの §15 の印 (§16-3)。
 
         persona の memory.db が manager 経由で引けないとき (テスト環境 /
-        未ロード) は空 — 印なしで生まれる従来形に倒す (体験を消す方向の
+        未ロード) は空 — 印なしで作成する従来形にフォールバックする (体験を消す方向の
         失敗ではない: 印が無い場合に起きるのは head との二重提示だけで、
-        次の被覆補修の mark_covered_cold_windows が冪等に追記する)。
+        次の要約漏れの修復 (coverage_repair) の mark_covered_cold_windows が再実行しても安全 (冪等) に追記する)。
         """
         if not persona_id or not anchor_id:
             return []
@@ -898,23 +1059,23 @@ class SessionLifecycle:
         """機構1 (§14-2) 専用の anchor 前進書き込み — 圧縮区間を仕分けて残す。
 
         汎用 :meth:`upsert_anchor_entry` は anchor 変更時に FOLDED_RANGES_JSON を
-        列ごとクリアする。だが最前線は「最初の未編纂メッセージ」なので、その
-        後方には未編纂の隙間を跨いで畳まれた fold がまだ提示ウィンドウ内に
-        生きていることがある — クリアすると生ログが復活してウィンドウが再膨張し、
+        列ごとクリアする。だが未要約の先頭位置 (frontier) は「最初の Chronicle 未生成メッセージ」なので、その
+        後方には未生成の隙間を跨いで圧縮された fold がまだ提示ウィンドウ内に
+        残っていることがある — クリアすると生ログが復活してウィンドウが再膨張し、
         head の Chronicle 枠との二重提示も起こる (Codex 2巡目 2026-07-29)。
 
         仕分けの基準は読み側 :func:`sea.session_window.prune_folds` と同じ
         「一部でも提示に残る範囲は残す」— fold の末尾メッセージが新 anchor 以降
         なら保持、全体が手前なら破棄 (その Chronicle エントリは head の枠へ戻る)。
-        位置が引けない fold は保持に倒す (体験を消す方向へ落とさない)。
+        位置が引けない fold は保持側に寄せる (体験を消す方向にはしない)。
         anchor と圧縮区間は同一コミットで書く。TTL は従来の前進と同じく
-        引き継がない (前進はキャッシュの主張ではない)。
+        引き継がない (前進はキャッシュ状態の更新ではない)。
 
         ``strict`` (最終防衛ラインの厳格経路): 圧縮区間の記録を厳格に読み
         (壊れた JSON / 形の壊れた記録は例外)、位置照会の失敗も例外にする —
         **何も書かずに**送出する。既定は寛容に読んで書く (従来どおり)。読めない
         記録を寛容に読んで書き戻すと、劣化した区間の列が FOLDED_RANGES_JSON を
-        上書きし、厳格な窓の読みが破損に気づく前に消える (Codex 六巡目 #2)。
+        上書きし、厳格なウィンドウ読み取りが破損に気づく前に消える (Codex 六巡目 #2)。
 
         Returns:
             前進を永続化できたら True。行消失・DB 失敗は False — 呼び出し側
@@ -935,7 +1096,7 @@ class SessionLifecycle:
             ).first()
             if row is None:
                 # 自行がある Case 1 専用の経路 — 行が消えていたら前進を書く先が
-                # 無い。次の resolve が Case 2 (最前線から開始) で立て直す。
+                # 無い。次の resolve が Case 2 (未要約の先頭位置 (frontier) から開始) で立て直す。
                 return False
             kept: List["FoldedRange"] = []
             dropped = 0
@@ -962,7 +1123,7 @@ class SessionLifecycle:
             try:
                 updated = datetime.fromisoformat(updated_at_iso)
             except (TypeError, ValueError):
-                updated = datetime.now() - timedelta(days=3650)
+                updated = _cold_updated_at()
             row.ANCHOR_MESSAGE_ID = new_anchor_id
             row.FOLDED_RANGES_JSON = serialize_folds(kept)
             row.TTL_SECONDS = None
@@ -978,8 +1139,9 @@ class SessionLifecycle:
         except Exception as exc:
             if strict:
                 # 厳格経路は縮退しない — 壊れた記録 / 照会失敗を「前進しなかった」
-                # (旧 anchor に留まる正常系) に潰さず、呼び出し側 (床) へ例外の
-                # まま返す (Codex 六巡目 #2)。ここまで書き込みは無い (commit 前)。
+                # (旧 anchor に留まる正常系) に丸めず、呼び出し側 (最低限残す会話量 /
+                # window_floor の維持処理) へ例外のまま返す (Codex 六巡目 #2)。
+                # ここまで書き込みは無い (commit 前)。
                 raise
             LOGGER.warning(
                 "[metabolism] failed to advance anchor preserving folds for "
@@ -1067,18 +1229,18 @@ class SessionLifecycle:
     ) -> tuple:
         """Resolve the window-start anchor for (persona, model).
 
-        arasuji_levels.md §13/§14 (2026-07-29 裁定): 起点の TTL 失効は「キャッシュが
-        冷えた」という温度情報であり、**生きたキャッシュがある限り**起点は動かない。
-        冷え切った後は保守作業が解禁される (§14-1) — 自行が編纂の最前線 (§14-2、
-        Chronicle の source_ids から導出) より後ろに取り残されていれば、最前線まで
-        前進させる (機構1)。編纂も LLM も伴わない行更新のみで、休眠 model の
-        復帰不能 (§12-10 極端形) の主対策。
+        arasuji_levels.md §13/§14 (2026-07-29 設計決定): 起点の TTL 失効はキャッシュの
+        有効期限状態であり、**キャッシュ有効期限内である限り**起点は動かない。
+        期限切れになった後は保守作業が解禁される (§14-1) — 自行が Chronicle 生成の
+        未要約の先頭位置 (frontier、§14-2、Chronicle の source_ids から導出) より後ろに
+        取り残されていれば、frontier まで前進させる (機構1)。Chronicle 生成も LLM も
+        伴わない行更新のみで、休眠 model の復帰不能 (§12-10 極端形) の主対策。
 
-        パンマーカーとの関係 (2026-09-08 改訂 —
+        処理済み位置マーカーとの関係 (2026-09-08 改訂 —
         docs/intent/sluice_coverage_gaps.md 追加の決定 1): 8/23 の不変条件
-        「起点はスルースのパンマーカーを越えない」は撤回した。前進は最前線
-        まで進んでよい。代わりの制約は「スルースを通っていない範囲はユーザーに
-        分かる状態で明示する」 — マーカーを越えて前進する回は、越えた範囲
+        「起点は Sluice (記憶抽出) の処理済み位置マーカーを越えない」は撤回した。前進は
+        未要約の先頭位置 (frontier) まで進んでよい。代わりの制約は「Sluice を通っていない
+        範囲はユーザーに分かる状態で明示する」 — マーカーを越えて前進する回は、越えた範囲
         (旧マーカーの次〜新起点。マーカーが無ければ旧起点〜新起点) を
         ``sluice_skipped_spans`` へ記録してから前進する。記録が書けない・
         マーカーとの順序が引けないときは前進しない (fail-closed — 記録なしで
@@ -1088,8 +1250,8 @@ class SessionLifecycle:
         docs/issues/dangling_session_anchor_refuses_every_pulse.md)。実在しないと
         確かに分かった行は、自行でも他モデルの行でも「無かったこと」にして
         (本番の読みでは行を消す) 解決する — 自行が壊れていれば、そのモデルで
-        初めて話すときと同じ道 (最前線 / 借用 / 最小ロード) で窓を始める。
-        詳細は :meth:`_drop_dangling_anchor_rows`。
+        初めて話すときと同じ道 (未要約の先頭位置 (frontier) / 借用 / 最小ロード) で
+        ウィンドウを始める。詳細は :meth:`_drop_dangling_anchor_rows`。
 
         Args:
             model_key: 「自 model」として扱う model。ExecutionContext が届いている
@@ -1099,22 +1261,22 @@ class SessionLifecycle:
             persist_advance: 機構1 の前進を session_anchor 行へ永続化するか。
                 preview (何も変更しない読み) は False を渡す — 返る位置は
                 本番と同じで、行だけ触らない。
-            strict: 行の読み (``load_anchor_entries_strict``)・最前線の導出・
+            strict: 行の読み (``load_anchor_entries_strict``)・frontier の導出・
                 位置の照会の失敗を例外で伝える (既定は縮退: 行の読み失敗は
                 「行なし」、導出/照会の失敗は「前進しない」)。最終防衛ラインが
-                使う — 読めなかったことを「起点なし = skip」に潰さない
-                (Codex 三巡目 #2)。本当に行も最前線も無ければ従来どおり
+                使う — 読めなかったことを「起点なし = skip」に丸めない
+                (Codex 三巡目 #2)。本当に行も frontier も無ければ従来どおり
                 ``(None, "minimal")``。
 
         Returns:
             (anchor_id, resolution_type) where resolution_type is
             "self" | "frontier" | "other" | "minimal".
 
-            - "self": 自行の anchor (温かい、または前進の必要なし)
-            - "frontier": 編纂の最前線から導出した位置。自行があれば前進を
-              永続化済み (persist_advance=True 時)。自行が無ければ候補のみ —
-              行は LLM 成功後の touch が立てる (ブートストラップと同じ規約)
-            - "other": 自行なし + 最前線より先の他 model 行を借用 (編纂なしで
+            - "self": 自行の anchor (キャッシュ有効期限内、または前進の必要なし)
+            - "frontier": Chronicle 生成の未要約の先頭位置 (frontier) から導出した位置。
+              自行があれば前進を永続化済み (persist_advance=True 時)。自行が無ければ
+              候補のみ — 行は LLM 成功後の touch が立てる (ブートストラップと同じ規約)
+            - "other": 自行なし + frontier より先の他 model 行を借用 (Chronicle 生成なしで
               前進する設計 (disabled) の persona 等)
             - "minimal": 起点が定義できない — ブートストラップ最小ロード
         """
@@ -1137,7 +1299,7 @@ class SessionLifecycle:
             persist_advance=persist_advance, strict=strict,
         )
 
-        # Case 1: 自 model の行がある。温かければそのまま (§13 裁定 1 の芯)。
+        # Case 1: 自 model の行がある。キャッシュ有効期限内ならそのまま (§13 設計決定 1 の要点)。
         self_entry = anchors.get(persona_model)
         if self_entry and self_entry.get("anchor_id"):
             self_anchor = self_entry["anchor_id"]
@@ -1146,9 +1308,9 @@ class SessionLifecycle:
                     "[metabolism] Anchor resolved: self model '%s' (hot)", persona_model,
                 )
                 return (self_anchor, "self")
-            # §14-2 機構1: 冷え切った自行は最前線まで前進してよい。
+            # §14-2 機構1: 期限切れの自行は未要約の先頭位置 (frontier) まで前進してよい。
             # 2026-09-08 (docs/intent/sluice_coverage_gaps.md 追加の決定 1):
-            # 8/23 の「前進先はパンマーカーの次で頭打ち」は撤回。マーカーを
+            # 8/23 の「前進先は処理済み位置マーカーの次を上限として止める」は撤回。マーカーを
             # 越えて前進する回は、越えた範囲 (旧マーカーの次〜新起点) を
             # sluice_skipped_spans へ記録してから前進する — 「通っていない
             # 範囲はユーザーに分かる状態で明示する」が新しい制約。
@@ -1173,10 +1335,10 @@ class SessionLifecycle:
                 if persist_advance:
                     if crossing_span is not None:
                         # 記録が先、前進が後 (fail-closed): 記録できない範囲を
-                        # 黙って提示から出さない。前進の永続化が後で失敗した
-                        # 場合は記録だけが残る — 範囲は出て行っていないので、
+                        # エラーを出さずに提示から除外しない。前進の永続化が後で失敗した
+                        # 場合は記録だけが残る — 範囲は除外されていないので、
                         # 後から通すジョブがその範囲を読み直しても実害は無い
-                        # (採取は冪等)。
+                        # (抽出は再実行しても安全 (冪等))。
                         try:
                             self._record_sluice_skipped_span(
                                 persona, *crossing_span,
@@ -1190,17 +1352,17 @@ class SessionLifecycle:
                                 persona_id, persona_model, exc_info=True,
                             )
                             return (self_anchor, "self")
-                    # 温度は据え置く — 前進はキャッシュの主張ではないので、
-                    # 冷えた updated_at をそのまま書き戻し「温かい行」を偽造しない。
+                    # キャッシュ有効状態は据え置く — 前進はキャッシュ状態の更新ではないので、
+                    # 期限切れの updated_at をそのまま書き戻し「有効期限内の行」を偽造しない。
                     # 書き込みは専用経路 — 汎用 upsert は anchor 変更時に圧縮区間を
-                    # 列ごとクリアするが、最前線の後方にはまだ提示に生きる fold が
+                    # 列ごとクリアするが、未要約の先頭位置 (frontier) の後方にはまだ提示に生きる fold が
                     # ありうる (Codex 2巡目 2026-07-29)。
                     advanced = self._advance_anchor_preserving_folds(
                         persona, persona_id, persona_model, target,
                         self_entry.get("updated_at")
                         # 元の時刻が無い行は「十分に過去」で冷えを表す
                         # (epoch 0 は TZ 次第で負になり Windows で扱えない)
-                        or (datetime.now() - timedelta(days=3650)).isoformat(),
+                        or _cold_updated_at().isoformat(),
                         strict=strict,
                     )
                     if not advanced:
@@ -1232,13 +1394,14 @@ class SessionLifecycle:
             return (self_anchor, "self")
 
         # Case 2: 自 model の行が無い = この model での最初の Session。
-        # 最前線 (§14-2) があればそこから始める。行はここでは書かず、LLM 成功後の
-        # touch が立てる (候補のまま失敗すれば何も残らない)。
+        # 未要約の先頭位置 (frontier、§14-2) があればそこから始める。行はここでは書かず、
+        # LLM 成功後の touch が立てる (候補のまま失敗すれば何も残らない)。
         frontier = self._resolve_frontier_anchor(persona, strict=strict)
 
         # 借用候補: 直近に更新された他 model の起点。Chronicle 実績の無い persona
-        # と、編纂なしで前進する設計 (disabled) の persona では、これが最前線より
-        # 先を指す正当な値になる — 忘れたはずの生ログを最前線で復活させない。
+        # と、Chronicle 生成なしで前進する設計 (disabled) の persona では、これが
+        # 未要約の先頭位置 (frontier) より先を指す正当な値になる — 忘れたはずの
+        # 生ログを frontier で復活させない。
         best_entry = None
         best_updated = None
         for other_key, entry in anchors.items():
@@ -1255,8 +1418,8 @@ class SessionLifecycle:
                 best_updated = updated_at
 
         if frontier and best_entry:
-            # 借用側が正典順で先なら借用が正。比較不能 (どちらかの位置が引けない)
-            # は最前線側へ倒す — 被覆が保証されているのは最前線だけ。
+            # 借用側が基準順 (正順) で先なら借用が正。比較不能 (どちらかの位置が引けない)
+            # は未要約の先頭位置 (frontier) 側へフォールバックする — 要約済みであることが保証されているのは frontier だけ。
             cmp_result = self._compare_positions(
                 persona, best_entry["anchor_id"], frontier, strict=strict,
             )
@@ -1293,19 +1456,19 @@ class SessionLifecycle:
         docs/issues/dangling_session_anchor_refuses_every_pulse.md: 起点の行
         (saiverse.db) と発言 (memory.db) は別ファイルなので、発言が消えても
         起点は自動では直らない (v0.2 からの持ち込み / 記憶の画面からの削除)。
-        そのまま使うと厳格な窓の読みが毎回例外になり、返事が成功しないので
+        そのまま使うと厳格なウィンドウ読み取りが毎回例外になり、返事が成功しないので
         起点も書き直されず、ペルソナは見送られ続ける。
 
         規則:
 
-        - 実在の確認は全行の起点を一括の照会 1 回で、adapter の錠前の内側で
+        - 実在の確認は全行の起点を一括の照会 1 回で、adapter のロックの内側で
           行う (スレッド・scope 不問 — ``get_message_position`` と同じ意味)。
-        - 器が ``absent`` (従来のメモリ上モード) なら確かめない。``broken`` は
+        - ストレージが ``absent`` (従来のメモリ上モード) なら確かめない。``broken`` は
           厳格なら例外、既定なら確かめない。
         - 照会そのものが失敗したら消さない — 厳格なら例外、既定なら行を
           そのまま使う (従来どおり)。「無い」と確かに分かったときだけ除く。
         - 除いた行は、``persist_advance=True`` なら起点がまだ同じ値のときだけ
-          消す (条件付き削除 — 並行して新しい起点を書いた書き手を潰さない)。
+          消す (条件付き削除 — 並行して新しい起点を書いた処理を上書きしない)。
           プレビュー (False) は同じ結果を返すが行は触らない。
         """
         candidate_ids = {
@@ -1323,7 +1486,7 @@ class SessionLifecycle:
         try:
             state = memory_store_state(adapter)
         except Exception:
-            # 器の状態そのものが引けない (is_ready を持たない部分構築の器等) —
+            # ストレージの状態そのものが取得できない (is_ready を持たない部分構築のオブジェクト等) —
             # 照会の失敗と同じ扱い: 消さない。
             if strict:
                 raise
@@ -1405,18 +1568,18 @@ class SessionLifecycle:
     def _resolve_frontier_anchor(
         self, persona, *, strict: bool = False,
     ) -> Optional[str]:
-        """編纂の最前線から anchor 候補を導出する (arasuji_levels.md §14-2)。
+        """Chronicle 生成における未要約の先頭位置 (frontier) から anchor 候補を導出する (arasuji_levels.md §14-2)。
 
-        真実は Chronicle 自身 (一次エントリの source_ids) が持ち、写しは保存
+        正データは Chronicle 自身 (一次エントリの source_ids) が持ち、複製は保存
         しない。導出できない環境 (adapter 無し / 未初期化) は None (= 前進
         しない)。照会失敗は既定では None に倒し、``strict`` なら例外で伝える。
         """
         adapter = getattr(persona, "sai_memory", None)
         if strict:
-            # 厳格経路は器の三状態で分ける (Codex 六巡目 #1): absent (adapter
-            # なし / 設定で無効) は最前線が存在しない = None、broken (有効なのに
-            # 接続が無い) は例外 — None に潰すと「行も最前線も無い = 起点なし」
-            # と読まれて床が skip し、壊れた器のまま喋る。
+            # 厳格経路はストレージの三状態で分ける (Codex 六巡目 #1): absent (adapter
+            # なし / 設定で無効) は未要約の先頭位置 (frontier) が存在しない = None、broken (有効なのに
+            # 接続が無い) は例外 — None にフォールバックすると「行も frontier も無い = 起点なし」
+            # と解釈されて最低限残す会話量 (window_floor) の維持処理がスキップされ、壊れた状態のまま応答してしまう。
             from persona.history_manager import memory_store_state
             state = memory_store_state(adapter)
             if state == "absent":
@@ -1430,20 +1593,20 @@ class SessionLifecycle:
         elif not adapter or not adapter.is_ready():
             return None
         try:
-            # 器の検査と最前線の照会は adapter の錠前の内側で**一続き**に行う
-            # (他の書き手の DDL / close と交錯させない。Codex 五巡目 #3)。錠前は
+            # テーブルの検査と未要約の先頭位置 (frontier) の照会は adapter のロックの内側で**一続き**に行う
+            # (他の書き手の DDL / close と交錯させない。Codex 五巡目 #3)。ロックは
             # RLock (sai_memory/db_locks.py) なので、上位が持っていても再入できる。
             from contextlib import nullcontext
             lock = getattr(adapter, "_db_lock", None)
             with (lock if lock is not None else nullcontext()):
-                # 厳格経路では「最前線が**存在しない**」と「照会の失敗」を分ける:
-                # 編纂の器 arasuji_entries が memory.db にまだ無い (一度も編纂して
-                # いない新規ペルソナ / Chronicle を使わないペルソナ) なら None —
-                # 照会の失敗ではない。器はあるが一次エントリが無ければ
-                # get_frontier_anchor_id が None を返す。器の有無は sqlite_master
+                # 厳格経路では「未要約の先頭位置 (frontier) が**存在しない**」と「照会の失敗」を分ける:
+                # Chronicle 用テーブル arasuji_entries が memory.db にまだ無い (一度も
+                # Chronicle 生成をしていない新規ペルソナ / Chronicle を使わないペルソナ) なら None —
+                # 照会の失敗ではない。テーブルはあるが一次エントリが無ければ
+                # get_frontier_anchor_id が None を返す。テーブルの有無は sqlite_master
                 # で明示的に見る (例外の文言で判定しない。Codex 四巡目 #2)。既定の
-                # 経路は従来どおり照会の例外を None へ縮退するので器の検査は
-                # 要らない。錠前の内側でも検査自体が失敗したら本物の I/O 失敗。
+                # 経路は従来どおり照会の例外を None へ縮退するのでテーブルの検査は
+                # 要らない。ロックの内側でも検査自体が失敗したら本物の I/O 失敗。
                 if strict and not self._arasuji_tables_exist(adapter.conn):
                     return None
                 from sai_memory.arasuji.storage import get_frontier_anchor_id
@@ -1459,7 +1622,7 @@ class SessionLifecycle:
 
     @staticmethod
     def _arasuji_tables_exist(conn) -> bool:
-        """memory.db に編纂の器 (arasuji_entries) があるか (sqlite_master を見る)。
+        """memory.db に Chronicle 用テーブル/ビュー (arasuji_entries) があるか (sqlite_master を見る)。
 
         arasuji_entries は Memopedia 統合後は**ビュー** (init_arasuji_tables の
         互換ビュー) なので、table と view の両方を見る。
@@ -1471,25 +1634,25 @@ class SessionLifecycle:
         return row is not None
 
     def _load_sluice_pan_marker(self, persona) -> Optional[str]:
-        """スルースのパンマーカー (最後に採取した末尾 message id) を読む。
+        """Sluice (記憶抽出) の処理済み位置マーカー (最後に抽出した末尾 message id) を読む。
 
-        真実は sluice が持つので読み方も sluice の関数
+        正データは sluice が持つので読み方も sluice の関数
         (:func:`sea.sluice._load_pan_marker` — persona 属性 → memory.db の
-        embed_metadata の read-through) をそのまま使う。二枚目の読み方を
+        embed_metadata の read-through) をそのまま使う。重複した読み取り実装を
         書かない。
 
         **未存在と読み取り失敗を区別する** (2026-09-09 Codex 指摘)。ここで
-        例外を None へ丸めていたので、一時的な読み取り障害が「スルース未走行」
-        に化け、既に採取済みの履歴まで ``sluice_skipped_spans`` に「通って
-        いない範囲」として記録したうえで前進・退場を許してしまっていた。
+        例外を None へ丸めていたので、一時的な読み取り障害が「Sluice 未実行」
+        に化け、既に抽出済みの履歴まで ``sluice_skipped_spans`` に「通って
+        いない範囲」として記録したうえで前進・古い会話の圧縮 (eviction) を許してしまっていた。
         丸めない読み方は :func:`sea.sluice._load_pan_marker` の fail-closed
-        (Codex 第八巡 修正 5) と同じ格。
+        (Codex 第八巡 修正 5) と同じ方針。
 
         Returns:
-            マーカー。まだ一度もスルースが走っていない (キーが無い) なら
+            マーカー。まだ一度も Sluice が実行されていない (キーが無い) なら
             None。読み取りに失敗したときは
             :class:`sea.sluice.SluiceStorageUnavailableError` を送出する —
-            呼び出し側は前進も飛ばしも行わず、次の走行に委ねる。
+            呼び出し側は前進もスキップ記録も行わず、次の実行に委ねる。
         """
         from sea.sluice import _load_pan_marker
         return _load_pan_marker(persona)
@@ -1497,15 +1660,15 @@ class SessionLifecycle:
     def _sluice_unseen_window_messages(
         self, persona, current_messages: Sequence[Dict[str, Any]],
     ) -> List[Dict[str, Any]]:
-        """窓のうち「スルースがまだ見ていない」提示メッセージ列を返す。
+        """ウィンドウのうち「Sluice (記憶抽出) がまだ処理していない」提示メッセージ列を返す。
 
-        パンマーカーの次から窓の末尾まで。マーカーが窓に無い (初回 / 押し出されて
-        消えた) ときは窓全体 — sluice 側の担当範囲の規則
-        (:func:`sea.sluice._compute_span`) と同じ読み。複数一致は後勝ち (最新)。
+        処理済み位置マーカーの次からウィンドウの末尾まで。マーカーがウィンドウに無い
+        (初回 / 押し出されて消えた) ときはウィンドウ全体 — sluice 側の担当範囲の規則
+        (:func:`sea.sluice._compute_span`) と同じ解釈。複数一致は後勝ち (最新)。
 
         マーカーが読めないときは :class:`sea.sluice.SluiceStorageUnavailableError`
-        をそのまま送出する (窓全体へ倒さない — 呼び出し側が飛ばしも通常の
-        スルースも止める)。
+        をそのまま送出する (ウィンドウ全体へフォールバックしない — 呼び出し側が
+        スキップ記録も通常の Sluice 実行も止める)。
         """
         marker = self._load_sluice_pan_marker(persona)
         if not marker:
@@ -1521,12 +1684,12 @@ class SessionLifecycle:
     def _record_sluice_skipped_span(
         self, persona, start_message_id: str, end_message_id: str,
     ) -> None:
-        """スルースを通っていない範囲を memory.db (sluice_skipped_spans) へ記録する。
+        """Sluice (記憶抽出) を通っていない範囲を memory.db (sluice_skipped_spans) へ記録する。
 
-        docs/intent/sluice_coverage_gaps.md 第一段: 飛ばすたびに範囲を明示の
+        docs/intent/sluice_coverage_gaps.md 第一段: スキップするたびに範囲を明示の
         記録として残す (「マーカーと起点の差から導出」は成立しない — intent
-        全体の見立て参照)。書けない場合は送出する — 呼び出し側は記録なしで
-        範囲を提示から出さない (fail-closed)。
+        全体の方針参照)。書けない場合は例外を送出する — 呼び出し側は記録なしで
+        範囲を提示から除外しない (fail-closed)。
         """
         adapter = getattr(persona, "sai_memory", None)
         if (adapter is None or not getattr(adapter, "is_ready", lambda: False)()
@@ -1549,23 +1712,23 @@ class SessionLifecycle:
         self, persona, self_anchor: str, target: str,
         persona_id: Optional[str], model_key: str,
     ) -> Tuple[bool, Optional[Tuple[str, str]]]:
-        """機構1 の前進がパンマーカーを越えるかを判定し、記録すべき範囲を返す。
+        """機構1 の前進が処理済み位置マーカーを越えるかを判定し、記録すべき範囲を返す。
 
         2026-09-08 (docs/intent/sluice_coverage_gaps.md 追加の決定 1):
-        8/23 の「起点はパンマーカーを越えない」頭打ちは撤回した。代わりの
-        制約は「スルースを通っていない範囲はユーザーに分かる状態で明示する」 —
-        越える回は、越えた範囲 (旧マーカーの次〜新起点) を
+        8/23 の「起点は処理済み位置マーカーを越えない」上限は撤回した。代わりの
+        制約は「Sluice (記憶抽出) を通っていない範囲はユーザーに分かる状態で明示する」 —
+        越える場合は、越えた範囲 (旧マーカーの次〜新起点) を
         ``sluice_skipped_spans`` へ記録してから前進する。
 
         Returns:
             ``(前進してよいか, 記録すべき範囲 or None)``。範囲は
-            (start_message_id, end_message_id)。マーカーが無い (スルース
-            未走行) なら範囲は (旧起点, 新起点) — 前進で出て行く範囲の全部が
-            未見。マーカーと新起点の順序が引けない・マーカーの次が引けない
-            ときは (False, None) — 記録できない範囲を黙って出さない
-            (fail-closed)。マーカーそのものが読めない回も (False, None) —
-            「未走行」と読み違えて採取済みの履歴を未見として記録しない
-            (2026-09-09 Codex 指摘)。スルース無効 (env) の設計では記録なしで
+            (start_message_id, end_message_id)。マーカーが無い (Sluice
+            未実行) なら範囲は (旧起点, 新起点) — 前進で除外される範囲の全部が
+            未処理。マーカーと新起点の順序が取得できない・マーカーの次が取得できない
+            ときは (False, None) — 記録できない範囲をサイレントに除外しない
+            (fail-closed)。マーカーそのものが読めない場合も (False, None) —
+            「未実行」と誤認して抽出済みの履歴を未処理として記録しない
+            (2026-09-09 Codex 指摘)。Sluice 無効 (env) の設定では記録なしで
             前進する。
         """
         from sea.sluice import SluiceStorageUnavailableError
@@ -1582,7 +1745,7 @@ class SessionLifecycle:
             )
             return (False, None)
         if not marker:
-            # スルースが一度も走っていない — 前進で提示から出る範囲は全部未見。
+            # Sluice (記憶抽出) が一度も実行されていない — 前進で提示から除外される範囲は全部未処理。
             return (True, (self_anchor, target))
         cmp_result = self._compare_positions(persona, target, marker)
         if cmp_result is None:
@@ -1594,7 +1757,7 @@ class SessionLifecycle:
             )
             return (False, None)
         if cmp_result <= 0:
-            # 新起点はマーカー以前 = 出て行く範囲は全部スルースを通っている。
+            # 新起点はマーカー以前 = 除外される範囲は全部 Sluice (記憶抽出) を通っている。
             return (True, None)
         start = self._next_position_after(persona, marker)
         if not start:
@@ -1607,7 +1770,7 @@ class SessionLifecycle:
         return (True, (start, target))
 
     def _next_position_after(self, persona, message_id: str) -> Optional[str]:
-        """正典順で ``message_id`` の直後にあるメッセージの id (引けなければ None)。"""
+        """基準順 (正順) で ``message_id`` の直後にあるメッセージの id (引けなければ None)。"""
         adapter = getattr(persona, "sai_memory", None)
         if not adapter or not adapter.is_ready():
             return None
@@ -1624,7 +1787,7 @@ class SessionLifecycle:
     def _compare_positions(
         self, persona, id_a: str, id_b: str, *, strict: bool = False,
     ) -> Optional[int]:
-        """メッセージ 2 件の正典順比較 (1/-1/0)。引けなければ None (``strict`` なら例外)。"""
+        """メッセージ 2 件の基準順比較 (1/-1/0)。引けなければ None (``strict`` なら例外)。"""
         adapter = getattr(persona, "sai_memory", None)
         if not adapter or not adapter.is_ready():
             return None
@@ -1643,11 +1806,12 @@ class SessionLifecycle:
     def _is_ahead_of(
         self, persona, candidate_id: str, current_id: str, *, strict: bool = False,
     ) -> bool:
-        """candidate が current より正典順で先 (後ろの時刻) か。
+        """candidate が current より基準順で先 (後ろの時刻) か。
 
         current が messages から消えている (起点が指す先を失った) 場合は True —
-        壊れた起点に留まるより、被覆の保証された最前線へ逃がす。candidate 側が
-        引けない場合は False (前進しない)。照会の失敗は ``strict`` なら例外。
+        壊れた起点に留まるより、要約済みが保証された未要約の先頭位置 (frontier) へ
+        逃がす。candidate 側が引けない場合は False (前進しない)。照会の失敗は
+        ``strict`` なら例外。
         """
         cmp_result = self._compare_positions(
             persona, candidate_id, current_id, strict=strict,
@@ -1675,9 +1839,9 @@ class SessionLifecycle:
     ) -> bool:
         """Update the anchor for a specific model and persist to DB.
 
-        ``ttl_seconds`` は **この書き込み時点の cache TTL** (= 実際に焼いたキャッシュの
-        寿命)。記録しておくことで、後から設定 (5m/1h) を変えても、既に書き込み済みの
-        キャッシュの残り寿命は書き込み時 TTL で評価でき、設定変更による遡及的な表示
+        ``ttl_seconds`` は **この書き込み時点の cache TTL** (= 実際に作成したキャッシュの
+        有効期限)。記録しておくことで、後から設定 (5m/1h) を変えても、既に書き込み済みの
+        キャッシュの残り有効期限は書き込み時 TTL で評価でき、設定変更による遡及的な表示
         ズレを防ぐ (docs/intent/cache_lifecycle_control.md §5.4)。
 
         ``require_current_anchor_id`` は :meth:`upsert_anchor_entry` の CAS へ
@@ -1688,7 +1852,7 @@ class SessionLifecycle:
         """
         if not model_key or not anchor_id:
             return False
-        # TTL 延命規則 (生存中は max 維持 / 短い書き込みは非スライド) は
+        # TTL の有効期限延長規則 (生存中は max 維持 / 短い書き込みは非スライド) は
         # upsert_anchor_entry が行内の前回値と比較して適用する。
         entry: Dict[str, Any] = {
             "anchor_id": anchor_id,
@@ -1707,7 +1871,7 @@ class SessionLifecycle:
         """既存 anchor entry の実効 TTL 秒。
 
         書き込み時に記録した ``ttl_seconds`` を優先し、無ければ (旧 anchor) 現行設定
-        から算出する (後方互換)。これにより「既存キャッシュの残り寿命」は書き込み時
+        から算出する (後方互換)。これにより「既存キャッシュの残り有効期限」は書き込み時
         TTL で、「次の書き込みに使う TTL」は現行設定で、と分離される。
         """
         stored = entry.get("ttl_seconds")
@@ -1722,7 +1886,7 @@ class SessionLifecycle:
         """LLM 呼び出し成功後に session_anchor 行の updated_at を touch する (Phase 4-e)。
 
         旧実装は ``runtime_context.py`` の prepare_context 内で touch していたが、
-        その方式だと「context 組成は走ったが LLM 呼び出しが失敗した」ケースで
+        その方式だと「コンテキスト構築は走ったが LLM 呼び出しが失敗した」ケースで
         updated_at が前進してしまい、次回 ``resolve_metabolism_anchor`` が「TTL 内」
         と誤判定して、実際には切れているキャッシュに対して長大コンテキストを
         送り直す不整合を招いていた。
@@ -1736,29 +1900,30 @@ class SessionLifecycle:
           成功 = touch。プロバイダ側で cache 状態を直接観測できないため、
           ``get_anchor_validity_seconds`` が返す既定値 (1200s) を起点として扱う。
 
-        記帳先 model は **usage.model (実際に応答した model)** で解決する
+        書き込み先の model は **usage.model (実際に応答した model)** で解決する
         (beat_execution_context.md §2.1 / SEA 監査 S1 の根治)。lightweight 実行や
         structured-output fallback で実行 model が ``persona.model`` と違っても、
         呼んでいない model の Session 状態を動かさない (不変条件 §4-2)。
         usage.model が空のときだけ ``persona.model`` にフォールバックする。
 
-        ``anchor_id`` は **今回の呼び出しで実際に組成した prefix の anchor**
+        ``anchor_id`` は **今回の呼び出しで実際に構築した prefix の anchor**
         (call-local。beat_execution_context.md §3.2)。prepare_context が解決した
         値を ``state["_prefix_anchor_id"]`` 経由で呼び出し元が渡す。None なら
-        touch しない — 旧実装の「persona 属性 (単一可変値) からの読み」は
-        TTL 失効後に旧 anchor を touch する事故 (記憶監査第 4 片) の源だったため
+        touch しない — 旧実装の「persona 属性 (単一可変値) からの読み取り」は
+        TTL 失効後に旧 anchor を touch する事故 (記憶監査第 4 片) の原因だったため
         廃止した。prefix に anchor を含まない呼び出し (work_session の
         history_depth=0 等) も自然に touch なしになる。
 
         ``only_if_anchor_unchanged`` は CAS ゲート (Codex 3〜4巡目 2026-07-30):
         True なら「行の現在の anchor が ``anchor_id`` と一致するときだけ書く」。
         **Beat ロックの外を走る keepalive 専用** — LLM 呼び出し中に anchor 前進
-        (§14-2 / 退場) が起きると、古い anchor の touch が後から届いて巻き戻しを
-        起こすため。Beat 内の touch (会話 Pulse / fallback / sub-line) は前進と
-        Beat ロックで直列化済みなので既定 False — こちらに CAS を掛けると、
-        実行 model が組成 model と違う正当な touch (usage.model 記帳、S1) が
-        「別 anchor の既存行」で誤棄却される。書き込みが棄却されたら見張り
-        予約も更新しない (stale touch が正当な予約を後ろへずらさないため)。
+        (§14-2 / 古い会話の圧縮 (eviction)) が起きると、古い anchor の touch が後から
+        届いて巻き戻しを起こすため。Beat 内の touch (会話 Pulse / fallback / sub-line)
+        は前進と Beat ロックで排他制御 (直列実行) 済みなので既定 False — こちらに CAS を
+        掛けると、実行 model が構築時の model と違う正当な touch (usage.model への記録、S1)
+        が「別 anchor の既存行」で誤棄却される。書き込みが棄却されたら定期監視
+        (keep-alive / watchdog) の予約も更新しない (stale touch が正当な予約を後ろへ
+        ずらさないため)。
         """
         if persona is None or usage is None:
             return
@@ -1808,7 +1973,7 @@ class SessionLifecycle:
                 return
 
         # この書き込みで実際に使った TTL (= 現行設定) を anchor に記録する。
-        # 以後この cache の残り寿命はこの値で評価され、設定変更の影響を受けない。
+        # 以後この cache の残り有効期限はこの値で評価され、設定変更の影響を受けない。
         write_ttl_seconds = self.get_anchor_validity_seconds(
             model_key, getattr(persona, "persona_id", None),
         )
@@ -1817,9 +1982,9 @@ class SessionLifecycle:
             require_current_anchor_id=anchor_id if only_if_anchor_unchanged else None,
         )
         if not applied:
-            # CAS 棄却 (keepalive の stale touch) または書き込み失敗。見張り予約を
-            # 上書きしない — stale 完了時刻を起点に予約し直すと、新 anchor の正当な
-            # touch が立てた予約が後ろへずれ、発火時には現行キャッシュが失効して
+            # CAS 棄却 (keepalive の stale touch) または書き込み失敗。定期監視 (keep-alive /
+            # watchdog) の予約を上書きしない — stale 完了時刻を起点に予約し直すと、新 anchor の
+            # 正当な touch が立てた予約が後ろへずれ、発火時には現行キャッシュが失効して
             # 連鎖ごと止まる (Codex 4巡目 2026-07-30)。
             LOGGER.info(
                 "[metabolism] anchor touch not applied; leaving session watch "
@@ -1832,7 +1997,7 @@ class SessionLifecycle:
             getattr(persona, "persona_id", "?"), model_key, anchor_id, cache_type, write_ttl_seconds,
         )
 
-        # Phase 4-e: touch した時刻を起点に「セッションの見張り (keep-alive /
+        # Phase 4-e: touch した時刻を起点に「セッションの定期監視 (keep-alive /
         # watchdog)」を EventScheduler に予約する。同じペルソナ・モデルで再 touch
         # されると古い予約は cancel される (key 上書き)。失敗時は touch されない
         # ので予約も更新されず、自然と TTL 切れ判定経路に乗る。
@@ -1874,18 +2039,18 @@ class SessionLifecycle:
         (life_concept_map.md §14 A2、まはー決定 2026-07-07)。
 
         計算: ``fire_at = now + cache_ttl_seconds * (1 - cache_threshold_ratio)``
-        (キャッシュ寿命のうち threshold_ratio 分が残ったタイミング)。
+        (キャッシュの有効期限 (TTL) のうち threshold_ratio 分が残ったタイミング)。
         cache_threshold_ratio はペルソナの ``META_JUDGMENT_CONFIG`` から取得。
 
         callback は :meth:`run_cache_keepalive` — 意味的に不活性な極小 LLM コールで
-        同一 prefix を温め直すだけで、**判断 (メタ判断 / 判断点) は行わない**。
+        同一 prefix のキャッシュ有効期限を延長し直すだけで、**判断 (メタ判断 / 判断点) は行わない**。
         schedule した時刻と発火時刻の間にユーザー対話が入って TTL 起点が更新
         された場合、再 touch で予約が上書きされるため、古い予約は自然に消える。
 
         予約するのは ``cache_type == 'explicit'`` (Anthropic) のときだけ。非 explicit
-        (gemini_explicit / implicit 等) は温め直す先が無いので何も予約しない
-        (2026-08-24: 非 explicit で見張りだけを回していた経路は、その唯一の目的だった
-        セッションクローズ採取の撤去と同時に消した)。
+        (gemini_explicit / implicit 等) は延長する対象のキャッシュが無いので何も予約しない
+        (2026-08-24: 非 explicit で定期監視だけを回していた経路は、その唯一の目的だった
+        セッションクローズ時の Sluice 抽出の撤去と同時に消した)。
 
         ``META_JUDGMENT_CONFIG.keep_cache_alive == False`` の場合は予約しない
         (低頻度ペルソナ向け: 24 時間間隔等で cache 切れ覚悟の運用)。
@@ -1898,7 +2063,7 @@ class SessionLifecycle:
         meta_layer = getattr(manager, "meta_layer", None) if manager else None
         if scheduler is None or meta_layer is None:
             # meta_layer は keep_cache_alive 等の設定 (_load_judgment_config) の
-            # 読み口としてのみ使う (判断は発火しない)。
+            # 読み取り元としてのみ使う (判断は発火しない)。
             return
 
         persona_id = getattr(persona, "persona_id", None)
@@ -1974,19 +2139,20 @@ class SessionLifecycle:
         if not model_key:
             return
 
-        # RateLimitError 後の小休止 (sluice_coverage_gaps 第一段 C-1): LLM を
-        # 伴う Metabolism の仕事を一定時間見送る。水位超過は残るので、小休止が
-        # 明けた後の maybe_run が自然に再試行する。
+        # RateLimitError 後のクールダウン (sluice_coverage_gaps 第一段 C-1): LLM を
+        # 伴う Metabolism の処理を一定時間スキップする。閾値超過の状態は残るので、
+        # クールダウン期間が明けた後の maybe_run が自然に再試行する。
         persona_id_for_cooldown = getattr(persona, "persona_id", None)
         if self._metabolism_rate_limit_active(persona_id_for_cooldown):
             LOGGER.info(
                 "[metabolism] skipped during rate-limit cooldown (persona=%s)",
                 persona_id_for_cooldown,
             )
-            # 小休止が止めるのは LLM を伴う仕事 (編纂・スルース) だけ。会話以外の
-            # 縮みは LLM を呼ばないので、小休止の理由に当たらない — 縮めるものが
-            # あるときだけ走らせる (2026-09-10 レビュー二巡目)。ここを素通しに
-            # すると、429 が続く間じゅう提示が育ちっぱなしになる。
+            # レート制限後のクールダウンで止めるのは LLM を伴う処理 (Chronicle 生成・Sluice
+            # 記憶抽出) だけ。会話以外の知覚データの短縮 (reduce_presentation) は LLM を
+            # 呼ばないのでクールダウンの対象にならない — 短縮対象があるときだけ走らせる
+            # (2026-09-10 レビュー二巡目)。ここを素通しにすると、429 が続く間じゅう提示が
+            # 増え続けてしまう。
             self.reduce_presentation(persona, model_key)
             return
 
@@ -2010,11 +2176,11 @@ class SessionLifecycle:
             return
 
         # 発火判定は**提示される提示コンテキスト**の文字数で行う (chronicle_eviction.md §4)。
-        # 既に畳んだ範囲は digest に置き換わって提示されるので、生ログの合計では
-        # なく置き換え後の量を数える — でないと「畳んだのに数字が減らない」で
+        # 既に圧縮した範囲は digest に置き換わって提示されるので、生ログの合計では
+        # なく置き換え後の量を数える — でないと「圧縮したのに数字が減らない」状態で
         # 発火し続ける。
         # 数えるのは**実際に送る中身** = 保存行 + 送信直前に差し込まれる知覚
-        # ブロック (2026-09-02 まはー裁定。issue
+        # ブロック (2026-09-02 まはーの設計決定。issue
         # context_accounting_excludes_injected_rows.md — 本番エリスで勘定 15 万字に
         # 対し実送信 21 万字、差の大半が知覚ブロックだった)。
         window = self.get_presented_window(persona, model_key, anchor)
@@ -2046,15 +2212,16 @@ class SessionLifecycle:
         if not should_run:
             return
 
-        # 「削る先があるか」は**会話の行だけ**を残す量と比べる (2026-09-03 裁定:
-        # 残す量の主語は会話の行、上限の主語は合計。機構名義の行も数えない —
-        # 2026-09-04 裁定)。退場計画の保護範囲も同じ主語で測るので、会話が
-        # 残す量以下なら計画は空 — 走らせても空振り。
+        # 「削る先があるか」は**会話の行だけ**を残す量と比べる (2026-09-03 設計決定:
+        # 残す量の対象は会話の行、上限の対象は合計。機構名義の行も数えない —
+        # 2026-09-04 設計決定)。古い会話の圧縮 (eviction) 計画の保護範囲も同じ対象で測るので、
+        # 会話が残す量以下なら計画は空となり、実行しても対象なし (no-op) になる。
         rows_chars = stored_message_chars(current_messages)
         if rows_chars <= watermarks.target:
-            # 既に目標水位より軽い。削る先が無いので走らせない (token 発火でも同じ)。
-            # 合計が上限を超えている (= 知覚の供給が予算超過) なら 1 度だけ警告し、
-            # 縮めるものがあれば提示の節約だけ走らせる (LLM は呼ばない)。
+            # 既に目標値 (target) より軽い。削る先が無いので走らせない (token 発火でも同じ)。
+            # 合計が上限を超えている (= 知覚データの供給が予算超過) なら 1 度だけ警告し、
+            # 短縮できる知覚データがあれば提示の節約 (reduce_presentation) だけ走らせる
+            # (LLM は呼ばない)。
             if not self._handle_perception_over_budget(
                 persona, rows_chars, current_chars, watermarks, model_key,
             ):
@@ -2110,17 +2277,18 @@ class SessionLifecycle:
         self, persona, model_key: Optional[str], anchor_id: Optional[str] = None,
         *, strict: bool = False,
     ) -> "SessionWindow":
-        """いまペルソナに提示される提示コンテキスト (= anchor 以降 − 畳まれた範囲 + その digest)。
+        """いまペルソナに提示される提示コンテキスト (= anchor 以降 − 圧縮された範囲 + その digest)。
 
-        chronicle_eviction.md §6。**提示とMetabolismの勘定が同じ提示コンテキストを見るための
-        一点**。退場が episode 単位になって提示コンテキストの途中に圧縮区間が空くようになったため、
-        「anchor 以降を全部」は提示の真実ではなくなった。
+        chronicle_eviction.md §6。**提示と Metabolism の計算が同じ提示コンテキストを参照するための
+        共通関数**。古い会話の圧縮 (eviction) が episode 単位になって提示コンテキストの途中に
+        途中圧縮区間が空くようになったため、「anchor 以降を全部」は実際の提示内容ではなくなった。
 
-        ``strict=True`` (最終防衛ライン用): 履歴の読みは SAIMemory の厳格モード
-        (未準備 / 読み失敗は例外、メモリ上の写しへ縮退しない)、起点が提示対象の
-        履歴に見つからなければ例外、圧縮区間の記録は行の読み失敗・壊れた JSON を
-        例外にする。読めなかった窓を「薄い窓」「起点なし」「区間なし」に潰すと、
-        床が skip したり既存の区間を上書きで消したりする (Codex 四巡目 #1 / #3)。
+        ``strict=True`` (最終防衛ライン用): 履歴の読み込みは SAIMemory の厳格モード
+        (未準備 / 読み込み失敗は例外、メモリ上のコピーへフォールバックしない)、起点が提示対象の
+        履歴に見つからなければ例外、圧縮区間の記録は行の読み込み失敗・壊れた JSON を
+        例外にする。読めなかったウィンドウを「内容が少ないウィンドウ」「起点なし」「区間なし」に
+        フォールバックさせると、最低限残す会話量 (window_floor) の処理が skip したり
+        既存の区間を上書きで消したりする (Codex 四巡目 #1 / #3)。
         """
         from sea.session_window import SessionWindow, prune_folds
 
@@ -2154,9 +2322,9 @@ class SessionLifecycle:
         if strict and not raw:
             # 提示対象の行が空 = 「起点の行が無い」とは限らない。起点の行自体が
             # 提示対象外 (scope=discardable 等) で、その後ろにまだ提示対象の行が
-            # 無い窓は正当 (行 0 の窓 — 床が古い方から埋める)。起点の**実在**は
-            # scope に依らない照会で別に確かめ、無ければ帳簿の破損として例外
-            # (Codex 五巡目 #1)。
+            # 無い窓は正当 (行 0 の窓 — 最低限残す会話量 (window_floor) の処理が
+            # 古い方から埋める)。起点の**実在**は scope に依らない照会で別に確かめ、
+            # 無ければ記録テーブルの破損として例外 (Codex 五巡目 #1)。
             self._assert_anchor_message_exists(persona, anchor_id, model_key)
         folds = prune_folds(
             self.load_folded_ranges(persona_id, model_key, strict=strict),
@@ -2172,7 +2340,7 @@ class SessionLifecycle:
     ) -> None:
         """起点の行が memory.db に物理的に在るか (scope 不問) を確かめる。無ければ例外。
 
-        厳格な窓の読み (:meth:`get_presented_window` strict) の補助。器が
+        厳格なウィンドウ読み取り (:meth:`get_presented_window` strict) の補助。ストレージが
         「absent」(adapter なし / 設定で無効 = 従来のメモリ上モード) なら照会
         できないので何もしない。「broken」(有効なのに接続が無い) は例外。
         """
@@ -2240,16 +2408,16 @@ class SessionLifecycle:
     def _resolve_fold_digest_status(
         self, persona, fold: "FoldedRange",
     ) -> Tuple[Optional[str], bool]:
-        """畳まれた範囲のあらすじ本文を引く。戻りは ``(digest, 恒久欠落か)``。
+        """圧縮された範囲のあらすじ本文を取得する。戻りは ``(digest, 恒久欠落か)``。
 
         圧縮区間は記録時に必ず一次あらすじ エントリ id を持つ (`_apply_eviction_plan`) ので、
-        id 直引きで済む。source_ids の全走査に落ちるのは、エントリが解体・
-        再編纂されて id が変わった旧記録だけ。
+        id の直接参照で済む。source_ids の全走査にフォールバックするのは、エントリが解体・
+        Chronicle 再生成されて id が変わった旧記録だけ。
 
         恒久欠落 (``True``) = **照会は成功したのにエントリが見つからない**。
-        手動削除の道連れ漏れ・DB 破損などで、あらすじが失われた確定状態。
+        手動削除時の連動削除 (クリーンアップ) 漏れ・DB 破損などで、あらすじが失われた確定状態。
         照会自体の失敗 (一時障害) は ``(None, False)`` — 分からないだけで
-        失われたとは言えない。どちらも提示は生ログに倒す (fail-open) が、
+        失われたとは言えない。どちらも提示は生ログへフォールバックする (fail-open) が、
         記録を捨ててよいのは恒久欠落だけ (:meth:`_drop_dead_folds`)。
         """
         adapter = getattr(persona, "sai_memory", None)
@@ -2268,14 +2436,14 @@ class SessionLifecycle:
                 ]
                 if len(entries) < len(wanted):
                     # 記録された id が**全件揃わない** (一部でもゼロ件でも)。
-                    # 揃わない digest や、被覆保証の無い救済照会の結果で範囲
+                    # 揃わない digest や、要約済み保証の無い救済照会の結果で範囲
                     # 全体を置き換えると、欠けたエントリだけが持つ体験が raw
                     # からも digest からも静かに消える (Codex 指摘 2026-07-30
-                    # ×2巡)。恒久欠落扱いに倒す — 提示は生ログ (fail-open)、
-                    # 記録は _drop_dead_folds が捨て、次の畳みが
-                    # _attach_chronicle_refs で生き残りエントリを引き当て直す
-                    # (解体・再編纂で id が変わった旧記録もこの経路で自己修復
-                    # し、再編纂は走らない)。
+                    # ×2巡)。恒久欠落として扱う — 提示は生ログ (fail-open)、
+                    # 記録は _drop_dead_folds で破棄し、次の圧縮処理で
+                    # _attach_chronicle_refs が生き残りエントリを再紐付けする
+                    # (解体・Chronicle 再生成で id が変わった旧記録もこの経路で
+                    # 自己修復し、Chronicle 再生成は走らない)。
                     LOGGER.warning(
                         "[window] folded range resolved only %d of %d chronicle "
                         "entries; treating as permanently missing (persona=%s)",
@@ -2285,12 +2453,12 @@ class SessionLifecycle:
                     return None, True
             else:
                 # id を記録していない旧形式の記録だけ、メッセージからの
-                # 引き当てで救済する。被覆の検算つき — この照会は「どれか
+                # 紐付けで救済する。要約範囲の検証つき — この照会は「どれか
                 # 1 件でも source に持つエントリ」を返すだけで範囲全体の
-                # 被覆を保証しないため、編纂対象メッセージ全件が被覆されて
-                # いることを確認する (対象判定は編纂側と同じ
+                # 要約カバーを保証しないため、Chronicle 生成対象メッセージ全件が
+                # 要約済みであることを確認する (対象判定は Chronicle 生成側と同じ
                 # filter_chronicle_eligible_ids を共用 — 除外タグのメッセージ
-                # は被覆に無いのが健全)。
+                # は要約対象に含まれないのが健全)。
                 entries = get_entries_covering_messages(adapter.conn, fold.message_ids)
                 if entries:
                     covered = {str(s) for e in entries for s in e.source_ids}
@@ -2302,7 +2470,7 @@ class SessionLifecycle:
                             adapter.conn, fold.message_ids,
                         )
                     except Exception:
-                        # 判定できなければ全件要求 (体験を消さない側に倒す)
+                        # 判定できなければ全件要求 (体験を消さない側に寄せる)
                         required = list(fold.message_ids)
                     if not {str(m) for m in required} <= covered:
                         LOGGER.warning(
@@ -2320,9 +2488,9 @@ class SessionLifecycle:
             return None, False
         texts = [e.content for e in entries]
         if entries and any(not t for t in texts):
-            # 本文が空のエントリ混じり。空を落として残りで置き換えると、空
-            # エントリだけが被覆する体験が raw からも digest からも静かに
-            # 消える — id の部分欠落と同じ恒久欠落扱いに倒す (Codex 指摘
+            # 本文が空のエントリ混じり。空を除外して残りで置き換えると、空
+            # エントリだけが要約している体験が raw からも digest からも静かに
+            # 消える — id の部分欠落と同じく恒久欠落として扱う (Codex 指摘
             # 2026-07-30。digest は id と本文が全件揃って初めて成立する)。
             LOGGER.warning(
                 "[window] folded range has chronicle entries with empty "
@@ -2348,20 +2516,20 @@ class SessionLifecycle:
 
         「記録は生きているのに、指す先のあらすじが無い」半端な状態が残ると、
         提示は生ログに倒れる (fail-open) 一方で、適用側の二重記録判定
-        (:meth:`_apply_eviction_plan`) は記録を生きているとみなす — 生死の読みが
-        食い違い、その範囲を含む束ねが毎ラウンド丸ごと拒否されて anchor が
-        恒久に詰まる (docs/issues/chronicle_eviction_applier_veto_deadlock.md
-        顔その2)。提示が生ログに倒れると確定した時点で記録も捨て、生死の判定を
-        一つに揃える。
+        (:meth:`_apply_eviction_plan`) は記録を生きているとみなす — 有効状態の判定が
+        食い違い、その範囲を含む上位要約への統合 (consolidation) が毎ラウンド丸ごと
+        拒否されて anchor が恒久に詰まる
+        (docs/issues/chronicle_eviction_applier_veto_deadlock.md 顔その2)。
+        提示が生ログに倒れると確定した時点で記録も捨て、有効判定を一つに揃える。
 
-        捨てた範囲は普通の材料に戻り、次の計画が再畳みする。生き残っている
+        捨てた範囲は通常の処理対象に戻り、次の計画で再圧縮される。生き残っている
         エントリがあれば :meth:`_attach_chronicle_refs` が引き当て直すので、
-        再編纂の二重被覆にはならない。
+        Chronicle 再生成による二重要約にはならない。
 
-        通常この状態は生まれない — 束ねは追加のみ (chronicle_consolidation
-        不変条件5) で、手動削除は API 側が記録を道連れにする
-        (:func:`remove_folds_referencing_entry`)。ここは道連れ漏れ・DB 破損
-        などに対する Metabolism 時の最後の網。
+        通常この状態は生まれない — 上位要約への統合 (consolidation) は追加のみ
+        (chronicle_consolidation 不変条件5) で、手動削除は API 側が記録を連動削除
+        (クリーンアップ) する (:func:`remove_folds_referencing_entry`)。ここは
+        連動削除漏れ・DB 破損などに対する Metabolism 時の最後の安全網。
         """
         from sea.session_window import SessionWindow
         dead = self._dead_folds_of(persona, window)
@@ -2396,7 +2564,7 @@ class SessionLifecycle:
         ]
 
     def _is_cache_hot(self, persona, model_key: Optional[str] = None) -> bool:
-        """指定 model (既定: persona.model) の anchor 行が生存しているか (= 直前 prefix が温かい)。
+        """指定 model (既定: persona.model) の anchor 行が生存しているか (= 直前 prefix がキャッシュ有効期限内)。
 
         run_cache_keepalive の生存判定と同じロジック (キャッシュ書き込み時 TTL で評価)。
         docs/intent/gold_panning.md §3.7
@@ -2422,10 +2590,10 @@ class SessionLifecycle:
         self, entry: Optional[Dict[str, Any]], model_key: str,
         persona_id: Optional[str],
     ) -> bool:
-        """anchor entry 1 件の温度判定 (書き込み時 TTL で評価)。
+        """anchor entry 1 件のキャッシュ有効状態判定 (書き込み時 TTL で評価)。
 
-        「冷え切った」の判定式はこの一枚だけ (arasuji_levels.md §14-6-3 —
-        判定式を二枚にしない)。読み手: :meth:`_is_cache_hot` (keep-alive /
+        「期限切れ (失効)」の判定式はこの一枚だけ (arasuji_levels.md §14-6-3 —
+        判定式を二枚にしない)。参照元: :meth:`_is_cache_hot` (keep-alive /
         sluice defer)、:meth:`resolve_metabolism_anchor` (機構1)、
         :meth:`cold_precompaction_status` (機構3)。
         """
@@ -2439,9 +2607,9 @@ class SessionLifecycle:
             return False
 
     # 強制クローズ (旧 §5-5) は撤去した (2026-07-25)。U 未満の open episode を
-    # 畳めるようになったので手詰まりが起きない。そもそも「開きっぱなしの episode を
+    # 圧縮できるようになったので手詰まりが起きない。そもそも「開きっぱなしの episode を
     # 閉じる」のは提示コンテキストの都合で決める話ではなく、episode 側がタイムアウト
-    # を検知して閉じる仕事 (まはー裁定)。場所が足りないという理由でペルソナの
+    # を検知して閉じる処理 (まはーの設計決定)。場所が足りないという理由でペルソナの
     # 出来事に「終わった」と判定を下してはいけない。
 
     def _apply_eviction_plan(
@@ -2452,21 +2620,21 @@ class SessionLifecycle:
         plan,
         chronicle_status: str,
     ) -> None:
-        """退場計画を提示コンテキストへ適用する — anchor 前進と「提示コンテキストの中の圧縮区間」の書き分け。
+        """古い会話の圧縮 (eviction) 計画を提示コンテキストへ適用する — anchor 前進と「提示コンテキストの中の圧縮区間」の書き分け。
 
         規則は二つ (chronicle_eviction.md §2/§6):
 
         1. **あらすじを持たない範囲は圧縮区間にしない**。圧縮区間は「生ログの代わりに digest を
-           見せる」ための記録なので、digest が無い圧縮区間はその範囲を黙って消すだけに
-           なる。引き当てられなかった fold は退場そのものを見送り、生ログのまま
-           残す — 下限「退場したものは必ず編纂されている」をここで手続きとして
-           強制する。例外は Chronicle を切っている persona (``disabled``) で、
-           これは「編纂なしで忘れる」を選んだ設計上の合意なので anchor 前進だけ
+           見せる」ための記録なので、digest が無い圧縮区間はその範囲をサイレントに消すだけに
+           なる。紐付けられなかった fold は圧縮 (eviction) そのものをスキップし、生ログの
+           まま残す — 下限「圧縮されたものは必ず Chronicle 生成されている」をここで手続き
+           として強制する。例外は Chronicle を無効にしている persona (``disabled``) で、
+           これは「Chronicle 生成なしで忘れる」を選んだ設計上の合意なので anchor 前進だけ
            許し、圧縮区間は作らない (見せる digest が永久に存在しないため)。
-        2. **生ログの並びで先頭から連続して畳まれた分は anchor が飲み込み、それ以外
-           は圧縮区間として残る**。先頭を飲み込めた分は提示範囲の外に出るので、その
-           あらすじは head の Chronicle 枠が担当する (圧縮区間として持ち続けると同じ
-           あらすじが提示コンテキストと head に二重で出る)。
+        2. **生ログの並びで先頭から連続して圧縮された分は anchor を進めて範囲外に取り込み、
+           それ以外は圧縮区間として残る**。先頭を anchor の範囲外へ送り出せた分は提示範囲の
+           外に出るので、そのあらすじは head の Chronicle 枠が担当する (圧縮区間として持ち
+           続けると同じあらすじが提示コンテキストと head に二重で出る)。
 
         判定に置き換え前の生ログ (``window.raw``) を使うのは、提示側は既に digest
         へ置き換わっていて、先頭が置き換えメッセージだと「連続」を判定できないため。
@@ -2501,20 +2669,23 @@ class SessionLifecycle:
             )
         self._attach_chronicle_refs(persona, new_folds)
 
-        # あらすじを持たない fold は「圧縮区間」になれない。見送りの条件は
-        # カテゴリ (あらすじの有無) ではなく目的 (編纂されるはずの体験を黙って
-        # 消さない — §2 下限) から引く:
+        # あらすじを持たない fold は「圧縮区間」になれない。スキップの条件は
+        # カテゴリ (あらすじの有無) ではなく目的 (Chronicle 生成されるはずの体験を
+        # サイレントに消さない — §2 下限) から導く:
         #
-        # - Chronicle を切っている persona (disabled) は「編纂なしで忘れる」を
-        #   選んだ設計上の合意。anchor が飲み込める先頭連続域に限って退場を許す。
-        # - **fold に編纂対象のメッセージが 1 件も無い** (全部が Chronicle 除外 —
-        #   除外タグ / line_role / Stelis) なら、あらすじは**永久に**生まれない。
-        #   「編纂待ち」で見送っても待ちが明けることはなく、anchor がこの fold の
-        #   手前で恒久に詰まるだけ (issue chronicle_eviction_applier_veto_deadlock
-        #   顔その1)。disabled と同じ扱いに落とす — 吸収の候補には入れ、圧縮区間
-        #   (digest の置き換え) としては残さない。
-        # - それ以外 (編纂対象を含むのにあらすじが無い = LLM 失敗等の一時状態) は
-        #   退場を見送り、生ログのまま提示コンテキストに残して次回再挑戦する。
+        # - Chronicle を無効にしている persona (disabled) は「Chronicle 生成なしで
+        #   忘れる」を選んだ設計上の合意。anchor を進めて範囲外に取り込める先頭
+        #   連続領域に限って圧縮 (eviction) を許す。
+        # - **fold に Chronicle 生成対象のメッセージが 1 件も無い** (全部が Chronicle
+        #   除外 — 除外タグ / line_role / Stelis) なら、あらすじは**永久に**生まれない。
+        #   「Chronicle 生成待ち」でスキップしても待ち状態が解消されることはなく、anchor が
+        #   この fold の手前で恒久に詰まるだけ (issue
+        #   chronicle_eviction_applier_veto_deadlock のパターン1)。disabled と同じ扱いに
+        #   する — anchor への取り込み候補には入れ、圧縮区間 (digest の置き換え)
+        #   としては残さない。
+        # - それ以外 (Chronicle 生成対象を含むのにあらすじが無い = LLM 失敗等の一時状態)
+        #   は圧縮 (eviction) をスキップし、生ログのまま提示コンテキストに残して次回
+        #   再挑戦する。
         candidates: List["FoldedRange"] = []
         for fold in new_folds:
             if fold.chronicle_entry_ids or chronicle_status == "disabled":
@@ -2543,18 +2714,18 @@ class SessionLifecycle:
         new_anchor_index = min(lead, len(raw_ids) - 1) if lead > 0 else 0
         absorbed = set(raw_ids[:new_anchor_index])
 
-        # 実際に退場するのは「あらすじを持つ fold」か「anchor が丸ごと飲み込む
-        # fold」。どちらでもない fold は提示コンテキストに残るので、退場した扱いの記録
-        # (子 episode) も作らない — でないと退場していないのに「部分退場した」
-        # 世界状態だけが毎ラウンド積み上がる。
+        # 実際に圧縮 (eviction) されるのは「あらすじを持つ fold」か「anchor を進めて
+        # 丸ごと範囲外に取り込む fold」。どちらでもない fold は提示コンテキストに残るので、
+        # 圧縮された扱いの記録 (子 episode) も作らない — でないと圧縮されていないのに
+        # 「部分圧縮された」世界状態だけが毎ラウンド積み上がる。
         applied = [
             f for f in candidates
             if f.chronicle_entry_ids or set(f.message_ids) <= absorbed
         ]
 
-        # §6 pulse 関節細分 (open episode の部分退場を子 episode 化) は束 6c
+        # §6 pulse 関節細分 (open episode の部分圧縮を子 episode 化) は束 6c
         # (2026-08-22) で書き手ごと退役した — エピソードという専用の記録行を
-        # 持たなくなったので (v3 §7)、分割すべき親も生まれない。畳んだ範囲の
+        # 持たなくなったので (v3 §7)、分割すべき親も生まれない。圧縮した範囲の
         # 記録は Chronicle エントリが持つ (`_record_partial_episode` の失敗時
         # フォールバックが元から「あらすじが record of record」だった)。
 
@@ -2581,16 +2752,17 @@ class SessionLifecycle:
         self.save_folded_ranges(persona_id, model_key, folds)
 
     def _fold_has_chronicle_material(self, persona, fold: "FoldedRange") -> bool:
-        """fold に Chronicle 編纂対象のメッセージが 1 件でもあるか。
+        """fold に Chronicle 生成対象のメッセージが 1 件でもあるか。
 
-        判定は編纂側と同じ除外規則
+        判定は Chronicle 生成側と同じ除外規則
         (sai_memory.memory.storage.filter_chronicle_eligible_ids =
         ``get_messages_for_chronicle`` と同一の WHERE 句) で行う — 規則の
-        二枚目を作らない。
+        二重定義を作らない。
 
-        照会できないときは True (= 編纂対象かもしれない) に倒す。誤って
-        「対象外」と判定して退場させると下限「退場したものは必ず編纂されている」
-        (chronicle_eviction.md §2) が破れるため、迷ったら退場を見送る側に立つ。
+        照会できないときは True (= 生成対象かもしれない) として扱う。誤って
+        「対象外」と判定して圧縮 (eviction) すると下限「圧縮されたものは必ず
+        Chronicle 生成されている」(chronicle_eviction.md §2) が破れるため、
+        不確実な場合は圧縮をスキップする。
         """
         adapter = getattr(persona, "sai_memory", None)
         if not adapter or not adapter.is_ready():
@@ -2608,7 +2780,7 @@ class SessionLifecycle:
         return bool(eligible)
 
     def _attach_chronicle_refs(self, persona, folds: List["FoldedRange"]) -> None:
-        """畳んだ範囲を覆う一次あらすじ エントリの id / ch:N を刻む (全 fold を 1 照会で)。"""
+        """圧縮した範囲をカバーする一次あらすじ エントリの id / ch:N を付与する (全 fold を 1 照会で)。"""
         if not folds:
             return
         adapter = getattr(persona, "sai_memory", None)
@@ -2652,56 +2824,59 @@ class SessionLifecycle:
         stop_when_disabled: bool = False,
         cancellation_token: Optional[CancellationToken] = None,
         close_undersized_tail: bool = False,
+        before_reply: bool = False,
     ) -> str:
         """Execute history metabolism: Chronicle generation + anchor update.
 
         Returns (2026-07-29、Codex 指摘「失敗の成功偽装」の根治):
 
-        - "ok": 退場計画を適用した (編纂成功、または編纂を持たない設計)
-        - "nothing": 畳むものが無かった (提示コンテキスト空 / 畳める範囲なし)
-        - "failed" / "deferred": 編纂が完了せず anchor 据え置き (次回再試行)。
+        - "ok": 古い会話の圧縮 (eviction) 計画を適用した (Chronicle 生成成功、
+          または Chronicle 生成を持たない設計)
+        - "nothing": 圧縮するものが無かった (提示コンテキスト空 / 圧縮できる範囲なし)
+        - "failed" / "deferred": Chronicle 生成が完了せず anchor 据え置き (次回再試行)。
           deferred はユーザーキャンセル・確認拒否・別入口との claim 競合。
-        - "deferred_sluice_unseen": 編纂・スルースとも成功したが、スルースが
-          読めていない範囲 (末尾の新着とは限らない — 冷えた起点の前進で窓の
-          頭側が漏れる並びもある) に退場計画が届いたため退場だけを次回へ
-          譲った (anchor 据え置き。再実行すると続きから整理できる)。
+        - "deferred_sluice_unseen": Chronicle 生成・Sluice (記憶抽出) とも成功したが、
+          Sluice が読めていない範囲 (末尾の新着とは限らない — キャッシュ失効後の起点
+          前進でウィンドウの先頭側が漏れるケースもある) に圧縮計画が届いたため古い会話の圧縮
+          (eviction) だけを次回へ送った (anchor 据え置き。再実行すると続きから整理できる)。
 
         呼び出し元のうち自動発火 (maybe_run_metabolism) は戻り値を使わない
-        (次回の水位判定が自然に再試行する)。手動入口 (run_manual_compaction)
+        (次回の閾値判定が自然に再試行する)。手動入口 (run_manual_compaction)
         はこれをユーザーへの結果報告に使う — failed を「完了」と報告しない。
 
         ``model_key`` はこの Metabolism を発火させた Pulse の実行 model。退役
         (anchor 前進) は「渡された model の session_anchor 行」だけを進める
-        (beat_execution_context.md §3.2 — 編纂は persona に一度、退役は model
-        ごと)。None なら従来どおり ``persona.model``。
+        (beat_execution_context.md §3.2 — Chronicle 生成は persona に一度、退役は
+        model ごと)。None なら従来どおり ``persona.model``。
 
-        ``chronicle_force`` は編纂の確認ダイアログ・pulse_type 判定を経ずに
-        生成する (generate_chronicle force=True)。使うのは (a) 手動入口 —
-        ボタン押下でユーザーが既に同意している、(b) §14 の非常畳み / 先回り
-        畳み — Pulse の外から呼ぶため ``_current_pulse_type`` が残留値で
-        あてにならず、確認ゲートの誤発火 (60 秒ブロック / 誤 disabled 化) を
+        ``chronicle_force`` は Chronicle 生成の確認ダイアログ・pulse_type 判定を
+        経ずに生成する (generate_chronicle force=True)。使うのは (a) 手動入口 —
+        ボタン押下でユーザーが既に同意している、(b) §14 の返答前の緊急圧縮 /
+        期限切れ時の事前圧縮 — Pulse の外から呼ぶため ``_current_pulse_type`` が
+        残留値であてにならず、確認ゲートの誤発火 (60 秒ブロック / 誤 disabled 化) を
         防ぐ必要がある。False (応答後の自動発火) では従来どおり
         generate_chronicle 側のゲートに従う。
 
-        ``stop_when_disabled`` は手動入口専用の契約 (§13 裁定 4 補遺):
-        ボタンの同意文は「Chronicle に畳む」なので、Chronicle 無効の persona
-        では編纂なしの退場 (忘却) をその名目で実行せず "disabled" で止まる。
-        False (自動・§14 経路) では従来どおり disabled でも前進する
-        (編纂なしで忘れる設計合意)。
+        ``stop_when_disabled`` は手動入口専用の契約 (§13 設計決定 4 補遺):
+        ボタンの同意文は「Chronicle に圧縮する」なので、Chronicle 無効の persona
+        では Chronicle 生成なしの圧縮・削除 (忘却) をその名目で実行せず "disabled" で
+        止まる。False (自動・§14 経路) では従来どおり disabled でも前進する
+        (Chronicle 生成なしで忘れる設計合意)。
 
-        ``close_undersized_tail`` は非常畳み (§14-3) 専用 — U 判定が材料字数に
-        なった (2026-08-29 裁定) ため、「生は巨大だが材料が薄い」期間では通常の
-        計画が fold を閉じられない。高水位超過の回復措置に限り、材料 U 未満の
+        ``close_undersized_tail`` は返答前の緊急圧縮 (§14-3) 専用 — U 判定が材料字数に
+        なった (2026-08-29 設計決定) ため、「生ログは巨大だが材料が少ない」期間では通常の
+        計画が fold を閉じられない。上限閾値 (high) 超過の回復措置に限り、材料 U 未満の
         端数でも閉じて前進を保証する (plan_eviction の同名フラグへ渡すだけ)。
 
         Beat ロック (beat_execution_context.md §3.4): Metabolism は persona の
-        記憶 (Chronicle / sluice の採取判断記録) に書くため、入口で
+        記憶 (Chronicle / Sluice の抽出判定記録) に書くため、入口で
         beat_gate.hold(purpose="metabolism") を通す。Pulse 内 (run_meta_user
-        経由) の呼び出しは同一スレッドの RLock 再入で無害 (関所も再実行され
-        ない)。
+        経由) の呼び出しは同一スレッドの RLock 再入で無害 (チェックポイントも
+        再実行されない)。
 
-        ``window`` は発火判定側が撮った提示提示コンテキストだが、**本体はロックの内側で撮り
-        直す** — ロック外の値で圧縮区間を上書きすると、先行の別入口が書いた圧縮区間が消える。
+        ``window`` は発火判定側が取得した提示コンテキストだが、**本体はロックの内側で
+        再取得する** — ロック外の値で圧縮区間を上書きすると、先行の別入口が書いた
+        圧縮区間が消える。
         """
         from sea.beat_gate import hold_beat
         with hold_beat(
@@ -2715,6 +2890,7 @@ class SessionLifecycle:
                 stop_when_disabled=stop_when_disabled,
                 cancellation_token=cancellation_token,
                 close_undersized_tail=close_undersized_tail,
+                before_reply=before_reply,
             )
 
     def run_manual_compaction(
@@ -2724,35 +2900,36 @@ class SessionLifecycle:
         model_key: Optional[str] = None,
         cancellation_token: Optional[CancellationToken] = None,
     ) -> str:
-        """手動入口 (記憶の整理 / Chronicle タブの生成) の畳み (arasuji_levels.md §13 裁定4)。
+        """手動入口 (記憶の整理 / Chronicle タブの生成) の圧縮処理 (arasuji_levels.md §13 設計決定 4)。
 
-        「発火 (予算超過) を待たずに今すぐ畳む」ボタンの実体。範囲規則は自動
+        「発火 (予算超過) を待たずに今すぐ圧縮する」ボタンの実体。範囲規則は自動
         (応答後 Metabolism) と同一 — 残す量 (watermarks.target) より古い側だけを
-        畳む。起点の全消しも全量編纂もしない (それは修復スクリプトの領分)。
+        圧縮する。起点の全消しも全量 Chronicle 生成もしない (それは修復スクリプトの担当範囲)。
 
-        ``cancellation_token`` は UI の中止ボタン用 — 編纂のチャンク間で確認され、
-        中止時は "deferred" で戻る (確定済みチャンクは冪等スキップされるため
-        再実行は安全)。
+        ``cancellation_token`` は UI の中止ボタン用 — Chronicle 生成のチャンク間で
+        確認され、中止時は "deferred" で戻る (確定済みチャンクは再実行しても安全 (冪等) に
+        スキップされるため)。
 
         Returns:
-            - "ok": 畳んで適用した
-            - "noop": 既に残す量以下、または畳める範囲が無い (何もしていない)
-            - "failed": 編纂が失敗し anchor 据え置き (再実行で再試行できる)
+            - "ok": 圧縮して適用した
+            - "noop": 既に残す量以下、または圧縮できる範囲が無い (何もしていない)
+            - "failed": Chronicle 生成が失敗し anchor 据え置き (再実行で再試行できる)
             - "deferred": キャンセル、または別入口との claim 競合 (同上)
-            - "deferred_sluice_unseen": スルースが読めていない範囲があり退場
-              だけ見送った (採取と編纂は確定済み。再実行で続きから整理できる)
+            - "deferred_sluice_unseen": Sluice (記憶抽出) が読めていない範囲があり
+              古い会話の圧縮 (eviction) だけスキップした (Sluice 抽出と Chronicle 生成は
+              確定済み。再実行で続きから整理できる)
             - "disabled": Chronicle 生成が無効 (weave env OFF / persona トグル OFF)。
-              手動入口の同意文は「Chronicle に畳む」なので、編纂なしの退場 (忘却)
-              を黙って実行しない — 何も畳まず設定の案内に倒す (Codex 再レビュー
-              2026-07-29)。自動 Metabolism の「disabled でも前進する」設計合意は
-              対象外でそのまま
-            - "unavailable": model / 水位 / 起点が解決できず、畳みを定義できない
-              (ブートストラップ前の新規ペルソナ等)
+              手動入口の同意文は「Chronicle に圧縮する」なので、Chronicle 生成なしの
+              圧縮・削除 (忘却) をサイレントに実行しない — 何も圧縮せず設定の案内へ
+              フォールバックする (Codex 再レビュー 2026-07-29)。自動 Metabolism の
+              「disabled でも前進する」設計合意は対象外でそのまま
+            - "unavailable": model / 閾値 (watermarks) / 起点が解決できず、圧縮処理を
+              定義できない (ブートストラップ前の新規ペルソナ等)
 
         head の再構築 (2026-09-01): **手動入口は結果によらず head 再構築を
-        保証する** — ボタンを押した以上、畳みが起きなくても設定トグル
+        保証する** — ボタンを押した以上、圧縮が起きなくても設定トグル
         (Memopedia 索引の常時表示など) の変更がコンテキストへ反映されなければ
-        ならない。"ok" だけは畳み本体 (:meth:`_run_metabolism_locked`) が
+        ならない。"ok" だけは圧縮処理本体 (:meth:`_run_metabolism_locked`) が
         発火済みなので、ここでは発火しない (二重 capture の回避)。発火責務を
         この関数が持つことで、呼び出し元 (あらすじタブの生成ジョブ) は何も
         しなくてよい。head が組み直されたかまで知りたい呼び出し元は
@@ -2774,23 +2951,23 @@ class SessionLifecycle:
 
         Returns:
             ``(status, head_rebuilt)``。status は run_manual_compaction と同じ。
-            ``head_rebuilt`` が False なら、畳み自体は status のとおりでも
+            ``head_rebuilt`` が False なら、圧縮処理自体は status のとおりでも
             **設定変更のコンテキストへの反映は済んでいない** — 画面へ警告として
-            出すのは呼び出し元 (ジョブ) の仕事 (2026-09-01 まはー裁定「無理に
+            出すのは呼び出し元 (ジョブ) の仕事 (2026-09-01 まはーの設計決定「無理に
             救済しなくていいが、失敗を知らせることは必要」)。
 
-        判定は §15 読み戻し (:meth:`maybe_run_window_refill`) と同じ指紋比較:
-        dispatch が成功しても weave が組み直された保証は無い (capture_all は
+        判定は §15 履歴の復元 (:meth:`maybe_run_window_refill`) と同じ状態スナップショット
+        比較: dispatch が成功しても weave が組み直された保証は無い (capture_all は
         section の capture 例外で既存オブジェクトを使い回す stale-but-real)
         ので、weave section の identity が変わったかで見る。weave が元々無い
         環境 (head 未初期化 / weave 無効) は残りようが無いので成功扱い。
 
-        ``before`` は**判定本体より前**に撮る — status=="ok" の再構築は畳み
-        本体 (_run_metabolism_locked) の中で起きるため、畳みの後に撮ると
-        自分が撮った新品を「変わっていない」と誤判定する。
+        ``before`` は**判定本体より前**に取得する — status=="ok" の再構築は圧縮
+        処理本体 (_run_metabolism_locked) の中で起きるため、圧縮の後に取得すると
+        自分が更新した新品を「変わっていない」と誤判定する。
 
-        **別処理が同じ窓で組み直した場合も成功と数える** (排他はしない、
-        2026-09-01 裁定)。この検査が守るのは「設定がコンテキストへ届いたこと」
+        **別処理が同じ時間帯で組み直した場合も成功と数える** (排他はしない、
+        2026-09-01 設計決定)。この検査が守るのは「設定がコンテキストへ届いたこと」
         であって「組み直したのが自分か」ではない。before と after の間に別の
         手動処理や自動 Metabolism が head を組み直したなら、その head は現在の
         設定で capture されているので、ユーザーの目的は誰の手でも満たされて
@@ -2814,9 +2991,9 @@ class SessionLifecycle:
         """head の同定キー (persona, model) の model 側を確定する。
 
         ``on_metabolism(model_key=None)`` は head 側で persona の標準 model に
-        フォールバックする。指紋を撮る側も同じ鍵を見ないと別の snapshot を
-        比べてしまうので、フォールバックをここで先に済ませて、発火にも同じ値を
-        渡す。
+        フォールバックする。状態スナップショットを取得する側も同じキーを参照しないと別の
+        snapshot を比べてしまうので、フォールバックをここで先に済ませて、発火にも
+        同じ値を渡す。
         """
         if model_key:
             return str(model_key)
@@ -2834,8 +3011,8 @@ class SessionLifecycle:
         三値 (:meth:`_head_weave_snapshot` 参照) の扱い:
 
         - どちらかが :data:`_WEAVE_INSPECT_FAILED` → **False** (検証できて
-          いない)。知らせるための機構なので、分からないときは黙らず警告側へ
-          倒す
+          いない)。知らせるための機構なので、分からないときは警告を出す側
+          として扱う
         - before が ``None`` (weave が正当に無い環境) → True。残りようが
           ないので失敗ではない
         - それ以外 → identity が変わったか
@@ -2852,13 +3029,13 @@ class SessionLifecycle:
     def _dispatch_manual_head_rebuild(self, persona, model_key: Optional[str]) -> None:
         """手動入口 (ボタン押下) の出口で head を再構築する。
 
-        畳み・補修が実際には何もしなかった場合 ("noop" / "disabled" /
+        圧縮処理・修復が実際には何もしなかった場合 ("noop" / "disabled" /
         "failed" 等) でも、ユーザーが押した以上は設定変更がコンテキストへ
-        反映されなければならない。畳みが成立した経路は
+        反映されなければならない。圧縮処理が成立した経路は
         :meth:`_run_metabolism_locked` が既に発火しているので、呼び出し側が
         重複しない条件で呼ぶ。
 
-        失敗しても手動操作そのものの成否には畳み込まない (head は次の節目で
+        失敗しても手動操作そのものの成否には含めない (head は次の節目で
         再構築される)。
         """
         try:
@@ -2876,17 +3053,17 @@ class SessionLifecycle:
         resolved_model: Optional[str],
         cancellation_token: Optional[CancellationToken],
     ) -> str:
-        """:meth:`run_manual_compaction` の判定本体 — 畳みの結果だけを返す。
+        """:meth:`run_manual_compaction` の判定本体 — 圧縮処理の結果だけを返す。
 
         head 再構築は呼び出し元 (run_manual_compaction) が単一の出口で持つ。
         早期 return が多いので、発火をここに書くと必ずどれかで書き漏らす。
         """
         if not resolved_model:
             return "unavailable"
-        # 門はペルソナ設定 (AI.CHRONICLE_ENABLED) だけ。かつては env
+        # ガード条件はペルソナ設定 (AI.CHRONICLE_ENABLED) だけ。かつては env
         # ENABLE_MEMORY_WEAVE_CONTEXT との二段だったが、.env.example が false 出荷で、
         # v0.2 からのアップグレード組の .env には行自体が無く (= false 扱い)、
-        # 記憶の整理が全経路で止まる実害を出した (2026-09-01 撤去裁定)。
+        # 記憶の整理が全経路で止まる実害を出した (2026-09-01 撤去の設計決定)。
         if not self.is_chronicle_enabled_for_persona(persona):
             return "disabled"
         watermarks = self.get_metabolism_watermarks(persona, resolved_model)
@@ -2895,17 +3072,17 @@ class SessionLifecycle:
         window = self.get_presented_window(persona, resolved_model)
         if not window.anchor_id:
             # 起点行が無い = 提示ウィンドウが未定義 (新規ペルソナ / 修復直後)。
-            # 畳む対象を決められないので何もしない。
+            # 圧縮する対象を決められないので何もしない。
             return "unavailable"
-        # 門の物差しは**会話の行だけ** vs 残す量 (2026-09-03 まはー裁定: 残す量の
-        # 主語は会話の行。issue protection_quota_consumed_by_perception_blocks.md。
-        # 機構名義の行も数えない — 2026-09-04 裁定)。
+        # 事前チェックの基準は**会話の行だけ** vs 残す量 (2026-09-03 まはーの設計決定:
+        # 残す量の対象は会話の行。issue protection_quota_consumed_by_perception_blocks.md。
+        # 機構名義の行も数えない — 2026-09-04 設計決定)。
         # 2026-09-02 に一度「合計」へ揃えたが、それは残す量が保護範囲でもある
-        # ことを見落としていた — 走行側 (plan_eviction) の保護範囲も行だけで
-        # 測るので、行が残す量以下の窓は門を通しても計画が空で "nothing" に
-        # 終わる。門も同じ主語で測るのが「門と本走行が別の答えを出さない」。
-        # 合計が上限を超えている (知覚の供給が予算超過) なら、その事実を 1 度
-        # だけ警告して引き返す (LLM は呼ばない)。
+        # ことを見落としていた — 実行側 (plan_eviction) の保護範囲も行だけで
+        # 測るので、行が残す量以下の窓は事前チェックを通しても計画が空で "nothing" に
+        # 終わる。事前チェックも同じ対象で測ることで、事前チェックと本実行の判定を
+        # 一致させる。合計が上限を超えている (知覚の供給が予算超過) なら、その事実を
+        # 1 度だけ警告して引き返す (LLM は呼ばない)。
         rows_chars = stored_message_chars(window.presented)
         if rows_chars <= watermarks.target:
             total_chars = self.presented_chars(
@@ -2938,15 +3115,15 @@ class SessionLifecycle:
         event_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
         cancellation_token: Optional[CancellationToken] = None,
     ) -> Tuple[str, int]:
-        """被覆補修の手動入口 — 実体は :meth:`_coverage_repair_status`。
+        """要約漏れの修復 (coverage_repair) の手動入口 — 実体は :meth:`_coverage_repair_status`。
 
         run_manual_compaction と同じく、**結果によらず出口で head を再構築
-        する** (設定トグルの反映を保証する。2026-09-01)。補修の本体は
+        する** (設定トグルの反映を保証する。2026-09-01)。修復の本体は
         on_metabolism を一切発火しないので条件は付けない。
 
-        末尾の引き戻し (:func:`sea.coverage_repair.run_tail_rewind`) が窓の
-        畳みへ降りた場合だけ、その中の run_manual_compaction が先に 1 回
-        発火する。それでも出口の発火は重複ではない — 引き戻しの後に
+        末尾のアンカーの巻き戻し (:func:`sea.coverage_repair.run_tail_rewind`) が
+        窓の圧縮へ進んだ場合だけ、その中の run_manual_compaction が先に 1 回
+        発火する。それでも出口の発火は重複ではない — 巻き戻しの後に
         ``mark_covered_cold_windows`` が §15 の印を書くので、途中の capture は
         最終状態を写していない。
 
@@ -2969,8 +3146,8 @@ class SessionLifecycle:
         Returns:
             ``(status, 印を書けなかった行の数, head_rebuilt)``。判定の規約は
             :meth:`run_manual_compaction_checked` と同じ (weave section の
-            identity 比較。before は補修本体より前に撮る — 引き戻しが内側で
-            走らせる畳みの再構築も拾うため)。
+            identity 比較。before は修復本体より前に撮る — アンカーの巻き戻しが
+            内側で走らせる圧縮による再構築も拾うため)。
         """
         head_model = self._resolve_head_model_key(persona, None)
         persona_id = getattr(persona, "persona_id", None)
@@ -2991,24 +3168,25 @@ class SessionLifecycle:
         event_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
         cancellation_token: Optional[CancellationToken] = None,
     ) -> Tuple[str, int]:
-        """被覆補修 (arasuji_levels.md §16-2 機構5) — 手動入口の実体。
+        """要約漏れの修復 (coverage_repair, arasuji_levels.md §16-2 機構5) — 手動入口の実体。
 
-        「編纂対象なのに、どの一次あらすじの source でもなく、止め線 (温かい
-        anchor の最古位置) より古い」領域を、通常の編纂パイプライン
-        (:meth:`generate_chronicle` の全量計画 — W4 の plan_alignment) で
-        一次あらすじにする。止め線の絞りは generate_chronicle 側が行う
-        (見積もり API と同じ関数)。
+        「Chronicle 生成対象なのに、どの一次あらすじの source でもなく、境界位置
+        (キャッシュ有効期限内の anchor の最古位置) より古い」領域を、通常の
+        Chronicle 生成パイプライン (:meth:`generate_chronicle` の全量計画 —
+        W4 の plan_alignment) で一次あらすじにする。境界位置の絞り込みは
+        generate_chronicle 側が行う (見積もり API と同じ関数)。
 
-        補修は**提示から何も追い出さない** (被覆を足すだけ) — 退場も anchor
-        前進も伴わないので、退場の関所 (スルース) の対象外 (§16-2)。編纂済みは
-        processed_ids (source_ids 照会) で自動で飛ぶため冪等。
+        修復は**提示から何も追い出さない** (要約済み記録を足すだけ) — 古い会話の
+        圧縮 (eviction) も anchor 前進も伴わないので、圧縮時の検証処理
+        (Sluice 記憶抽出) の対象外 (§16-2)。Chronicle 生成済みは
+        processed_ids (source_ids 照会) で自動でスキップされるため再実行しても安全 (冪等)。
 
-        完了時、冷えた anchor 行の窓を覆うエントリへ §15 の印
+        完了時、期限切れの anchor 行の窓を覆うエントリへ §15 の印
         (:func:`sea.coverage_repair.mark_covered_cold_windows`) を書く —
         休眠モデルが目覚めても head のあらすじ枠と二重提示にならない。
-        印の失敗は補修の成否 (status) に畳み込まない (エントリは確定済みで、
-        印は次回の補修が冪等に追記し直せる) が、**数として返して可視化する**
-        (Codex レビュー 2026-08-31 — 黙って落とすと次回補修まで head との
+        印の失敗は修復の成否 (status) に含めない (エントリは確定済みで、
+        印は次回の修復で安全に再実行 (冪等) して追記し直せる) が、**数として返して可視化する**
+        (Codex レビュー 2026-08-31 — エラーを出さずに無視すると次回修復まで head との
         二重提示が続くことをユーザーが知れない)。
 
         Returns:
@@ -3016,20 +3194,20 @@ class SessionLifecycle:
             の status ("ok" / "failed" / "deferred")、または "disabled"
             (weave env OFF / persona トグル OFF — 手動入口の同意文は
             「あらすじにする」なので、無効の persona では何もしない)。
-            編纂が "ok" でも**末尾の引き戻しが完了しなかった場合は "failed"**
-            (下の白名簿を参照 — 編纂済みエントリは確定しているので、意味は
-            「全部は終わらなかった」)。
+            Chronicle 生成が "ok" でも**末尾のアンカーの巻き戻しが完了しなかった
+            場合は "failed"** (下の許可リスト (allowlist) を参照 — 生成済み
+            エントリは確定しているので、意味は「全部は終わらなかった」)。
             印の失敗数は status=="ok" のときだけ意味を持つ。行単位の失敗は
-            正確な数、印の工程ごと例外で落ちた場合は -1 (数不明の全滅)。
+            正確な数、印を付ける処理自体が例外で失敗した場合は -1 (件数不明の全失敗)。
         """
-        # 門はペルソナ設定だけ (env ENABLE_MEMORY_WEAVE_CONTEXT は 2026-09-01 撤去)。
+        # 事前チェックはペルソナ設定だけ (env ENABLE_MEMORY_WEAVE_CONTEXT は 2026-09-01 撤去)。
         if not self.is_chronicle_enabled_for_persona(persona):
             return ("disabled", 0)
         persona_id = getattr(persona, "persona_id", None)
         from sea.beat_gate import hold_beat
-        # Beat ロックで Metabolism / 手動整理と直列化する。補修は Beat (認知の
-        # 一巡) ではなく保守書き込みなので、関所 (pending flush) は通さず
-        # ロックだけ取る (remove_folds_referencing_entry と同じ型)。
+        # Beat ロックで Metabolism / 手動整理と排他制御（直列実行）する。修復は Beat
+        # (認知の一巡) ではなく保守書き込みなので、チェックポイント (pending flush)
+        # は通さずロックだけ取る (remove_folds_referencing_entry と同じ型)。
         mark_failures = 0
         with hold_beat(
             self.manager, persona_id, purpose="coverage_repair",
@@ -3041,25 +3219,25 @@ class SessionLifecycle:
                 cancellation_token=cancellation_token,
             )
             if status == "ok":
-                # 末尾の未被覆 run (後ろに隣人あらすじが居ない極小 run 群) は
-                # 編纂せず anchor を引き戻して提示窓へ戻す (arasuji_tiny_run_
-                # absorption 裁定 5 改訂 — LLM ゼロ。窓が上限を超えたら同関数が
-                # このジョブ内で即座に畳む)。
+                # 末尾の要約漏れ run (後ろに隣接するあらすじが居ない極小 run 群) は
+                # Chronicle 生成せず anchor を巻き戻して提示窓へ戻す (arasuji_tiny_run_
+                # absorption 設計決定 5 改訂 — LLM ゼロ。窓が上限を超えたら同関数が
+                # このジョブ内で即座に圧縮する)。
                 #
-                # 写像は**成功系の白名簿**で行う (Codex 十巡 N2)。成功と呼べる
-                # のは「やるべきことが全部終わった」か「意図した見送り」だけ:
-                #   none            — 帯が無かった (解決は成功している)
-                #   rewound         — 引き戻し完了 (畳みは不要だった)
-                #   rewound_folded  — 引き戻し + 畳みまで完了
-                #   skipped         — 行なし / 既に窓の中 / 位置不明 (見送り)
-                #   cas_rejected    — anchor が動いた (次回が再計画する見送り)
-                # それ以外は失敗側へ倒す — "failed" (帯の解決・計画の読み取り
-                # 失敗) と "rewound_fold_failed" (引き戻したが窓が上限超過の
+                # 写像は**成功系の許可リスト (allowlist)** で行う (Codex 十巡 N2)。
+                # 成功と呼べるのは「やるべきことが全部終わった」か「意図したスキップ」だけ:
+                #   none            — 末尾の未要約区間が無かった (解決は成功している)
+                #   rewound         — アンカーの巻き戻し完了 (圧縮は不要だった)
+                #   rewound_folded  — アンカーの巻き戻し + 圧縮まで完了
+                #   skipped         — 行なし / 既に窓の中 / 位置不明 (スキップ)
+                #   cas_rejected    — anchor が動いた (次回が再計画するスキップ)
+                # それ以外は失敗として扱う — "failed" (未要約区間の解決・計画の読み取り
+                # 失敗) と "rewound_fold_failed" (巻き戻したが窓が上限超過の
                 # まま) に加え、**未知の状態語も**失敗に写像する (状態語が
-                # 増えたときに黙って成功の顔で通る穴を作らない)。
-                # 編纂済みエントリは確定しているので、失敗表示の意味は「全部は
-                # 終わらなかった」の正直な申告 (裁定 6 — 再実行が必要なことが
-                # 誰にも分からない状態を作らない)。
+                # 増えたときにエラーを出さずに成功扱いとして通過する仕様の抜け漏れを作らない)。
+                # Chronicle 生成済みエントリは確定しているので、失敗表示の意味は
+                # 「全部は終わらなかった」の正確な報告 (設計決定 6 — 再実行が
+                # 必要なことが誰にも分からない状態を作らない)。
                 _rewind_ok = ("none", "rewound", "rewound_folded",
                               "skipped", "cas_rejected")
                 _rewind_failed = False
@@ -3095,17 +3273,17 @@ class SessionLifecycle:
                     )
                     mark_failures = -1  # 数不明の全滅
                 if _rewind_failed:
-                    # 引き戻しが完了しなかった — 帯の解決/計画が読めなかった
-                    # (M2) か、引き戻し後の畳みが未完 (N2)。印の再適用は上で
-                    # 済ませてある — 失敗として返し、ジョブ UI が再実行を促す。
-                    # 畳み未完の場合、再実行は畳みを再試行しない (帯はもう窓の
-                    # 中で未被覆ではない) — 窓は次の会話の非常畳み (§14-3) が
-                    # 回復する。失敗表示は「全部は終わらなかった」の申告。
+                    # アンカーの巻き戻しが完了しなかった — 末尾の未要約区間の解決/計画が
+                    # 読めなかった (M2) か、巻き戻し後の圧縮が未完 (N2)。印の再適用は
+                    # 上で済ませてある — 失敗として返し、ジョブ UI が再実行を促す。
+                    # 圧縮未完の場合、再実行は圧縮を再試行しない (対象区間はもう窓の
+                    # 中で要約漏れではない) — 窓は次の会話の返答前の緊急圧縮 (§14-3)
+                    # で回復する。失敗表示は「全部は終わらなかった」の報告。
                     status = "failed"
         return (status, mark_failures)
 
     # ------------------------------------------------------------------
-    # 冷えたウィンドウの保守 (arasuji_levels.md §14)
+    # キャッシュ期限切れウィンドウの保守 (arasuji_levels.md §14)
     # ------------------------------------------------------------------
 
     def maybe_run_emergency_precompaction(
@@ -3115,23 +3293,23 @@ class SessionLifecycle:
         event_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
         model_key: Optional[str] = None,
     ) -> str:
-        """会話応答より前の非常畳み (arasuji_levels.md §14-3)。
+        """会話応答より前の返答前の緊急圧縮 (arasuji_levels.md §14-3)。
 
-        原因を問わず「話しかけた時点で提示ウィンドウが高水位を既に超過している」
+        原因を問わず「話しかけた時点で提示ウィンドウが上限閾値を既に超過している」
         イレギュラーに対する回復措置。応答より先に通常の範囲規則 (残す量より
-        古い側) で畳み、model のコンテキスト上限超過による呼び出し失敗 (§12-10
-        極端形) の連鎖を断つ。機構1 (anchor 前進)・機構3 (先回り畳み) が働いて
-        いれば通常は発火しない。
+        古い側) で圧縮し、model のコンテキスト上限超過による呼び出し失敗 (§12-10
+        極端形) の連鎖を断つ。機構1 (anchor 前進)・機構3 (期限切れ時の事前圧縮)
+        が働いていれば通常は発火しない。
 
         ユーザーへは status イベントで**通知**する — 同意ダイアログではない
-        (回復措置に畳まない選択肢は無い。まはー裁定 2026-07-29)。Chronicle
-        無効の persona でも前進で救う (stop_when_disabled=False)。
+        (回復措置に圧縮しない選択肢は無い。まはーとの設計決定 2026-07-29)。
+        Chronicle 無効の persona でも前進で救う (stop_when_disabled=False)。
 
-        合計が上限を超えていても会話の行が残す量以下なら、畳めるものが無い
+        合計が上限を超えていても会話の行が残す量以下なら、圧縮できるものが無い
         (超過の主は知覚の供給)。その回は通知も session_anchor 行の立ち上げも
         run_metabolism もせず "skip" を返す (警告はペルソナごと 1 度)。ただし
-        引き返す前に提示の節約だけは試す — 縮めるものがあるときに限る
-        (:meth:`_handle_perception_over_budget`。LLM は呼ばない)。
+        引き返す前に提示の節約だけは試す — 知覚データの短縮や通知除外の
+        対象があるときに限る (:meth:`_handle_perception_over_budget`。LLM は呼ばない)。
 
         Returns:
             "skip" (条件外・超過なし・知覚の供給だけが予算超過) / run_metabolism の結果
@@ -3140,52 +3318,56 @@ class SessionLifecycle:
         model_key = str(model_key or getattr(persona, "model", "") or "") or None
         if not model_key:
             return "skip"
-        # RateLimitError 後の小休止 (sluice_coverage_gaps 第一段 C-1): 非常畳み
-        # も LLM (編纂・スルース) を伴うので、小休止中は見送る。
+        # RateLimitError 後のレート制限後のクールダウン (sluice_coverage_gaps 第一段 C-1):
+        # 返答前の緊急圧縮も LLM (Chronicle 生成・Sluice 記憶抽出) を伴うので、
+        # クールダウン中はスキップする。
         if self._metabolism_rate_limit_active(getattr(persona, "persona_id", None)):
             LOGGER.info(
                 "[metabolism] emergency pre-compaction skipped during "
                 "rate-limit cooldown (persona=%s)",
                 getattr(persona, "persona_id", None),
             )
-            # 小休止は LLM を伴う仕事だけを止める — 会話以外の縮みは LLM を
-            # 呼ばないので、縮めるものがあるときだけ走らせる (2026-09-10)。
-            self.reduce_presentation(persona, model_key)
+            # レート制限後のクールダウン中は LLM を伴う処理だけを止める — 会話以外の
+            # 知覚データ短縮 (reduce_presentation) は LLM を呼ばないので、
+            # 短縮対象があるときだけ走らせる (2026-09-10)。
+            # 返答直前の経路なので、有効な窓を同じ Pulse 内で失効させないよう before_reply=True。
+            self.reduce_presentation(persona, model_key, before_reply=True)
             return "skip"
         watermarks = self.get_metabolism_watermarks(persona, model_key)
         if watermarks is None or watermarks.high is None:
             return "skip"
         # 機構1 (§14-2) を先に適用した位置で測る — anchor 前進 (無料) で救える
-        # ケースに編纂 (有料) を撃たない。測るだけの段では前進を**永続化しない**
-        # (persist_advance=False): 上限以下 / 知覚だけの超過で何もしない回に
-        # 起点を書かない (f288f003 の Codex レビュー残 #1)。実際に畳む回だけ、
-        # 下で persist_advance=True の解決をやり直して前進を確定する。
+        # ケースに Chronicle 生成 (有料) を実行しない。測るだけの段では前進を
+        # **永続化しない** (persist_advance=False): 上限以下 / 知覚だけの超過で
+        # 何もしない回に起点を書かない (f288f003 の Codex レビュー残 #1)。実際に
+        # 圧縮する回だけ、下で persist_advance=True の解決をやり直して前進を確定する。
         anchor_id, resolution = self.resolve_metabolism_anchor(
             persona, model_key=model_key, persist_advance=False,
         )
         if not anchor_id:
             return "skip"  # ブートストラップ前 — 提示ウィンドウが未定義
         window = self.get_presented_window(persona, model_key, anchor_id)
-        # 非常畳みの目的は「巨大なコンテキストを送らない」ことそのものなので、
-        # 判定は必ず**実際に送る中身**で測る (2026-09-02 まはー裁定)。保存行だけ
-        # で測ると、知覚ブロックを足した実送信が model の上限を突き抜けていても
+        # 返答前の緊急圧縮の目的は「巨大なコンテキストを送らない」ことそのものなので、
+        # 判定は必ず**実際に送る中身**で測る (2026-09-02 まはーとの設計決定)。保存行
+        # だけで測ると、知覚ブロックを足した実送信が model の上限を突き抜けていても
         # 「上限以下」と読んで応答へ進み、この機構の存在意義が壊れる。
         current_chars = self.presented_chars(
             persona, window.presented, anchor_id, model_key=model_key,
         )
         if current_chars <= watermarks.high:
             return "skip"
-        # 合計は上限超えでも、会話の行が残す量以下なら退場計画は保護範囲で
-        # 埋まって空になる (残す量の主語は会話の行、2026-09-03 裁定)。超過の主は
-        # 知覚の供給であり、ここで通知を出し・行を立て・本体へ進んでも毎ターン
-        # 「整理しています」だけ出て何も畳めない (Codex 指摘 2026-09-03)。1 度
+        # 合計は上限超えでも、会話の行が残す量以下なら古い会話の圧縮 (eviction) 計画は
+        # 保護範囲で埋まって空になる (残す量の主語は会話の行、2026-09-03 設計決定)。
+        # 超過の主は知覚の供給であり、ここで通知を出し・行を立て・本体へ進んでも毎ターン
+        # 「整理しています」だけ出て何も圧縮できない (Codex 指摘 2026-09-03)。1 度
         # だけ警告して、通知・行の立ち上げ・run_metabolism のどれもせず引き返す。
         rows_chars = stored_message_chars(window.presented)
         if self._handle_perception_over_budget(
             persona, rows_chars, current_chars, watermarks, model_key,
+            before_reply=True,
         ):
             return "skip"
-        # ここから先は実際に畳む — 機構1 の前進をこの時点で永続化する (上の
+        # ここから先は実際に圧縮する — 機構1 の前進をこの時点で永続化する (上の
         # 解決は読みだけ)。位置が測った時と違えば (並走の書き込み) その位置で
         # 窓を撮り直す。本体はロック内でさらに撮り直すので、ここは起点の確定が目的。
         persisted_anchor, resolution = self.resolve_metabolism_anchor(
@@ -3213,31 +3395,33 @@ class SessionLifecycle:
                 LOGGER.debug(
                     "[metabolism] emergency notice emit failed", exc_info=True,
                 )
-        # 自行がまだ無い model (最前線 / 借用から始まる初回) は、畳みの適用先と
-        # なる session_anchor 行を先に立てる — 本体はロック内で行の anchor から
-        # 提示ウィンドウを撮り直すため、行が無いと空振りする。温度は書かない。
+        # 自行がまだ無い model (未要約の先頭位置 (frontier) / 借用から始まる初回) は、
+        # 圧縮の適用先となる session_anchor 行を先に立てる — 本体はロック内で行の
+        # anchor から提示ウィンドウを撮り直すため、行が無いと対象なし (no-op) になる。
+        # キャッシュ状態は書かない。
         if persona_id and resolution in ("frontier", "other"):
             # 厳格に読む — 読み失敗を「行なし」と見て upsert すると既存の行を
-            # 上書きで消す (七巡目の掃討)。例外は呼び出し側が記録して見送る。
+            # 上書きで消す (七巡目の修正)。例外は呼び出し側が記録して見送る。
             entry = self.load_anchor_entry_strict(persona_id, model_key)
             if not entry or not entry.get("anchor_id"):
                 self.upsert_anchor_entry(persona_id, model_key, {
                     "anchor_id": anchor_id,
-                    # 「十分に過去」= 確実に冷えている温度で立てる
-                    "updated_at": (datetime.now() - timedelta(days=3650)).isoformat(),
+                    # 「十分に過去」= 確実に期限切れ (失効) 扱いのキャッシュ時刻で立てる
+                    "updated_at": _cold_updated_at().isoformat(),
                 })
-        # close_undersized_tail: U 判定が材料字数になった (2026-08-29 裁定) ため、
-        # 「生は巨大だが材料が薄い」期間では通常計画が fold を閉じられず、高水位
+        # close_undersized_tail: U 判定が材料字数になった (2026-08-29 設計決定) ため、
+        # 「生は巨大だが材料が薄い」期間では通常計画が fold を閉じられず、上限閾値
         # 超過が続く。回復措置であるここに限り、材料 U 未満の端数でも閉じて前進を
         # 保証する (小粒のあらすじは最後の手段としてのみ許す)。
         return self.run_metabolism(
             persona, building_id, window, watermarks, event_callback,
             model_key=model_key, chronicle_force=True,
             close_undersized_tail=True,
+            before_reply=True,
         )
 
     # ------------------------------------------------------------------
-    # 読み戻し (arasuji_levels.md §15)
+    # 履歴の復元 (window_refill) (arasuji_levels.md §15)
     # ------------------------------------------------------------------
 
     def maybe_run_window_refill(
@@ -3246,41 +3430,41 @@ class SessionLifecycle:
         building_id: str,
         model_key: Optional[str] = None,
     ) -> str:
-        """Pulse の応答より前の読み戻し (arasuji_levels.md §15) — 非常畳みの対称。
+        """Pulse の応答より前の履歴の復元 (window_refill, arasuji_levels.md §15) — 返答前の緊急圧縮と対になる処理。
 
         Pulse が始まった時点で窓の会話文が目標量 (watermarks.target) を
-        下回っていたら、応答より先に畳んだあらすじを新しい順に開き直して
-        目標量まで充填する。全種の Pulse で走る (2026-09-05 まはー裁定 —
+        下回っていたら、応答より先に圧縮したあらすじを新しい順に展開し直して
+        目標量まで充填する。全種の Pulse で走る (2026-09-05 まはーとの設計決定 —
         自律→会話と連続したとき、自律側で窓が手当てされないと会話側で窓が
-        変わり、キャッシュヒットしなくなる)。水位引き上げ後の既存ペルソナと、
-        旧水位でほぼ全編纂済みのままアップデートしたペルソナ (生ログほぼ無しで
-        新バージョンの会話が始まる) の救済経路でもある。
+        変わり、キャッシュヒットしなくなる)。閾値 (watermarks) 引き上げ後の既存ペルソナと、
+        旧閾値でほぼ全て Chronicle 生成済みのままアップデートしたペルソナ (生ログ
+        ほぼ無しで新バージョンの会話が始まる) の救済経路でもある。
 
-        帳簿の付け替えだけで LLM は呼ばない。ユーザーへの通知もしない —
-        §14-3 の注意書きの対象は「削る」側で、開き直しに失うものは無い。
+        DB 記録の更新だけで LLM は呼ばない。ユーザーへの通知もしない —
+        §14-3 の注意書きの対象は「削る」側で、履歴の復元に失うものは無い。
 
         Returns:
-            "skip" (条件外・不足なし・開けるあらすじなし・競合で見送り) /
-            "ok" (開き直した)
+            "skip" (条件外・不足なし・開けるあらすじなし・競合でスキップ) /
+            "ok" (復元した)
         """
         model_key = str(model_key or getattr(persona, "model", "") or "") or None
         if not model_key:
             return "skip"
-        # 水位ゲートは resolve より**前** — 水位が定義できない model では
-        # 読み戻しの適用可否を判定できないので、resolve の副作用 (§14-2 前進の
-        # 永続化) も起こさず引き返す (Codex 指摘 2026-07-30: 切り出しで順序が
-        # 逆転し、no-op のはずの経路が anchor を書いていた)。
+        # 閾値 (watermarks) チェックは resolve より**前** — 閾値が定義できない model では
+        # 履歴の復元 (window_refill) の適用可否を判定できないので、resolve の副作用
+        # (§14-2 前進の永続化) も起こさず引き返す (Codex 指摘 2026-07-30: 切り出しで
+        # 順序が逆転し、no-op のはずの経路が anchor を書いていた)。
         watermarks = self.get_metabolism_watermarks(persona, model_key)
         if watermarks is None:
             return "skip"
-        # 機構1 (§14-2) を先に適用した位置から測る — 冷えた行はまず最前線へ
-        # 正規化し、そこから残す量まで引き戻す (前進と読み戻しの主導権を
-        # 混ぜない)。
-        # 読み戻しは行 (起点 + 圧縮区間) を**書く**経路なので、起点の解決と器の
-        # 読みは厳格 (七巡目の掃討): 縮退した読み (行の読み失敗 → 行なし、壊れた
+        # 機構1 (§14-2) を先に適用した位置から測る — 期限切れの行はまず未要約の先頭位置
+        # (frontier) へ正規化し、そこから残す量まで巻き戻す (前進と履歴の復元
+        # (window_refill) の主導権を混ぜない)。
+        # 履歴の復元は行 (起点 + 圧縮区間) を**書く**経路なので、起点の解決と保存先
+        # (SAIMemory) の読み取りは厳格 (七巡目の修正): 縮退した読み (行の読み失敗 → 行なし、壊れた
         # 記録 → 空) の上に書くと、既存の区間や起点を消す。例外は呼び出し側
-        # (run_meta_user) が記録して床へ進み、床が "unmet" を裁く。器が absent
-        # (従来のメモリ上の履歴) の挙動は従来のまま。
+        # (run_meta_user) が記録して最低限残す会話量 (window_floor) の処理へ進み、
+        # そこで "unmet" と判定する。保存先 (SAIMemory) が absent (従来のメモリ上の履歴) の挙動は従来のまま。
         anchor_id, resolution = self.resolve_metabolism_anchor(
             persona, model_key=model_key, strict=True,
         )
@@ -3296,15 +3480,15 @@ class SessionLifecycle:
         if plan is None:
             return "skip"
 
-        # 自行がまだ無い model (最前線 / 借用から始まる初回) は書き込み先の
-        # 行を先に立てる (§14-3 と同じ)。温度は「確実に冷えている」で立て、
-        # 温度の主張は下の _write_refill に一本化する。読みは厳格 (上と同じ理由)。
+        # 自行がまだ無い model (未要約の先頭位置 (frontier) / 借用から始まる初回) は
+        # 書き込み先の行を先に立てる (§14-3 と同じ)。キャッシュ状態は「確実に期限切れ (失効)」
+        # で立て、キャッシュ状態の更新は下の _write_refill に一本化する。読みは厳格 (上と同じ理由)。
         if resolution in ("frontier", "other"):
             entry = self.load_anchor_entry_strict(persona_id, model_key)
             if not entry or not entry.get("anchor_id"):
                 self.upsert_anchor_entry(persona_id, model_key, {
                     "anchor_id": anchor_id,
-                    "updated_at": (datetime.now() - timedelta(days=3650)).isoformat(),
+                    "updated_at": _cold_updated_at().isoformat(),
                 })
 
         if not self._write_refill(
@@ -3331,15 +3515,15 @@ class SessionLifecycle:
     def _recapture_head_after_refill(
         self, persona, persona_id: str, model_key: str, reason: str,
     ) -> bool:
-        """読み戻し / 最終防衛ラインの書き込み後の head 再 capture。
+        """履歴の復元 (window_refill) / 最終防衛ラインの書き込み後の head 再 capture。
 
-        退場の step 4 と同じ節目扱い。head のあらすじ枠の除外名簿は capture
-        済み snapshot に凍っているため、ここで再 capture しないと「生に開いた
-        範囲のあらすじが head に残ったまま」の二重提示が本番でも起こる (Codex
-        指摘 2026-07-30 — head は節目キャッシュ)。失敗は 1 回だけ即時再試行し、
-        それでも駄目なら明示 WARNING で進む — 帳簿 (窓) は正しく、head の
-        一時的な重複表示のために成功するはずの応答を潰さない (§14-3 fail-open
-        と同じ裁定。残余は intent §15-4)。
+        古い会話の圧縮 (eviction) の step 4 と同じ節目扱い。head のあらすじ枠の
+        除外リストは capture 済み snapshot に固定されているため、ここで再 capture
+        しないと「生に開いた範囲のあらすじが head に残ったまま」の二重提示が本番でも
+        起こる (Codex 指摘 2026-07-30 — head は節目キャッシュ)。失敗は 1 回だけ
+        即時再試行し、それでも駄目なら明示 WARNING で進む — DB 記録 (窓) は正しく、
+        head の一時的な重複表示のために成功するはずの応答を潰さない (§14-3
+        fail-open と同じ設計決定。残余は intent §15-4)。
 
         Returns:
             weave が組み直されたと確認できたら True。
@@ -3362,7 +3546,7 @@ class SessionLifecycle:
             # dispatch 成功でも weave が作り直された保証は無い — capture_all は
             # section の capture 例外で**既存オブジェクトを使い回す**
             # (stale-but-real)。使い回しなら identity が変わらないので、旧
-            # 除外名簿の weave が残ったこと (= 二重提示の継続) を検出できる
+            # 除外リストの weave が残ったこと (= 二重提示の継続) を検出できる
             # (Codex 指摘 2026-07-30)。weave が元々無い環境 (head 未初期化 /
             # weave 無効) は残りようが無いので成功扱い。
             after_weave = self._head_weave_snapshot(persona_id, model_key)
@@ -3400,16 +3584,16 @@ class SessionLifecycle:
 
         不変条件 (docs/issues/window_floor_and_refill_redesign.md): **ペルソナは、
         窓の会話が残す量を下回った状態で発話しない — 埋める材料 (起点より古い
-        会話) があるかぎり。** 非常畳み → 読み戻し (§15) の直後、全 pulse_type
-        で :meth:`~sea.runtime.SEARuntime.run_meta_user` が呼ぶ。読み戻しが
-        (段の壊れ・覆うあらすじの欠け・その他どんな理由でも) 埋め切れなかった
-        ときに、あらすじの段に関係なく起点より古い会話を不足分だけ生で読み足す。
-        ここが発火する = 上流 (読み戻し) の失敗の印なので WARNING を出し、
+        会話) があるかぎり。** 返答前の緊急圧縮 → 履歴の復元 (window_refill, §15)
+        の直後、全 pulse_type で :meth:`~sea.runtime.SEARuntime.run_meta_user` が呼ぶ。
+        履歴の復元が (段の壊れ・覆うあらすじの欠け・その他どんな理由でも) 埋め切れ
+        なかったときに、あらすじの段に関係なく起点より古い会話を不足分だけ生で
+        読み足す。ここが発火する = 上流 (履歴の復元) の失敗の印なので WARNING を出し、
         context-status の ``window_floor_applied_at`` に時刻を残す。
 
         手順 (:meth:`_apply_window_floor_once`):
 
-        1. 水位が無ければ skip。起点は :meth:`resolve_metabolism_anchor` で
+        1. 閾値 (watermarks) が無ければ skip。起点は :meth:`resolve_metabolism_anchor` で
            通常どおり解決し (§14-2 の前進を済ませた位置)、窓を撮る。
         2. 窓の**保存行**の字数 (:func:`~sea.eviction_plan.stored_message_chars`、
            知覚は数えない) が残す量以上なら skip。
@@ -3418,11 +3602,11 @@ class SessionLifecycle:
            読む。材料が無ければ skip。
         4. 新しい起点 = 読み足した最古の行。読み足した範囲を覆う一次あらすじが
            あれば、その範囲を ``presented_raw=True`` の圧縮区間として記録する
-           (head の除外名簿に載せて二重提示を防ぐ)。覆うものが無い範囲は記録
+           (head の除外リストに載せて二重提示を防ぐ)。覆うものが無い範囲は記録
            なし (生のまま)。窓に既にある圧縮区間で読み足した範囲にかかるものは
            ``presented_raw=True`` にする。
-        5. 書き込みは読み戻しと同じ CAS (:meth:`_write_refill`)。head の
-           再 capture も読み戻しと同じ。
+        5. 書き込みは履歴の復元と同じ CAS (:meth:`_write_refill`)。head の
+           再 capture も履歴の復元と同じ。
 
         書けなかった (CAS 不一致 / DB 失敗) ときは、新しい起点から**一度だけ**
         計画し直す — 別入口が起点を動かした直後なら、その窓は既に足りている
@@ -3432,10 +3616,10 @@ class SessionLifecycle:
             "skip" (条件外・不足なし・材料なし・SAIMemory absent = 従来のメモリ上
             の履歴 — 正常) / "ok" (読み足した) /
             "unmet" (例外・書き込み失敗で不変条件を満たせなかった。履歴の読み
-            失敗も含む — 読みは厳格モードで、読めなかったことを「材料なし」に
-            潰さない)。呼び出し側 (run_meta_user) は "unmet" で
+            失敗も含む — 読みは厳格モードで、読めなかったことを「材料なし」と
+            同一視しない)。呼び出し側 (run_meta_user) は "unmet" で
             :class:`~sea.runtime_context.WindowFloorUnmetError` を送出して発話を
-            見送る — 不変条件が発話より優先 (Codex 一巡目 #1 / 二巡目 #1)。
+            スキップする — 不変条件が発話より優先 (Codex 一巡目 #1 / 二巡目 #1)。
         """
         model_key = str(model_key or getattr(persona, "model", "") or "") or None
         if not model_key:
@@ -3465,11 +3649,11 @@ class SessionLifecycle:
         self, persona, model_key: str, watermarks: Watermarks,
     ) -> str:
         """最終防衛ラインの計画と書き込み 1 回分 ("skip" / "ok" / "write_failed")。"""
-        # 床の保証は**永続の器 (SAIMemory)** に対して定義する。器が absent
-        # (adapter なし / 設定で無効 = 従来のメモリ上の履歴) なら床は見送る —
-        # メモリ上の写しは line_role / scope の絞りを持たず行の勘定が合わない
-        # ので、写しに対して保証を作らない (Codex 六巡目 #3)。読み戻し・非常
-        # 畳みの absent 時の挙動は従来のまま。
+        # 最低限残す会話量 (window_floor) の保証は**永続保存先 (SAIMemory)** に対して
+        # 定義する。保存先が absent (adapter なし / 設定で無効 = 従来のメモリ上の履歴) なら
+        # この下限保証はスキップする — メモリ上の写しは line_role / scope のフィルタを
+        # 持たず行の勘定が合わないので、写しに対して保証を作らない (Codex 六巡目 #3)。
+        # 履歴の復元 (window_refill)・返答前の緊急圧縮の absent 時の挙動は従来のまま。
         from persona.history_manager import memory_store_state
         if memory_store_state(getattr(persona, "sai_memory", None)) == "absent":
             pid = str(getattr(persona, "persona_id", "?"))
@@ -3490,8 +3674,8 @@ class SessionLifecycle:
         persona_id = getattr(persona, "persona_id", None)
         history_mgr = getattr(persona, "history_manager", None)
         if not persona_id or history_mgr is None:
-            # 器は在る (absent なら上で skip 済み) のに履歴の読み手や persona_id
-            # が無い = 組み立ての欠陥。skip すると器を検証しないまま喋る
+            # 保存先 (SAIMemory) は存在する (absent なら上で skip 済み) のに履歴の読み手や persona_id
+            # が無い = 組み立ての欠陥。skip すると保存先を検証しないまま喋る
             # (Codex 七巡目 #2)。
             raise RuntimeError(
                 "window floor cannot run: the memory store is present but the "
@@ -3510,11 +3694,11 @@ class SessionLifecycle:
             return "skip"
         folds = list(window.folds)
 
-        # 起点をまたぐ圧縮区間 (読み戻しの前段と同じ規則) は、まずその最古の行
-        # まで**丸ごと**読み足す。不足分だけ読むと区間の左端に届かないことが
+        # 起点をまたぐ圧縮区間 (履歴の復元 (window_refill) の前段と同じ規則) は、まず
+        # その最古の行まで**丸ごと**読み足す。不足分だけ読むと区間の左端に届かないことが
         # あり、区間が新しい起点をまたいだまま digest 提示に倒れて (apply_folds
         # は部分生存の印を尊重しない) 行が残す量に届かない。最終防衛ラインは
-        # 読み戻しがまたぎを処理したことに依存しない。
+        # 履歴の復元がまたぎを処理したことに依存しない。
         raw_ids = set(window.raw_ids)
         straddling = [
             f for f in folds if any(mid not in raw_ids for mid in f.message_ids)
@@ -3568,15 +3752,15 @@ class SessionLifecycle:
                 fold.presented_raw = True
         new_folds = self._floor_coverage_folds(persona, before, window, folds)
 
-        # 自行がまだ無い model は書き込み先の行を先に立てる (読み戻しと同じ)。
+        # 自行がまだ無い model は書き込み先の行を先に立てる (履歴の復元と同じ)。
         if resolution in ("frontier", "other"):
             # 厳格に読む — 読み失敗を「行なし」と見て upsert すると、既存の行の
-            # 起点と圧縮区間を上書きで消す (七巡目の掃討)。
+            # 起点と圧縮区間を上書きで消す (七巡目の修正)。
             entry = self.load_anchor_entry_strict(persona_id, model_key)
             if not entry or not entry.get("anchor_id"):
                 self.upsert_anchor_entry(persona_id, model_key, {
                     "anchor_id": anchor_id,
-                    "updated_at": (datetime.now() - timedelta(days=3650)).isoformat(),
+                    "updated_at": _cold_updated_at().isoformat(),
                 })
         if not self._write_refill(
             persona_id, model_key, anchor_id, new_anchor_id, new_folds + folds,
@@ -3610,13 +3794,14 @@ class SessionLifecycle:
         """読み足した範囲を覆う一次あらすじを ``presented_raw`` の圧縮区間にする。
 
         印にするのは **source が全部 (読み足した範囲 ∪ 窓) に収まるエントリ
-        だけ** (§16-2 の冷えた窓への印と同じ規律) — 新しい起点をまたぐ
+        だけ** (§16-2 のキャッシュ期限切れの窓への印と同じ規律) — 新しい起点をまたぐ
         エントリに印を書くと、apply_folds が部分生存の区間を digest 提示に
-        倒し、生で読み足したはずの行が縮む。跨ぐエントリは見送り、head との
+        倒し、生で読み足したはずの行が縮む。跨ぐエントリはスキップし、head との
         部分的な二重提示を残余として受容する。既存の圧縮区間が持つエントリと、
         既存区間の行に触れるエントリも扱わない (同じ行が二つの区間に属すると
-        印戻し後に digest が二重になる)。source を共有する・位置が重なる
-        エントリは一枚の区間に束ねる (読み戻しの併合と同じ理由)。
+        要約表示への再圧縮 (_refold_raw_view_folds) 後に digest が二重になる)。
+        source を共有する・位置が重なるエントリは一枚の区間に統合する
+        (履歴の復元 (window_refill) の併合と同じ理由)。
         """
         from sea.session_window import FoldedRange
 
@@ -3624,9 +3809,9 @@ class SessionLifecycle:
         if not adapter or not adapter.is_ready():
             return []
         before_ids = [str(m.get("id")) for m in before]
-        # 照会の失敗は握らない — 床は厳格経路で、失敗は書く前に "unmet" で止める
-        # (空の記録で進むと、覆うあらすじが head に残ったまま生の行と二重になる。
-        # Codex 八巡目 #2)。
+        # 照会の失敗は握らない — 最低限残す会話量 (window_floor) は厳格経路で、
+        # 失敗は書く前に "unmet" で止める (空の記録で進むと、覆うあらすじが head に
+        # 残ったまま生の行と二重になる。Codex 八巡目 #2)。
         from sai_memory.arasuji.storage import get_entries_covering_messages
         entries = get_entries_covering_messages(adapter.conn, before_ids)
         if not entries:
@@ -3688,12 +3873,12 @@ class SessionLifecycle:
         self, persona, model_key: Optional[str] = None,
         *, raise_on_error: bool = False,
     ) -> Optional[Dict[str, Any]]:
-        """§15 読み戻し後の提示を**読みだけ**で組む (context preview 用)。
+        """§15 履歴の復元 (window_refill) 後の提示を**読みだけ**で組む (context preview 用)。
 
-        実際の読み戻しは次の Pulse の応答前に走るため、プレビューが素の
+        実際の履歴の復元は次の Pulse の応答前に走るため、プレビューが素の
         窓を見せると「話しかけた時に実際に見える窓」より薄い嘘になる。§14-2
-        の preview (persist_advance=False) と同じ型 — 内容は本番の読み戻しと
-        同じ計算 (最終検算まで)、行は一切触らない (§14-6-5)。
+        の preview (persist_advance=False) と同じ型 — 内容は本番の履歴の復元と
+        同じ計算 (最終検証まで)、行は一切触らない (§14-6-5)。
 
         ``raise_on_error=True`` は組み立て失敗を例外で伝える (既定は WARNING +
         None へ縮退 = 会話プレビューの fail-open)。None が「適用なし (正常)」と
@@ -3702,15 +3887,15 @@ class SessionLifecycle:
         (Codex 指摘 2026-07-30。get_memory_weave_context の raise_on_error と同じ型)。
 
         Returns:
-            読み戻しが適用されない状況 (不足なし・開ける区間なし等) は None —
+            履歴の復元が適用されない状況 (不足なし・開ける区間なし等) は None —
             呼び出し側は従来どおり素の窓を組む。適用されるなら::
 
                 {
-                    "presented": 読み戻し後の提示メッセージ列,
-                    "new_anchor_id": 引き戻し後の窓の始点,
-                    "fold_entry_ids": 読み戻し後の圧縮区間が持つ全あらすじ id
-                        (head のあらすじ枠の除外名簿 — プレビュー側が weave を
-                         この名簿で組み直すのに使う),
+                    "presented": 履歴の復元後の提示メッセージ列,
+                    "new_anchor_id": アンカーの巻き戻し後の窓の始点,
+                    "fold_entry_ids": 履歴の復元後の圧縮区間が持つ全あらすじ id
+                        (head のあらすじ枠の除外リスト — プレビュー側が weave を
+                         このリストで組み直すのに使う),
                 }
         """
         model_key = str(model_key or getattr(persona, "model", "") or "") or None
@@ -3721,8 +3906,8 @@ class SessionLifecycle:
             if watermarks is None:
                 return None
             # raise_on_error は起点の解決と窓の読みにも貫通させる (strict) —
-            # 壊れた器を「読み戻しの適用なし (正常)」として context-status に
-            # 見せない (Codex 六巡目 #4)。行は書かない (persist_advance=False)。
+            # 壊れた保存先を「履歴の復元 (window_refill) の適用なし (正常)」として
+            # context-status に見せない (Codex 六巡目 #4)。行は書かない (persist_advance=False)。
             anchor_id, _resolution = self.resolve_metabolism_anchor(
                 persona, model_key=model_key, persist_advance=False,
                 strict=raise_on_error,
@@ -3761,26 +3946,26 @@ class SessionLifecycle:
         raise_on_error: bool = False,
         strict: bool = False,
     ) -> Optional[Dict[str, Any]]:
-        """§15 読み戻しの計画 (読みだけ — 行は触らない)。
+        """§15 履歴の復元 (window_refill) の計画 (読みだけ — 行は触らない)。
 
         :meth:`maybe_run_window_refill` (実書き込み) と
-        :meth:`preview_refilled_history` (プレビュー) の共通部。開き直しの印は
+        :meth:`preview_refilled_history` (プレビュー) の共通部。復元の印は
         リクエストローカルな fold オブジェクトに付けるだけで、永続化は
         呼び出し側の :meth:`_write_refill` が行う。
 
-        段取り (2026-09-05 まはー裁定 —
+        段取り (2026-09-05 まはーとの設計決定 —
         docs/issues/refill_reads_by_budget_instead_of_arasuji_unit.md §裁定の確定):
 
         0. 不足判定は**会話文** (:func:`~sea.eviction_plan.stored_message_chars`)
            vs 目標量 (``watermarks.target``)。目標量以上なら何もしない。
         1. 開ける対象 = 窓の中で digest 表示中の圧縮区間 (起点をまたぐものを
-           含む) + 起点より古い側の一次あらすじ + 起点の直前に並ぶ生の未編纂の
-           行。**丸ごと開く単位があるのはあらすじに覆われた圧縮区間だけ**
-           (2026-09-08 まはー裁定 — sluice_coverage_gaps 追加の決定 2)。生の
-           未編纂の行は後ろ (新しい側) から必要な分 (残す量) まで読んだら
-           終わり — 塊として一括で開かない。圧縮区間は従来どおり新しい順に
-           一つずつ丸ごと開く (区間に「読む範囲を字数で切る予算」は無い)。
-           「開く」の中身は場所で違うが、それは実装の都合であって判断には
+           含む) + 起点より古い側の一次あらすじ + 起点の直前に並ぶ生の
+           Chronicle 未生成の行。**丸ごと開く単位があるのはあらすじに覆われた
+           圧縮区間だけ** (2026-09-08 まはーとの設計決定 — sluice_coverage_gaps
+           追加の決定 2)。生の Chronicle 未生成の行は後ろ (新しい側) から必要な分
+           (残す量) まで読んだら終わり — 塊として一括で開かない。圧縮区間は
+           従来どおり新しい順に一つずつ丸ごと開く (区間に「読む範囲を字数で切る予算」
+           は無い)。「開く」の中身は場所で違うが、それは実装の都合であって判断には
            使わない:
 
            - 窓に収まる区間: ``presented_raw`` の印を付けるだけ。
@@ -3788,7 +3973,7 @@ class SessionLifecycle:
            - 古い側のあらすじ: **あらすじを先に選んでから、その材料の行を読む**
              (字数分読んでから覆いを探す旧設計の逆)。材料の最古の読める行から
              起点までを読み、範囲に材料を持つ全あらすじを一枚の圧縮区間に
-             束ねて開く — 同じ行が二つの区間に属すると digest が二重提示になる。
+             統合して開く — 同じ行が二つの区間に属すると digest が二重提示になる。
 
            材料に読めない行があるあらすじでも止まらない — 読めない行は飛ばし、
            読める行を全部生で戻して開く。
@@ -3796,39 +3981,40 @@ class SessionLifecycle:
            目標量の**超過は問題ない** (目標量は下限であって上限ではない)。
         3. 仕上げに一度だけ、実際に送る合計 (知覚込み) を上限
            (``watermarks.high``) と比べ、超えていたら WARNING を出す — 開いた
-           結果は保つ (開いたものを外し直す検算は無い。足りないから開いて
-           いるのだから原理的に不要。超過の始末は次の Pulse の非常畳みの仕事)。
+           結果は保つ (開いたものを外し直す再検証は無い。足りないから開いて
+           いるのだから原理的に不要。超過の始末は次の Pulse の返答前の緊急圧縮で
+           対処する)。
 
-        ``raise_on_error`` は仕上げの検算の知覚一覧の取得まで貫通させる — 厳格
+        ``raise_on_error`` は仕上げの検証での知覚一覧の取得まで貫通させる — 厳格
         モード (context-status) の途中の読み出しだけが fail-open だと、知覚
-        ゼロで測った検算が measurement_failed なしで返る。``raise_on_error`` は
-        器の読み (窓・履歴・あらすじの照会) も厳格にする (読み失敗と「材料
-        なし」を区別する)。``strict`` は器の読みだけを厳格にする (本走行の
-        読み戻し用 — 知覚は既定のまま fail-open)。
+        ゼロで測った検証結果が measurement_failed なしで返る。``raise_on_error`` は
+        保存先の読み取り (窓・履歴・あらすじの照会) も厳格にする (読み失敗と「材料
+        なし」を区別する)。``strict`` は保存先の読み取りだけを厳格にする (本走行の
+        履歴の復元用 — 知覚は既定のまま fail-open)。
 
         Returns:
-            適用できる読み戻しが無ければ None。あれば::
+            適用できる履歴の復元が無ければ None。あれば::
 
                 {
-                    "new_anchor_id": 引き戻し先 (引き戻し無しなら現 anchor),
+                    "new_anchor_id": アンカーの巻き戻し先 (巻き戻し無しなら現 anchor),
                     "folds": 書き込むべき圧縮区間の全リスト,
                     "presented": 開いた後の提示メッセージ列 (知覚なし),
                     "current_chars" / "final_chars": 会話文の字数 (前後),
                     "final_total_chars": 実際に送る合計 (知覚込み),
-                    "target" / "high": 水位,
+                    "target" / "high": 閾値 (watermarks),
                     "opened_in_window" / "opened_straddling" / "opened_older" /
                     "restored_messages": 記録用,
                 }
         """
-        # 器の読みの厳格さ: context-status の厳格モード (raise_on_error) と
-        # 本走行 (strict) のどちらでも、壊れた器を薄い窓と見なして「適用なし」
+        # 保存先の読み取りの厳格さ: context-status の厳格モード (raise_on_error) と
+        # 本走行 (strict) のどちらでも、壊れた保存先を薄い窓と見なして「適用なし」
         # と返したり、縮退した読みの上に書いたりしない (Codex 六巡目 #4 / 七巡目)。
         store_strict = bool(strict or raise_on_error)
         window = self.get_presented_window(
             persona, model_key, anchor_id, strict=store_strict,
         )
         persona_id = getattr(persona, "persona_id", None)
-        # 物差しは**会話文だけ** vs 目標量 (2026-09-03 まはー裁定: 残す量の
+        # 物差しは**会話文だけ** vs 目標量 (2026-09-03 まはーとの設計決定: 残す量の
         # 主語は会話の行。上限の主語 = 合計とは別)。巨大な部屋の様子や
         # スペル結果が乗った窓でも、会話が痩せていれば埋め戻す
         # (docs/issues/protection_quota_consumed_by_perception_blocks.md)。
@@ -3909,7 +4095,7 @@ class SessionLifecycle:
             if len(readable) < len(fold.message_ids):
                 # 読めない行は区間の行から外す — 残したままだと apply_folds が
                 # 部分生存の区間と見て digest 提示に倒し、開いたはずの行が縮む。
-                # あらすじ id は残す (head の除外名簿・再畳みの再利用は無傷)。
+                # あらすじ id は残す (head の除外リスト・再圧縮の再利用は無傷)。
                 LOGGER.info(
                     "[metabolism] refill: %d of %d row(s) of a straddling "
                     "range are not readable; opening the readable rows only "
@@ -3925,14 +4111,14 @@ class SessionLifecycle:
         # --- 1b. 起点より古い側を、新しい順に開く。
         #
         # 丸ごと開く単位があるのは**あらすじに覆われた圧縮区間だけ** (2026-09-08
-        # まはー裁定 — docs/intent/sluice_coverage_gaps.md 追加の決定 2)。起点の
-        # 直前にあらすじに覆われていない生の未編纂の行が並んでいるときは、
-        # 後ろ (新しい側) から必要な分 (残す量) まで読んだら終わり — 塊として
+        # まはーとの設計決定 — docs/intent/sluice_coverage_gaps.md 追加の決定 2)。
+        # 起点の直前にあらすじに覆われていない生の Chronicle 未生成の行が並んでいる
+        # ときは、後ろ (新しい側) から必要な分 (残す量) まで読んだら終わり — 塊として
         # 一括で開かない。旧実装は「選んだあらすじの材料の最古の行から起点まで」
-        # を一息に読んだため、あらすじと起点の間に溜まった未編纂 (v0.2 からの
-        # 更新直後は数千通) が丸ごと窓に開かれた (稟乃さんの実機で 212 万字)。
-        # 読み切れなかった未編纂が窓の外に残るのは設計どおり — Chronicle 補修の
-        # バナーが件数を出す (§16-1 の例外の記帳)。
+        # を一息に読んだため、あらすじと起点の間に溜まった Chronicle 未生成行
+        # (v0.2 からの更新直後は数千通) が丸ごと窓に開かれた (稟乃さんの実機で
+        # 212 万字)。読み切れなかった Chronicle 未生成行が窓の外に残るのは設計どおり —
+        # Chronicle 修復のバナーが件数を出す (§16-1 の例外の記録)。
         skipped_entry_ids: Set[str] = set()
         opened_raw_tail = 0
         while rows_chars < watermarks.target:
@@ -4074,9 +4260,9 @@ class SessionLifecycle:
                 stop_reason,
             )
 
-        # 3. 仕上げの検算は一度だけ: 実際に送る合計 (知覚込み) を上限と比べ、
-        # 超えていても開いた結果は保つ (2026-09-05 裁定 — 記憶を開き直さない
-        # くらいなら超過を受け入れる。始末は次の Pulse の非常畳みの仕事)。
+        # 3. 仕上げの検証は一度だけ: 実際に送る合計 (知覚込み) を上限と比べ、
+        # 超えていても開いた結果は保つ (2026-09-05 設計決定 — 記憶を復元しない
+        # くらいなら超過を受け入れる。始末は次の Pulse の返答前の緊急圧縮で対処する)。
         final_total = self.presented_chars(
             persona, presented, base_anchor_id, raise_on_error=raise_on_error,
             model_key=model_key,
@@ -4113,20 +4299,21 @@ class SessionLifecycle:
         known_ids: Set[str],
         raise_on_error: bool = False,
     ) -> List[Dict[str, Any]]:
-        """起点の直前に並ぶ「あらすじに覆われていない生の未編纂の行」を、
+        """起点の直前に並ぶ「あらすじに覆われていない生の Chronicle 未生成の行」を、
         後ろ (新しい側) から必要な分だけ読む。
 
-        読み戻しの規則 (docs/intent/sluice_coverage_gaps.md 追加の決定 2):
-        生の未編纂のメッセージに「丸ごと開く単位」の概念は無い — 後ろから
-        必要な分 (残す量) まで取ったら終わり。読みは ``needed_chars`` を上限に
-        後ろへ遡り (:meth:`persona.history_manager.get_history_before_anchor`)、
-        読んだ列のうち**いちばん新しいあらすじ被覆行より後ろ**の連続した
-        末尾 (= 起点に直結する未被覆の行) だけを返す。被覆行が直前にある
-        (未被覆の隙間が無い) とき・遡る行が無いときは空 — 呼び出し側は
+        履歴の復元 (window_refill) の規則 (docs/intent/sluice_coverage_gaps.md
+        追加の決定 2): 生の Chronicle 未生成のメッセージに「丸ごと開く単位」の
+        概念は無い — 後ろから必要な分 (残す量) まで取ったら終わり。読みは
+        ``needed_chars`` を上限に後ろへ遡り
+        (:meth:`persona.history_manager.get_history_before_anchor`)、読んだ列の
+        うち**いちばん新しいあらすじ要約済みの行より後ろ**の連続した末尾
+        (= 起点に直結する要約漏れの行) だけを返す。要約済みの行が直前にある
+        (要約漏れの隙間が無い) とき・遡る行が無いときは空 — 呼び出し側は
         圧縮区間を丸ごと開く従来経路へ進む。
 
         Returns:
-            時系列昇順の行列 (起点の直前に連続して繋がる)。読み口の無い
+            時系列昇順の行列 (起点の直前に連続して繋がる)。取得 API の無い
             history manager (互換フェイク等) では空。
         """
         reader = getattr(history_mgr, "get_history_before_anchor", None)
@@ -4172,9 +4359,10 @@ class SessionLifecycle:
     ) -> List[Dict[str, Any]]:
         """開始候補のうち読める最古の行から、既知の行の直前までの提示対象を読む。
 
-        読み戻し (§15) の「あらすじを丸ごと開く」の読み部分。``start_ids`` は
-        古い順の開始候補で、先頭が提示対象の履歴で読めなければ次の候補へ進む —
-        読めない行は飛ばし、読める行だけで開く (2026-09-05 裁定)。
+        履歴の復元 (window_refill, §15) の「あらすじを丸ごと開く」の読み部分。
+        ``start_ids`` は古い順の開始候補で、先頭が提示対象の履歴で読めなければ
+        次の候補へ進む — 読めない行は飛ばし、読める行だけで開く (2026-09-05
+        設計決定)。
 
         Args:
             start_ids: 読み始めるメッセージ id の候補 (古い順)。
@@ -4227,10 +4415,10 @@ class SessionLifecycle:
         """起点をまたぐ圧縮区間の最古の行から起点の直前までの提示対象を読む。
 
         最終防衛ライン (:meth:`_apply_window_floor_once`) の手順 3 が使う。
-        読み戻し本体は :meth:`_read_segment_before` を使う (2026-09-05 再設計) —
-        こちらは区間の全行が読めることを要求する厳しい形のまま残している。
-        ``raise_on_error`` は履歴の読み失敗を例外にする (最終防衛ラインが使う —
-        読めなかったことを「材料なし」に潰さない)。
+        履歴の復元 (window_refill) 本体は :meth:`_read_segment_before` を使う
+        (2026-09-05 再設計) — こちらは区間の全行が読めることを要求する厳しい形の
+        まま残している。``raise_on_error`` は履歴の読み失敗を例外にする
+        (最終防衛ラインが使う — 読めなかったことを「材料なし」に潰さない)。
 
         Returns:
             時系列昇順。読めなかった (区間の外側の行から起点へ届かない / 区間の
@@ -4239,7 +4427,7 @@ class SessionLifecycle:
         best: List[Dict[str, Any]] = []
         for fold in straddling:
             outside = [mid for mid in fold.message_ids if mid not in raw_ids]
-            # 区間の記録は正典順 (before 側 → 窓側) なので先頭が最古。
+            # 区間の記録は基準仕様の順 (before 側 → 窓側) なので先頭が最古。
             start_id = outside[0] if outside else None
             if not start_id:
                 continue
@@ -4286,7 +4474,7 @@ class SessionLifecycle:
     ) -> Any:
         """(persona, model) の head snapshot が持つ weave section。
 
-        §15 読み戻し後・手動入口の再 capture 検証用 — capture は毎回新しい
+        §15 履歴の復元 (window_refill) 後・手動入口の再 capture 検証用 — capture は毎回新しい
         section オブジェクトを作るので、identity が変わらなければ stale の
         使い回し。
 
@@ -4297,7 +4485,7 @@ class SessionLifecycle:
           snapshot 未作成)。「組み直されなかった」ではないので成功扱いでよい
         - :data:`_WEAVE_INSPECT_FAILED` ... 検査自体が失敗した (pipeline の
           import 失敗、get_snapshot の例外など)。**何も分かっていない**ので、
-          成功にも失敗にも数えず、判定側が「検証できなかった」に倒す
+          成功にも失敗にも数えず、判定側が「検証できなかった」として扱う
         """
         try:
             from sea.head_pipeline import get_default_pipeline
@@ -4323,34 +4511,36 @@ class SessionLifecycle:
         folds: List["FoldedRange"],
         *,
         raise_on_error: bool = False,
+        invalidate_cache: bool = False,
     ) -> bool:
-        """§15 読み戻しの書き込み — anchor 引き戻しと圧縮区間 (印含む) を同一コミットで。
+        """アンカーの巻き戻しと圧縮区間を CAS 付き単一コミットで書き込む (§15 履歴復元 / 要約漏れ修復)。
 
         汎用 :meth:`upsert_anchor_entry` は anchor 変更時に圧縮区間を列ごと
         クリアするため使えない (§14-6-7 の前進と同じ理由の対側)。
 
-        CAS: 行の現在の anchor が読み戻し計画の前提 (``expected_anchor_id``) と
-        一致するときだけ書く。発火判定と書き込みの間に別入口 (手動整理 /
-        先回り畳み) が anchor を動かしていたら、この計画は古い窓のものなので
-        棄却する — 次の会話開始が再計画する。
+        CAS: 行の現在の anchor が計画時の前提 (``expected_anchor_id``) と
+        一致するときだけ書き込む。判定と書き込みの間に別経路 (手動整理 /
+        期限切れ時の事前圧縮) が anchor を動かしていたら古い計画なのでスキップし、
+        次回に再計画する。
 
-        温度は now を書く (§14-6-5 の据え置きと逆にする理由): 読み戻しは応答の
-        直前にだけ走り、開いた窓はその応答の LLM 呼び出しでそのままキャッシュ
-        される — 据え置きにすると、直後の context 構築の resolve が「冷えた行が
-        最前線より後ろ」と見て §14-2 の前進で読み戻しを即座に飲み込み、同じ
-        会話の中で開いた窓が閉じる。
+        キャッシュ状態 (TTL_SECONDS, UPDATED_AT) の扱い:
+        - 既定 (``invalidate_cache=False``): 返答直前の履歴復元 (:meth:`maybe_run_window_refill`
+          / :meth:`_apply_window_floor_once`) 用。:meth:`cache_fresh_stamp` で
+          UPDATED_AT=now・TTL_SECONDS=現行設定 を同じ UPDATE に載せる。直後の返答で
+          この窓がそのままキャッシュされるため now にし (過去時刻のままにすると直後の
+          resolve で §14-2 のアンカー自動前進が復元した範囲を閉じてしまう)、古い
+          TTL 設定の残りを引き継がないよう現行設定で上書きする。
+        - ``invalidate_cache=True``: 直後に LLM 応答が走らない経路
+          (``sea/coverage_repair.run_tail_rewind`` の要約漏れ修復ジョブ) 用。
+          :meth:`cache_broken_stamp` でキャッシュを失効扱いにする (LLM を呼ばずに
+          キャッシュ有効と誤表示しないため)。
 
-        ``raise_on_error=True`` は「書けなかった」の内訳を分ける
-        (:meth:`preview_refilled_history` と同じ型): 書き込み自体の失敗
-        (DB 例外) と、書き込みを試みられない状態 (manager 未接続) を例外で
-        伝え、False を「CAS 不一致 = 意図した見送り」だけの意味にする。
-        既定 (False) は §15 読み戻しの fail-open — どちらも False にして
-        呼び出し側が "skip" へ落とす従来の挙動をそのまま保つ。補修の
-        anchor 引き戻し (sea/coverage_repair.run_tail_rewind) だけが True を
-        使い、DB 失敗を "failed" に写像する (Codex 十一巡 P1)。
+        ``raise_on_error=True`` は DB 失敗や manager 未接続を例外で伝え、False を
+        「CAS 不一致によるスキップ」のみに限定する (``run_tail_rewind`` が DB 失敗を
+        ``"failed"`` に分類するため。Codex 十一巡 P1)。既定 (False) は fail-open。
 
         Returns:
-            書けたら True。CAS 不一致は False。DB 失敗・manager 未接続は
+            書き込めたら True。CAS 不一致は False。DB 失敗・manager 未接続は
             ``raise_on_error`` が False なら False、True なら例外。
         """
         if not self.manager or not hasattr(self.manager, "SessionLocal"):
@@ -4362,13 +4552,20 @@ class SessionLifecycle:
             return False
         from sea.session_window import serialize_folds
         folds = self._merge_overlapping_folds(folds, persona_id, model_key)
+        # TTL_SECONDS は UPDATED_AT と同じ 1 文で更新する。UPDATED_AT=now だけ書くと、
+        # 行に残っていた古い TTL 設定 (例: 1 時間) が「今作られたキャッシュ」として
+        # 復活し、実際は 5 分キャッシュなのに UI が残り 58 分と表示し続ける (2026-09-12 実機)。
+        if invalidate_cache:
+            ttl_seconds, updated_at = self.cache_broken_stamp()
+        else:
+            ttl_seconds, updated_at = self.cache_fresh_stamp(model_key, persona_id)
         db = self.manager.SessionLocal()
         try:
             from database.models import SessionAnchor
             # CAS は条件付き UPDATE 1 文 (keepalive touch の §14-6-10 と同じ型)。
             # SELECT → 比較 → 書き込みに分けると、比較と commit の間に別接続の
-            # 前進が挟まったとき stale な巻き戻しで上書きしてしまう (Codex 指摘
-            # 2026-07-30)。
+            # 前進が挟まったとき古い巻き戻しで上書きしてしまう (Codex 指摘
+            # 2026-07-30)。キャッシュ状態の更新も読み→書きの二段にせず同じ 1 文に載せる。
             updated = db.query(SessionAnchor).filter_by(
                 PERSONA_ID=persona_id,
                 MODEL_KEY=str(model_key),
@@ -4376,7 +4573,8 @@ class SessionLifecycle:
             ).update({
                 SessionAnchor.ANCHOR_MESSAGE_ID: new_anchor_id,
                 SessionAnchor.FOLDED_RANGES_JSON: serialize_folds(folds),
-                SessionAnchor.UPDATED_AT: int(datetime.now().timestamp()),
+                SessionAnchor.TTL_SECONDS: ttl_seconds,
+                SessionAnchor.UPDATED_AT: updated_at,
             }, synchronize_session=False)
             db.commit()
             if not updated:
@@ -4404,9 +4602,9 @@ class SessionLifecycle:
     ) -> List["FoldedRange"]:
         """書き込み前の最終検査 — 同じ行が二つの圧縮区間に属していたら併合する。
 
-        同じ行が二つの区間に属すると、印戻し後に digest が二重に立つ。計画側
-        (読み戻しの併合、_floor_coverage_folds の見送り) が防ぐのが本筋で、
-        ここは最後の網 — 見つけたら書き込みを拒まず、該当区間を一つに併合して
+        同じ行が二つの区間に属すると、要約表示への再圧縮 (_refold_raw_view_folds) 後に digest が二重に立つ。計画側
+        (履歴の復元 (window_refill) 時の併合、_floor_coverage_folds のスキップ) が防ぐのが本筋で、
+        ここは最後の安全網 — 見つけたら書き込みを拒まず、該当区間を一つに併合して
         WARNING を残す (Codex 一巡目 #5)。併合は最初に現れた区間へ寄せ、行と
         あらすじ id は出現順に足す。``presented_raw`` はどれか一つでも生なら生
         (併合で行が digest に隠れて残す量を割る側には倒さない)。
@@ -4459,17 +4657,24 @@ class SessionLifecycle:
         expected_anchor_id: str,
         folds: List["FoldedRange"],
     ) -> bool:
-        """圧縮区間だけを CAS 付きで書く — anchor・温度は据え置き (§16-2 の印の書き込み)。
+        """圧縮区間だけを CAS 付きで書く — anchor・キャッシュ有効状態は据え置き (§16-2 の要約済みマークの書き込み)。
 
         :meth:`_write_refill` と同じ CAS 規律 (行の現在の anchor が期待値と
         一致するときだけ書く条件付き UPDATE 1 文) だが、こちらは anchor を
-        動かさず UPDATED_AT も書かない — 被覆補修の印はキャッシュの主張では
-        ないので、冷えた行を温かく偽装しない (§14-6-5 と同じ理由)。
+        動かさず UPDATED_AT も書かない — 要約漏れの修復 (coverage_repair) のマークはキャッシュ作成の主張では
+        ないので、期限切れの行を有効期限内として偽装しない (§14-6-5 と同じ理由)。
+
+        ここがキャッシュ無効化 (:meth:`cache_broken_stamp`) を書かない唯一の
+        圧縮区間書き込みなのは、**提示コンテキストの内容が変わらないため**:
+        書き込む区間は ``presented_raw=True`` (生ログのまま提示) で、head の
+        Chronicle 枠からの除外リストに載せるためだけの記録なので、プロンプト内容は
+        書き込み前後で一致する。加えて呼び出し元 (``mark_covered_cold_windows``) は
+        キャッシュ有効期限内の行を対象外にしているため、触る行はもともと期限切れ。
 
         Returns:
             書けたら True。CAS 棄却 (anchor が動いていた)・DB 失敗は False —
             呼び出し側 (mark_covered_cold_windows) は棄却された行を諦め、
-            次回の補修が現況から再計算する。
+            次回の要約漏れ修復が現況から再計算する。
         """
         if not self.manager or not hasattr(self.manager, "SessionLocal"):
             return False
@@ -4507,12 +4712,14 @@ class SessionLifecycle:
     def _refold_raw_view_folds(
         self, persona, model_key: Optional[str], window: "SessionWindow",
         watermarks: Watermarks,
+        *,
+        preserve_active_window: bool = True,
     ) -> Optional["SessionWindow"]:
-        """§15-3 印戻し — 生に開いた圧縮区間を digest 提示へ戻す (LLM なしの畳み)。
+        """§15-3 要約表示への再圧縮 (_refold_raw_view_folds) — 生ログとして展開した圧縮区間を digest 提示へ戻す (LLM を使わない圧縮)。
 
-        Metabolism の退場計画より**先**に走る。読み戻しで開いた範囲は既存の
-        あらすじを記録に持っているので、印を戻すだけで畳み直せる — 開いたまま
-        計画に入れると、計画側がその範囲を未編纂の生ログと見て再編纂し、同じ
+        Metabolism の古い会話の圧縮 (eviction) 計画より**先**に走る。履歴の復元 (window_refill) で展開した範囲は既存の
+        あらすじを記録に持っているので、表示フラグを戻すだけで再圧縮できる — 展開したまま
+        計画に入れると、計画側がその範囲を Chronicle 未生成の生ログと見て再度 Chronicle 生成を実行し、同じ
         出来事のあらすじが二本立つ (§15-3 の禁止事項)。
 
         古い方から、提示が残す量に収まるまで戻す。戻したら提示を組み直した
@@ -4523,7 +4730,16 @@ class SessionLifecycle:
             return None
         current_presented, flipped = plan
         persona_id = getattr(persona, "persona_id", None)
-        self.save_folded_ranges(persona_id, model_key, window.folds)
+        # 返答直前の再圧縮 (preserve_active_window=True) で行がキャッシュ有効期限内
+        # なら、現行設定の TTL + 現在時刻で有効状態を維持する。TTL だけクリアして
+        # UPDATED_AT を据え置くと、1 時間キャッシュ (10 分経過) → 5 分設定変更のケースで
+        # 期限切れに反転し、直後の resolve で §14-2 のアンカー自動前進が走って残すべき
+        # 会話範囲まで同じ Pulse 内で閉じてしまう (§15-2)。返答後・手動整理など直後に
+        # LLM 応答が走らない経路 (preserve_active_window=False) は失効扱いにする。
+        self.save_folded_ranges(
+            persona_id, model_key, window.folds,
+            preserve_active_window=preserve_active_window,
+        )
         LOGGER.info(
             "[metabolism] refolded %d raw-view range(s) back to digest "
             "(persona=%s model=%s, LLM-free; %d conversation-row chars "
@@ -4543,14 +4759,14 @@ class SessionLifecycle:
     def _refold_raw_view_plan(
         self, persona, window: "SessionWindow", watermarks: Watermarks,
     ) -> Optional[Tuple[List[Dict[str, Any]], int]]:
-        """§15-3 印戻しの計画部 — ``window.folds`` の印を古い方から戻す。
+        """§15-3 要約表示への再圧縮 (_refold_raw_view_folds) の計画部 — ``window.folds`` の表示フラグを古い方から戻す。
 
-        永続化はしない (印の flip は渡された fold オブジェクトに対して行う —
+        永続化はしない (フラグの切り替えは渡された fold オブジェクトに対して行う —
         本走行 :meth:`_refold_raw_view_folds` は行の fold を渡して保存し、
-        下見 :meth:`preview_planning_window` は写しを渡して保存しない)。
+        下見 :meth:`preview_planning_window` はコピーを渡して保存しない)。
 
         Returns:
-            戻すものが無ければ None。あれば ``(印戻し後の提示, 戻した区間数)``。
+            戻すものが無ければ None。あれば ``(再圧縮後の提示, 戻した区間数)``。
         """
         raw_view = [f for f in window.folds if f.presented_raw]
         if not raw_view:
@@ -4563,19 +4779,19 @@ class SessionLifecycle:
 
         # 継続判定は毎回**実際の提示**を組み直して実測する。見積もり
         # (raw − 固定置き換え長) で早く止まると、実提示が残す量を超えたまま
-        # 印付き区間が退場計画に入り、既編纂範囲が生ログとして再編纂されて
-        # あらすじが二本立ちする (Codex 指摘 2026-07-30)。部分生存の印付き
+        # fold 区間が古い会話の圧縮 (eviction) 計画に入り、Chronicle 生成済み範囲が生ログとして再度 Chronicle 生成されて
+        # あらすじが二本立ちする (Codex 指摘 2026-07-30)。部分生存の fold
         # 区間 (提示は既に digest) の削減量も、実測なら自然にゼロと数えられる。
         #
-        # 止め時の主語は**会話の行だけ** (2026-09-03 まはー裁定。残す量の主語は
+        # 終了判定の主語は**会話の行だけ** (2026-09-03 まはーの設計決定。残す量の主語は
         # 会話の行、上限の主語は合計)。2026-09-02 に一度「知覚ブロックを足した
         # 合計」で止めるようにした — 根拠は「行だけで止めると、実送信が残す量を
-        # 超えたまま印付き区間が退場計画へ入り再編纂される」だった。だが退場
+        # 超えたまま fold 区間が eviction 計画へ入り再度 Chronicle 生成される」だった。だが eviction
         # 計画の保護範囲 (plan_eviction::_protection_boundary) も行だけで測る
-        # 以上、行が残す量以下になった時点で残る印付き区間は全て保護範囲の
+        # 以上、行が残す量以下になった時点で残る fold 区間は全て保護範囲の
         # 内側にあり、計画には拾われない — 二本立ちは起きない。逆に合計で
-        # 止め続けると、巨大な部屋の様子が乗った回に印付き区間を全部 digest へ
-        # 戻して会話が痩せる (保護範囲をブロックが食った事故と同じ向き)。
+        # 止め続けると、巨大な部屋の様子が乗った回に fold 区間を全部 digest へ
+        # 戻して会話量が削られすぎる (保護範囲をブロックが食った事故と同じ向き)。
         # 行だけが一貫した規則で、知覚一覧を引く必要も無い。
         current_presented = window.presented
         flipped = 0
@@ -4597,20 +4813,20 @@ class SessionLifecycle:
         *,
         raise_on_error: bool = False,
     ) -> Tuple["SessionWindow", int]:
-        """本走行が退場計画の前に行う窓の正規化を**書き込みなし**で再現する。
+        """本走行が古い会話の圧縮 (eviction) 計画の前に行う窓の正規化を**書き込みなし**で再現する。
 
         本走行 (:meth:`_run_metabolism_locked`) は plan_eviction の前に
         ①恒久欠落 fold の記録破棄 (:meth:`_drop_dead_folds`) と
-        ②§15-3 印戻し (:meth:`_refold_raw_view_folds`) を通す。下見
-        (context-status の fold_ready) が素の窓を planner に渡すと、読み戻しで
-        生に開いた区間や死んだ fold のある窓で本走行と別の答えを出す —
-        「押せたのに何も起きない」(8/24 に潰した型) の再発口になる
-        (Codex 指摘 2026-08-29)。ここは同じ正規化を写しに適用して返す。
-        行 (save_folded_ranges / anchor / 温度) は一切書かない。
+        ②§15-3 要約表示への再圧縮 (:meth:`_refold_raw_view_folds`) を通す。下見
+        (context-status の fold_ready) が素の窓を planner に渡すと、履歴の復元 (window_refill) で
+        生ログ展開した区間や死んだ fold のある窓で本走行と別の答えを出す —
+        「押せたのに何も起きない」(8/24 に修正したパターン) の再発原因になる
+        (Codex 指摘 2026-08-29)。ここは同じ正規化をコピーに適用して返す。
+        行 (save_folded_ranges / anchor / キャッシュ状態 (TTL)) は一切書かない。
 
         Returns:
-            ``(正規化後の窓, 印戻しで digest 表示へ戻る区間数)``。区間数が
-            1 以上なら、手動の畳みは退場計画が空でも印戻しだけで提示を
+            ``(正規化後の窓, 要約表示への再圧縮で digest 表示へ戻る区間数)``。区間数が
+            1 以上なら、手動の圧縮は eviction 計画が空でも要約表示への再圧縮だけで提示を
             減らせる (= 実行する意味がある)。
         """
         import copy
@@ -4622,8 +4838,8 @@ class SessionLifecycle:
         # 姿は変わらない — planner へ渡す fold 一覧だけを本走行と揃える。
         dead = self._dead_folds_of(persona, window)
         kept = [f for f in window.folds if f not in dead]
-        # ② 印戻しは fold の presented_raw を書き換えるので、写しに対して行う
-        # (浅い copy で足りる — flip するのは bool 属性だけ)。
+        # ② 要約表示への再圧縮 (_refold_raw_view_folds) は fold の presented_raw を書き換えるので、コピーに対して行う
+        # (浅い copy で足りる — 切り替えるのは bool 属性だけ)。
         work_folds = [copy.copy(f) for f in kept]
         work = SessionWindow(
             anchor_id=window.anchor_id,
@@ -4634,7 +4850,7 @@ class SessionLifecycle:
             ),
             folds=work_folds,
         )
-        # (raise_on_error は印戻しには効かない — 止め時が会話の行だけになり、
+        # (raise_on_error は要約表示への再圧縮 (_refold_raw_view_folds) には効かない — 終了条件が会話の行だけになり、
         # 知覚一覧を引かなくなったため。引数は呼び出し側の契約として残す。)
         refolded = self._refold_raw_view_plan(persona, work, watermarks)
         if refolded is None:
@@ -4648,7 +4864,7 @@ class SessionLifecycle:
         ), flipped
 
     def schedule_cold_window_sweep(self) -> None:
-        """§14-4 の時計側見張りを EventScheduler に予約する。
+        """§14-4 のタイマー駆動の定期監視ワーカー (cold_precompaction / _cold_window_sweep_tick) を EventScheduler に予約する。
 
         SAIVerseManager.start() から一度呼ばれ、以降は tick が自分で次回を積む
         (再帰予約)。scheduler の無い環境 (テスト等) では何もしない。
@@ -4663,23 +4879,23 @@ class SessionLifecycle:
         )
 
     def _cold_window_sweep_tick(self) -> None:
-        """全 persona を巡回して先回り畳み (§14-4) の条件を検査する。
+        """全 persona を巡回して期限切れ時の事前圧縮 (cold_precompaction, §14-4) の条件を検査する。
 
-        検査は読みだけ (安い・LLM なし)。畳みが要る persona だけ daemon
+        検査は読みだけ (安い・LLM なし)。圧縮が要る persona だけ daemon
         スレッドへ逃がす — EventScheduler の dispatch スレッドで重い LLM 処理を
         同期実行すると後続の予約が滞るため (saiverse/event_scheduler.py の
         docstring: 重い処理は別 thread に投げる)。
 
         "due" でも、前回の試行から状態が動いていない persona は素通しする
-        (:meth:`_cold_sweep_fingerprint`)。指紋が取れない (None) ときは素通し
-        させず従来どおり試行する — ゲートは節約であって門ではない。
+        (:meth:`_cold_sweep_fingerprint`)。比較用ハッシュが取れない (None) ときは素通し
+        させず従来どおり試行する — ゲートは重複回避の節約機構であって実行を拒むガード処理ではない。
         """
         try:
             personas = dict(getattr(self.manager, "personas", None) or {})
             with self._cold_sweep_lock:
-                # 削除・退場した persona の指紋は自然には消えないので、巡回の
-                # たびに現存しないキーを落とす (_cold_sweep_inflight は実行完了で
-                # 自然に消えるが、指紋は明示的に掃除しないと残り続ける)。
+                # 削除・終了した persona の比較用ハッシュは自然には消えないので、巡回の
+                # たびに現存しないキーを削除する (_cold_sweep_inflight は実行完了で
+                # 自然に消えるが、比較用ハッシュは明示的に掃除しないと残り続ける)。
                 for stale in set(self._cold_sweep_fingerprints) - personas.keys():
                     del self._cold_sweep_fingerprints[stale]
             for persona in personas.values():
@@ -4703,7 +4919,7 @@ class SessionLifecycle:
             self.schedule_cold_window_sweep()
 
     def _cold_sweep_fingerprint(self, persona) -> Optional[tuple]:
-        """見張りが「前回の試行から状態が動いたか」を見るための指紋。
+        """定期監視ワーカー (cold_precompaction) が「前回の試行から状態が動いたか」を判定するための比較用ハッシュ。
 
         中身は**保存行ベースの値と現在地の部屋だけ** — (実行 model, 現行 model の
         起点, 提示ウィンドウの行数, 最終行の id, 保存行の字数, 残す量, 上限,
@@ -4714,7 +4930,7 @@ class SessionLifecycle:
         ことがあるので、再検査の合図として入れる (ローカルレビュー指摘 2026-09-10)。
 
         中身のダイジェストが要るのは、行数も字数も動かさずに既存行の本文だけが
-        差し替わる経路があるため (Memory 設定 UI の本文編集など)。数だけの指紋は
+        差し替わる経路があるため (Memory 設定 UI の本文編集など)。数値だけの比較用ハッシュは
         その変化を見落とし、編集後の窓を「試行済み」として素通しさせてしまう
         (Codex 指摘 2026-09-10)。
 
@@ -4735,9 +4951,9 @@ class SessionLifecycle:
         window = self.get_presented_window(persona, model_key, anchor_id)
         rows = list(window.presented)
         # 行が dict でない並び (想定外) でも AttributeError で落とさない —
-        # 指紋の計算はゲートの都合であって、畳みの試行を止める理由にならない
+        # 比較用ハッシュの計算は重複スキップ用であって、圧縮の試行を止める理由にならない
         # (Codex 指摘 2026-09-10)。dict でない要素は id を持たないものとして
-        # 扱い、字数の勘定 (dict しか読めない) からも外す。行数と中身の
+        # 扱い、字数の集計 (dict しか読めない) からも外す。行数と中身の
         # ダイジェストには入るので、区別そのものは残る。
         dict_rows = [row for row in rows if isinstance(row, dict)]
         last_row = rows[-1] if rows else None
@@ -4756,12 +4972,12 @@ class SessionLifecycle:
         )
 
     def _cold_sweep_is_unchanged(self, persona) -> bool:
-        """前回**試行を終えた**ときと同じ状態か (指紋が取れなければ False)。
+        """前回**試行を終えた**ときと同じ状態か (比較用ハッシュが取れなければ False)。
 
-        指紋の計算が例外で落ちた回も False を返す (= 変化あり扱いで試行へ進む)。
+        比較用ハッシュの計算が例外で落ちた回も False を返す (= 変化あり扱いで試行へ進む)。
         例外をそのまま投げると tick 側のペルソナ単位 except に届き、その回の
-        spawn ごと落ちる — ゲートは節約であって門ではないのに、指紋の失敗が
-        畳みを止める門として働いてしまう (Codex 指摘 2026-09-10)。
+        spawn ごと落ちる — ゲートは重複回避の節約機構であって実行を止めるガードではないのに、
+        比較用ハッシュの失敗が圧縮を止めるガード処理として働いてしまう (Codex 指摘 2026-09-10)。
         """
         persona_id = getattr(persona, "persona_id", None)
         if not persona_id:
@@ -4781,17 +4997,17 @@ class SessionLifecycle:
             return self._cold_sweep_fingerprints.get(persona_id) == fingerprint
 
     def _record_cold_sweep_fingerprint(self, persona, generation: int) -> None:
-        """試行**後**の状態で指紋を記録する (次の tick の素通し判定の基準)。
+        """試行**後**の状態で比較用ハッシュを記録する (次の tick の素通し判定の基準)。
 
-        呼ぶのは :meth:`run_cold_precompaction` が畳みの本体を通し終えた回だけ
+        呼ぶのは :meth:`run_cold_precompaction` が圧縮の本体を通し終えた回だけ
         (:data:`_COLD_SWEEP_ATTEMPTED_RESULTS`)。本体へ入る前に引き返した回
         ("hot" / "deferred" / "skip") と、同じ状態での再実行に意味が残る回
-        ("deferred_sluice_unseen") は記録せず、次の tick で普通に再訪させる。
+        ("deferred_sluice_unseen") は記録せず、次の tick で普通に再試行させる。
         Beat ロックの内側から呼ばれる — 記録の時点の状態が「試行が見た状態」と
         一致していることがこのゲートの前提。
 
-        ``generation`` は走行を始めた時点で控えた設定の札。記録の時点で札が
-        進んでいたら (走行中に設定が読み直された) 何もしない — その結果は捨てた
+        ``generation`` は実行開始時点で取得しておいた設定の世代。記録の時点で世代が
+        進んでいたら (実行中に設定が読み直された) 何もしない — その結果は破棄された
         前提の上で得たものなので、記録すると修復後の再試行を抑止してしまう。
         """
         persona_id = getattr(persona, "persona_id", None)
@@ -4818,18 +5034,18 @@ class SessionLifecycle:
             self._cold_sweep_fingerprints[persona_id] = fingerprint
 
     def invalidate_cold_sweep_fingerprints(self) -> None:
-        """記録済みの指紋を全部捨てて、次の tick で全員を再検査させる。
+        """記録済みの比較用ハッシュをすべて破棄して、次の tick で全ペルソナを再検査させる。
 
-        指紋は「保存行と水位が同じなら結果も同じ」という前提に立っているが、
+        比較用ハッシュは「保存行と閾値が同じなら結果も同じ」という前提に立っているが、
         その前提は接続先の設定が変わらないことに依っている。一度 "failed" を
-        記録したあと provider の endpoint や API キーを直しても、行も水位も
-        model 名も動かないので指紋が一致し続け、直したのに二度と再試行されない
-        (Codex 指摘 2026-09-10)。設定を読み直す入口はこれを呼んで前提を捨てる。
+        記録したあと provider の endpoint や API キーを直しても、行も閾値も
+        model 名も動かないので比較用ハッシュが一致し続け、直したのに二度と再試行されない
+        (Codex 指摘 2026-09-10)。設定を読み直す入口はこれを呼んで前提を破棄する。
 
-        捨てるのは dict の中身だけでは足りない。読み直しの時点で旧設定のまま
-        走行中だった :meth:`run_cold_precompaction` は、この後で完了して空の
-        dict へ古い走行の指紋を書き戻しうる。設定の札 (generation) を一緒に
-        進めて、走行開始時の札と食い違う記録を弾く。
+        破棄するのは dict の中身だけでは足りない。読み直しの時点で旧設定のまま
+        実行中だった :meth:`run_cold_precompaction` は、この後で完了して空の
+        dict へ古い実行の比較用ハッシュを書き戻しうる。設定の世代 (generation) を一緒に
+        進めて、実行開始時の世代と食い違う記録を弾く。
         """
         with self._cold_sweep_lock:
             count = len(self._cold_sweep_fingerprints)
@@ -4841,28 +5057,28 @@ class SessionLifecycle:
         )
 
     def cold_precompaction_status(self, persona) -> str:
-        """先回り畳み (§14-4) の発火条件を検査する (読みだけ・LLM なし)。
+        """期限切れ時の事前圧縮 (cold_precompaction, §14-4) の発火条件を検査する (読みだけ・LLM なし)。
 
-        条件 (まはー裁定 2026-07-29):
+        条件 (まはーの設計決定 2026-07-29):
 
-        - 全 anchor 行が冷え切っている — 一つでも生きたキャッシュがあるうちは
-          畳まない (畳み = anchor 前進はそのキャッシュを壊す)
-        - 提示ウィンドウ (現行 model の水位で評価) が残す量と上限の中間
+        - 全 anchor 行が期限切れになっている — 一つでも有効なキャッシュがあるうちは
+          圧縮しない (圧縮 = anchor 前進はそのキャッシュを無効化する)
+        - 提示ウィンドウ (現行 model の閾値 (watermarks) で評価) が残す量と上限の中間
           ((target + high) / 2) を超えている
 
-        加えて Chronicle 生成が有効な persona に限る — 先回りはコスト最適化で
-        あって回復措置ではないので、「編纂は都度確認したい」設定
-        (AUTONOMOUS_CHRONICLE_ENABLED=False) や「編纂なしで忘れる」設定の
-        persona の畳みを裏で前倒ししない (忘却まで早まってしまう)。
+        加えて Chronicle 生成が有効な persona に限る — 事前圧縮はコスト最適化で
+        あって回復措置ではないので、「Chronicle 生成は都度確認したい」設定
+        (AUTONOMOUS_CHRONICLE_ENABLED=False) や「Chronicle 生成なしで忘却する」設定の
+        persona の圧縮を裏で前倒ししない (忘却まで早まってしまう)。
 
-        Returns: "skip" (対象外) / "hot" (生きたキャッシュあり) /
+        Returns: "skip" (対象外) / "hot" (有効なキャッシュあり) /
         "cool" (中間値以下) / "due" (発火条件成立)
         """
         persona_id = getattr(persona, "persona_id", None)
         model_key = str(getattr(persona, "model", "") or "") or None
         if not persona_id or not model_key:
             return "skip"
-        # 門はペルソナ設定だけ (env ENABLE_MEMORY_WEAVE_CONTEXT は 2026-09-01 撤去)。
+        # 事前チェックの条件はペルソナ設定だけ (env ENABLE_MEMORY_WEAVE_CONTEXT は 2026-09-01 撤去)。
         if not self.is_chronicle_enabled_for_persona(persona):
             return "skip"
         if not self.is_autonomous_chronicle_enabled_for_persona(persona):
@@ -4873,20 +5089,20 @@ class SessionLifecycle:
         anchors = self.load_anchor_entries(persona_id)
         rows = {mk: e for mk, e in anchors.items() if e.get("anchor_id")}
         if not rows:
-            return "skip"  # 起点未確立 (ブートストラップ前) — 畳む対象が無い
+            return "skip"  # 起点未確立 (ブートストラップ前) — 圧縮対象が無い
         for mk, entry in rows.items():
             if self._anchor_entry_is_hot(entry, mk, persona_id):
                 return "hot"
         self_entry = rows.get(model_key)
         if not self_entry:
             # 現行 model の行が無い — 窓を定義できない。次の会話の resolve
-            # (§14-2) が最前線から立てるのを待つ。
+            # (§14-2) が未要約の先頭位置 (frontier) から作成するのを待つ。
             return "skip"
         window = self.get_presented_window(persona, model_key, self_entry["anchor_id"])
-        # 中間値との比較も「実際に送る中身」で測る (2026-09-02 まはー裁定)。
-        # 先回りが救おうとしているのは実送信の膨らみなので、保存行だけで測ると
-        # 知覚ブロックで既に中間値を越えている窓を "cool" と読み、次の会話の
-        # 非常畳み (§14-3) へ丸ごと送ってしまう。
+        # 中間値との比較も「実際に送る中身」で測る (2026-09-02 まはーの設計決定)。
+        # 事前圧縮で防ぎたいのは実送信の肥大化なので、保存行だけで測ると
+        # 知覚ブロックで既に中間値を超えている窓を "cool" と判定し、次の会話の
+        # 返答前の緊急圧縮 (§14-3) へそのまま送ってしまう。
         current_chars = self.presented_chars(
             persona, window.presented, self_entry["anchor_id"],
             model_key=model_key,
@@ -4897,7 +5113,7 @@ class SessionLifecycle:
         return "due"
 
     def _spawn_cold_precompaction(self, persona) -> None:
-        """先回り畳みを daemon スレッドで実行する (persona ごとに同時 1 本)。"""
+        """期限切れ時の事前圧縮 (cold_precompaction) を daemon スレッドで実行する (persona ごとに同時 1 本)。"""
         persona_id = getattr(persona, "persona_id", None)
         if not persona_id:
             return
@@ -4908,9 +5124,9 @@ class SessionLifecycle:
 
         def _target() -> None:
             try:
-                # 指紋の記録は run_cold_precompaction の内側 (Beat ロックの中)
+                # 比較用ハッシュの記録は run_cold_precompaction の内側 (Beat ロックの中)
                 # で行う — ここで記録すると、ロック解放から記録までの隙間に
-                # 会話経路が進めた状態を「試行後の状態」として焼いてしまう。
+                # 会話経路が進めた状態を「試行後の状態」として記録してしまう。
                 self.run_cold_precompaction(persona)
             except Exception:
                 LOGGER.exception(
@@ -4927,40 +5143,40 @@ class SessionLifecycle:
         ).start()
 
     def run_cold_precompaction(self, persona) -> str:
-        """先回り畳み (§14-4) の本体。条件を再検査してから通常の範囲規則で畳む。
+        """期限切れ時の事前圧縮 (cold_precompaction, §14-4) の本体。条件を再検査してから通常の範囲規則で圧縮する。
 
-        根拠 (§14-1): 編纂の総作業量は畳む時期によらず不変なので、前倒しに
-        追加費用は無い。放置した場合の「もうすぐ畳まれる範囲を非キャッシュ
-        単価で読み、直後の畳みで捨てられるキャッシュを作る」無駄だけが消える。
+        根拠 (§14-1): Chronicle 生成の総作業量は圧縮する時期によらず不変なので、前倒しに
+        追加費用は無い。放置した場合の「もうすぐ圧縮される範囲を非キャッシュ
+        単価で読み、直後の圧縮で破棄されるキャッシュを作る」無駄だけが消える。
 
         発火条件の最終判定は **Beat ロックの内側**で行う — tick 側の事前判定から
         ロック取得までの間にユーザー Pulse が完走して anchor を touch していたら、
-        温まったばかりのキャッシュを畳まず "hot" で引き返す (§14-4 の中心不変
-        条件「生きたキャッシュがあるうちは畳まない」、Codex 2巡目 2026-07-29)。
+        作成されたばかりのキャッシュを圧縮せず "hot" で引き返す (§14-4 の中心不変
+        条件「有効なキャッシュがあるうちは圧縮しない」、Codex 2巡目 2026-07-29)。
         内側の :meth:`run_metabolism` は同一スレッドの RLock 再入で無害。
 
-        合計が中間値を超えていても**会話の行が残す量以下**なら畳めるものが
-        無い (残す量の主語は会話の行、2026-09-03 裁定 — 退場計画は保護範囲で
+        合計が中間値を超えていても**会話の行が残す量以下**なら圧縮できるものが
+        無い (残す量の主語は会話の行、2026-09-03 設計決定 — 古い会話の圧縮 (eviction) 計画は保護範囲で
         埋まって空になる)。その回は run_metabolism を呼ばず "skip" を返す —
         本体 (:meth:`_run_metabolism_locked`) は計画が空と分かる前に抽出の
         滞留 (:meth:`_retry_extraction_backlog` — LLM 課金と記憶書き込み) を
-        流すので、空振りと分かっている回に入れない (Codex 指摘 2026-09-03)。
+        流すので、対象なし (no-op) と分かっている回に入れない (Codex 指摘 2026-09-03)。
         合計が上限も超えていれば知覚の供給が予算超過 — 警告はペルソナごと
-        1 度で、縮めるものがあれば提示の節約だけ走らせる (LLM なし、
+        1 度で、知覚データの短縮対象があれば提示の節約だけ走らせる (LLM なし、
         :meth:`_handle_perception_over_budget`)。
 
-        畳みの本体を通した回は、**Beat ロックを握ったまま**見張りの指紋を記録
+        圧縮の本体を通した回は、**Beat ロックを保持したまま**定期監視ワーカー (cold_precompaction) の比較用ハッシュを記録
         する (:meth:`_record_cold_sweep_fingerprint`)。次の tick は同じ状態なら
         素通しする — 記録をロックの外へ出すと、その隙間で会話経路が進めた状態を
-        試行後の状態として焼き、以後その新しい状態が素通しする。走行を始める
-        時点で設定の札 (generation) を控えて記録側へ渡す — 走行中に設定が
-        読み直されたら、この回の指紋は捨てて次の tick へ再検査を譲る。
+        試行後の状態として記録してしまい、以後その新しい状態が素通しする。実行を始める
+        時点で設定の世代 (generation) を取得して記録側へ渡す — 実行中に設定が
+        読み直されたら、この回の比較用ハッシュは破棄して次の tick で再検査させる。
 
         Returns:
             :meth:`cold_precompaction_status` の値 (条件不成立時)、"skip"
-            (会話の行が残す量以下で畳めるものが無い)、または run_metabolism の
+            (会話の行が残す量以下で圧縮対象が無い)、または run_metabolism の
             結果 ("ok"/"nothing"/"failed"/"deferred"/"deferred_sluice_unseen")。
-            関所 (pending flush) が通らないときは "deferred" (次の tick に譲る)。
+            検証処理 (pending flush チェック) が通らないときは "deferred" (次の tick に譲る)。
         """
         from sea.beat_gate import BeatGateClosedError, hold_beat
         persona_id = getattr(persona, "persona_id", None)
@@ -4969,9 +5185,9 @@ class SessionLifecycle:
                 status = self.cold_precompaction_status(persona)
                 if status != "due":
                     return status
-                # 走行を始める設定の札を控える。走行中に設定が読み直されたら
-                # (invalidate_cold_sweep_fingerprints)、この札は現在の札と
-                # 食い違い、記録側がこの回の指紋を捨てる。
+                # 実行開始時点の設定の世代を取得しておく。実行中に設定が読み直されたら
+                # (invalidate_cold_sweep_fingerprints)、この世代は現在の世代と
+                # 食い違い、記録側がこの回の比較用ハッシュを破棄する。
                 with self._cold_sweep_lock:
                     generation = self._cold_sweep_generation
                 model_key = str(getattr(persona, "model", "") or "") or None
@@ -4986,11 +5202,11 @@ class SessionLifecycle:
                     persona, window.presented, window.anchor_id,
                     model_key=model_key,
                 )
-                # 「削る先があるか」は会話の行だけを残す量と比べる (残す量の
-                # 主語は会話の行、2026-09-03 裁定。機構名義の行も数えない —
-                # 2026-09-04 裁定)。行が残す量以下なら退場計画は
+                # 「削減対象があるか」は会話の行だけを残す量と比べる (残す量の
+                # 主語は会話の行、2026-09-03 設計決定。機構名義の行も数えない —
+                # 2026-09-04 設計決定)。行が残す量以下なら古い会話の圧縮 (eviction) 計画は
                 # 保護範囲で埋まって空 — 本体へ進むと、空と分かる前に抽出の
-                # 滞留 (LLM) を流し、10 分ごとに同じ空振りを繰り返す。
+                # 滞留 (LLM) を流し、10 分ごとに同じ対象なし (no-op) の実行を繰り返す。
                 rows_chars = stored_message_chars(window.presented)
                 if rows_chars <= watermarks.target:
                     if not self._handle_perception_over_budget(
@@ -5016,11 +5232,11 @@ class SessionLifecycle:
                     model_key=model_key, chronicle_force=True,
                 )
                 if result in self._COLD_SWEEP_ATTEMPTED_RESULTS:
-                    # 試行し終えた回だけ、試行**後**の状態を見張りの指紋に残す
+                    # 試行し終えた回だけ、試行**後**の状態を定期監視ワーカー (cold_precompaction) の比較用ハッシュに残す
                     # (次の tick はこれと同じ状態なら素通しする)。記録は Beat
-                    # ロックを握ったまま行う — 解放してから記録すると、その隙間で
-                    # 会話経路の Metabolism や新しい発言が状態を進め、冷えた試行が
-                    # 一度も見ていない状態を「試行後の状態」として焼いてしまう。
+                    # ロックを保持したまま行う — 解放してから記録すると、その隙間で
+                    # 会話経路の Metabolism や新しい発言が状態を進め、期限切れチェックの試行が
+                    # 一度も見ていない状態を「試行後の状態」として記録してしまう。
                     # 以後その新しい状態が素通しする (Codex 指摘 2026-09-10)。
                     self._record_cold_sweep_fingerprint(persona, generation)
                 return result
@@ -5044,13 +5260,14 @@ class SessionLifecycle:
         stop_when_disabled: bool = False,
         cancellation_token: Optional[CancellationToken] = None,
         close_undersized_tail: bool = False,
+        before_reply: bool = False,
     ) -> str:
         """:meth:`run_metabolism` の本体 (Beat ロック保持下で実行される)。
 
-        提示コンテキストは**ロックの内側で撮り直す**。呼び出し元 (発火判定) が撮った提示コンテキストはロックの
+        提示コンテキストは**ロックの内側で再取得する**。呼び出し元 (発火判定) が取得した提示コンテキストはロックの
         外の値で、その間に別入口 (手動の記憶整理など) が圧縮区間や anchor を書いている
         ことがある。古い提示コンテキストを土台に圧縮区間を上書き保存すると、先行の圧縮区間が消えて生ログが
-        復活し、しかもその範囲は編纂済みなので二重提示になる。
+        復活し、しかもその範囲は Chronicle 生成済みなので二重提示になる。
         """
         from sai_memory.arasuji.alignment import chronicle_band_budget
 
@@ -5058,17 +5275,17 @@ class SessionLifecycle:
         persona_id = getattr(persona, "persona_id", "?")
 
         # Chronicle の有効判定は**ロックの内側で一度だけ**行い、以降はこの値を
-        # 使う。手動入口 (stop_when_disabled) の契約は「Chronicle に畳む」なので、
+        # 使う。手動入口 (stop_when_disabled) の契約は「Chronicle へ要約圧縮する」なので、
         # 入口の事前判定とこのロックの間に設定が OFF へ反転していたら (TOCTOU,
-        # Codex 三巡 2026-07-29)、編纂なしの退場へ進ませずここで止める。
+        # Codex 三巡 2026-07-29)、Chronicle 生成なしの古い会話の圧縮 (eviction) へ進ませずここで止める。
         # 自動発火・§14 経路 (stop_when_disabled=False) は従来どおり disabled
-        # でも前進する (編纂なしで忘れる設計合意)。
-        # 門はペルソナ設定だけ (env ENABLE_MEMORY_WEAVE_CONTEXT は 2026-09-01 撤去)。
+        # でも前進する (Chronicle 生成なしで忘却する設計合意)。
+        # 事前チェックの条件はペルソナ設定だけ (env ENABLE_MEMORY_WEAVE_CONTEXT は 2026-09-01 撤去)。
         chronicle_enabled = self.is_chronicle_enabled_for_persona(persona)
-        # 前回までに失敗した抽出の拾い直し (付箋 backlog) は**この位置** —
-        # 編纂の計画・確認・claim より手前で、手動入口の早期 return よりも手前。
-        # 畳むものが無い回でも回収は走り、走らないときは「止まっている」ことを
-        # 知らせる (Codex 四巡 #4: 手動入口の return を素通りしていた)。
+        # 前回までに失敗した抽出の再試行 (失敗時の再試行キュー backlog) は**この位置** —
+        # Chronicle 生成の計画・確認・claim より手前で、手動入口の早期 return よりも手前。
+        # 圧縮対象が無い回でも再試行処理は実行され、実行されないときは「止まっている」ことを
+        # 知らせる (Codex 四巡 #4: 手動入口の return でスキップされて通過していた)。
         self._retry_extraction_backlog(
             persona,
             event_callback=event_callback,
@@ -5085,9 +5302,9 @@ class SessionLifecycle:
         band_budget = chronicle_band_budget()
         fresh = self.get_presented_window(persona, model_key)
         if fresh.anchor_id:
-            # あらすじを恒久に失った圧縮区間の記録はここで捨てる — 残すと
-            # 提示 (生ログに fail-open) と適用側の二重記録判定で生死の読みが
-            # 食い違い、その範囲の再畳みが永久に拒否される (issue 顔その2)。
+            # あらすじを恒久に失った圧縮区間の記録はここで削除する — 残すと
+            # 提示 (生ログに fail-open) と適用側の二重記録判定で有効・無効の判定が
+            # 食い違い、その範囲の再圧縮が永久に拒否される (issue 顔その2)。
             window = self._drop_dead_folds(persona, model_key, fresh)
         current_messages = window.presented
         if not current_messages:
@@ -5097,11 +5314,11 @@ class SessionLifecycle:
             )
             return "nothing"
         if not window.anchor_id:
-            # 関所 (Codex 2026-08-24 #1): 非空の窓が起点を持たないのは契約違反。
+            # 検証処理 (Codex 2026-08-24 #1): 非空の窓が起点を持たないのは契約違反。
             # 本番の全呼び出し元 (maybe_run_metabolism / run_manual_compaction /
             # emergency / cold precompaction) は get_presented_window 経由で窓を
             # 作り、起点なしは空窓になるのでここへは到達しない — 型の上でだけ
-            # 手組みの窓で通れる。起点なしのまま進むとスルースの凍結
+            # 手組みの窓で通れる。起点なしのまま進むと Sluice (記憶抽出) の凍結
             # (window_anchor_id) が None になり、組成側の起点解決 (§14-2 前進
             # つき) が復活して「一つの一貫した窓」が破れる — fail-closed。
             LOGGER.error(
@@ -5111,24 +5328,27 @@ class SessionLifecycle:
             )
             return "failed"
 
-        # §15-3 印戻し: 読み戻しで生に開いた圧縮区間は、退場計画より先に digest
-        # 提示へ戻す (既存あらすじの再利用 = 編纂ゼロの畳み)。印戻しだけで残す量に
-        # 収まればこの Metabolism は編纂なしで完了する。
-        refolded = self._refold_raw_view_folds(persona, model_key, window, watermarks)
+        # §15-3 要約表示への再圧縮 (_refold_raw_view_folds): 履歴の復元 (window_refill) で生ログ展開した圧縮区間は、
+        # 古い会話の圧縮 (eviction) 計画より先に digest 提示へ戻す (既存あらすじの再利用 = Chronicle 生成ゼロの圧縮)。
+        # 要約表示への再圧縮だけで残す量に収まればこの Metabolism は Chronicle 生成なしで完了する。
+        refolded = self._refold_raw_view_folds(
+            persona, model_key, window, watermarks,
+            preserve_active_window=before_reply,
+        )
         if refolded is not None:
             window = refolded
             current_messages = window.presented
-            # 「印戻しだけで残す量に収まったか」の主語も**会話の行だけ**
-            # (2026-09-03 裁定。機構名義の行も数えない — 2026-09-04 裁定)。
-            # 行が残す量以下なら退場計画は保護範囲で埋まって
+            # 「要約表示への再圧縮 (_refold_raw_view_folds) だけで残す量に収まったか」の主語も**会話の行だけ**
+            # (2026-09-03 設計決定。機構名義の行も数えない — 2026-09-04 設計決定)。
+            # 行が残す量以下なら古い会話の圧縮 (eviction) 計画は保護範囲で埋まって
             # 空になる — 進んでも "nothing" で終わるだけなので、ここで完了を
             # 返す。次の Pulse の発火判定 (合計 vs 上限) がまた発火しても、
             # 行が残す量以下の窓は本体へ進まず引き返す (知覚の供給が予算超過
             # の警告)。
             if stored_message_chars(current_messages) <= watermarks.target:
                 self.ensure_recall_embeddings(persona)
-                # head の描き直しはこの回に必ず要る (印戻しで提示が変わった
-                # ことの可視化の同期) ので前提条件は付けない。縮みは
+                # head の再生成はこの回に必ず要る (要約表示への再圧縮 (_refold_raw_view_folds) で提示が変わった
+                # ことの可視化の同期) ので前提条件は付けない。知覚データの短縮・通知の除外は
                 # reduce_presentation の中で head の成否を見て決まる。
                 self.reduce_presentation(
                     persona, model_key, require_pending=False,
@@ -5141,15 +5361,15 @@ class SessionLifecycle:
                     })
                 return "ok"
 
-        # 退場計画 (arasuji_levels.md §3/§4): 残す量 (watermarks.target) より
-        # 古い側を、古い順に U (材料字数 — 2026-08-29 裁定) ずつの範囲に刻んで
-        # 全部畳む。エピソードに畳みを止める権利は無い (開いているエピソードも
-        # 畳む)。close_undersized_tail は非常畳み (§14-3) だけが True にする。
-        # 計画の入力は「実際に送る中身」= 保存行 + 知覚ブロック (2026-09-02 裁定)。
-        # ブロックは重さだけが効き、fold の中身にも境目にもならない — 畳んだ範囲を
-        # 覆うあらすじが確定すると、その期間のブロックには付記印が付いて提示から
-        # 下りるので、削減見込みには数える。下見 (context-status の fold_ready) も
-        # 同じ組成で渡すこと (下見と本走行が別の答えを出す退行の再発防止)。
+        # 古い会話の圧縮 (eviction) 計画 (arasuji_levels.md §3/§4): 残す量 (watermarks.target) より
+        # 古い側を、古い順に U (材料字数 — 2026-08-29 設計決定) ずつの範囲に区切って
+        # すべて圧縮する。エピソードに圧縮を止める権限は無い (開いているエピソードも
+        # 圧縮する)。close_undersized_tail は返答前の緊急圧縮 (§14-3) だけが True にする。
+        # 計画の入力は「実際に送る中身」= 保存行 + 知覚ブロック (2026-09-02 設計決定)。
+        # ブロックは文字数のみが影響し、fold の中身にも境目にもならない — 圧縮した範囲を
+        # 覆うあらすじが確定すると、その期間のブロックには付記フラグが付いて提示から
+        # 除外される (reduce_presentation) ので、削減見込みには数える。下見 (context-status の fold_ready) も
+        # 同じ構成で渡すこと (下見と本走行が別の答えを出すリグレッションの再発防止)。
         plan = plan_eviction(
             self.presented_with_perceptions(
                 persona, current_messages, window.anchor_id,
@@ -5160,20 +5380,22 @@ class SessionLifecycle:
         )
         if plan.is_empty:
             # 会話の行が残す量以下で合計だけが上限超え = 知覚の供給が予算超過。
-            # 入口の門 (行 vs 残す量) で弾かれるのが普通だが、印戻し・恒久欠落
-            # fold の破棄でロック内の窓が痩せた回はここまで来る。LLM は呼ばずに
+            # 入口の事前チェック (行 vs 残す量) で弾かれるのが普通だが、要約表示への再圧縮 (_refold_raw_view_folds) や
+            # 恒久欠落 fold の破棄でロック内の窓が縮小した回はここまで来る。LLM は呼ばずに
             # 引き返す (警告はペルソナごと 1 度)。
             #
-            # ただし引き返す前に**提示の節約だけは走らせる** — 会話が畳めない
-            # のに合計が上限を超えている状態こそ、会話以外 (操作通知・いない
-            # 部屋の様子) の縮みが一番効く場面だから
+            # ただし引き返す前に**提示の節約だけは走らせる** — 会話が圧縮できない
+            # のに合計が上限を超えている状態こそ、会話以外 (操作通知・不在の
+            # 部屋の様子) の知覚データ短縮・通知の除外 (reduce_presentation) が一番効く場面だから
             # (docs/intent/presented_context_reduction.md 設計 1/2)。
             #
-            # 前提条件つき (縮めるものが無ければ head の描き直しごと見送る):
-            # この分岐は「畳める材料が U に届くまで毎回落ちる」普通の経路なので、
-            # 無条件だと超過が続く間ずっと head の凍結が解け続け、プロンプトの
-            # 前置きが毎ターン書き変わる (2026-09-10 レビュー二巡目)。
-            self.reduce_presentation(persona, model_key)
+            # 前提条件つき (短縮・除外できるものが無ければ head の再生成ごとスキップする):
+            # この分岐は「圧縮対象が U に届くまで毎回入る」通常の経路なので、
+            # 無条件だと超過が続く間ずっと head の凍結が解除され続け、プロンプト先頭 (head)
+            # が毎ターン書き変わる (2026-09-10 レビュー二巡目)。
+            self.reduce_presentation(
+                persona, model_key, before_reply=before_reply,
+            )
             if not self._note_perception_over_budget(
                 persona, plan.stored_chars, plan.total_chars, watermarks,
             ):
@@ -5200,24 +5422,24 @@ class SessionLifecycle:
             })
 
         # 2. Chronicle generation (only if Memory Weave is enabled AND per-persona toggle is on)。
-        # 二層分離 (beat_execution_context.md §3.2): 編纂の成否 (status) を持ち、
-        # 退役 (step 3 の anchor 前進) を「編纂が済んだ」ときだけ許す (SEA 監査 S2)。
+        # 二層分離 (beat_execution_context.md §3.2): Chronicle 生成の成否 (status) を持ち、
+        # 退役 (step 3 の anchor 前進) を「Chronicle 生成が済んだ」ときだけ許す (SEA 監査 S2)。
         # "disabled" (トグル OFF / weave 無効) で前進するのは設計判断 — Chronicle を
-        # 切った persona は「編纂なしで忘れる」を選んでおり、前進を止めると
+        # 切った persona は「Chronicle 生成なしで忘却する」を選んでおり、前進を止めると
         # metabolism が永久デッドロックする。
-        # 退場時圧縮 (§4-1): 編纂対象は**今回退場させる範囲そのもの**。範囲は連続
-        # とは限らない (提示コンテキストの途中を畳むため) ので、fold ごとに区切って渡し、離れた
-        # 範囲が一つのあらすじに束ねられること (§4-5 連続束ねのみ) を防ぐ。
+        # eviction 時圧縮 (§4-1): Chronicle 生成対象は**今回古い会話の圧縮 (eviction) を行う範囲そのもの**。
+        # 範囲は連続とは限らない (提示コンテキストの途中を圧縮するため) ので、fold ごとに区切って渡し、
+        # 離れた範囲が一つのあらすじに統合 (consolidation) されること (§4-5 連続区間のみの統合) を防ぐ。
         #
-        # 編纂対象 (chronicle_eligibility_filter) と fold の集合はほぼ一致する
-        # (2026-08-29 裁定で機構タグ handy_tool / spell / event_message の除外を
-        # 解除。session_digest も 2026-07-28 から編纂対象)。残る除外は Stelis
+        # Chronicle 生成対象 (chronicle_eligibility_filter) と fold の集合はほぼ一致する
+        # (2026-08-29 設計決定で機構タグ handy_tool / spell / event_message の除外を
+        # 解除。session_digest も 2026-07-28 から Chronicle 生成対象)。残る除外は Stelis
         # スレッド・除外 line_role (sub_line / meta_judgment / nested)・非
         # committed scope (discardable / volatile) で、いずれも main_line の
-        # 提示に立たない行なので fold にもまず現れない (例外は committed へ
-        # 昇格したメタ判断 — 提示には立つが line_role で編纂対象外のまま)。
-        # あらすじが生まれなかった fold は `_apply_eviction_plan` が「あらすじを
-        # 持たない fold は退場させない」で拾う (退場そのものを見送るので、
+        # 提示に出ない行なので fold にもまず現れない (例外は committed へ
+        # 昇格したメタ判断 — 提示には出るが line_role で Chronicle 生成対象外のまま)。
+        # あらすじが生成されなかった fold は `_apply_eviction_plan` が「あらすじを
+        # 持たない fold は圧縮しない」で保護する (eviction そのものをスキップするので、
         # 消えるのではなく生ログのまま残る)。
         chronicle_status = "disabled"
         if chronicle_enabled:
@@ -5232,63 +5454,63 @@ class SessionLifecycle:
                 )
             except Exception as exc:
                 LOGGER.warning("[metabolism] Chronicle generation failed: %s", exc)
-                # generate_chronicle は通常内部で "failed" に写像するが、素通り
-                # した例外にもレート制限の小休止 (C-1) を効かせる。
+                # generate_chronicle は通常内部で "failed" に変換するが、捕捉されず通過
+                # した例外にもレート制限後のクールダウン (C-1) を適用する。
                 self._note_metabolism_rate_limit(
                     getattr(persona, "persona_id", None), exc,
                 )
                 chronicle_status = "failed"
 
         # (旧 2.5. Track Chronicle generation は W4 で廃止 —
-        # experience_structure.md §11-10 の裁定。既存 Track Chronicle データと
+        # experience_structure.md §11-10 の設計決定。既存 Track Chronicle データと
         # 読み込み側は残る。再訪問題は docs/issues/track_episode_continuity.md)
 
         # 2.7. Recall embedding maintenance — Chronicle 生成の成否・トグルとは独立に、
-        # 未埋め込みの Chronicle/ページ/Fragment を毎回埋める (ローカル・無料)。
-        # Chronicle 生成に相乗りさせると早期 return の巻き添えでバックログが溜まる
+        # 未埋め込みの Chronicle/ページ/Fragment を毎回埋め込む (ローカル・無料)。
+        # Chronicle 生成と同時実行させると早期 return に巻き込まれてバックログが溜まる
         # (2026-07-04 の実測で確認済み)。自動想起 (ゾーン C) の再現率を支える。
         self.ensure_recall_embeddings(persona)
 
-        # 2.8. スルース (sluice) — Chronicle 生成後・eviction 前の温まった
-        # prefix で、押し出される会話からコア記憶・手帳メモ・約束を採取する。
-        # 確実に通るゲート (autonomous_behavior_v3.md §13.3): スルースが失敗したら
-        # 退場を止める — あらすじ生成の失敗と同格で、anchor が据え置かれるので
+        # 2.8. Sluice (記憶抽出) — Chronicle 生成後・eviction 前のキャッシュ有効期限内の
+        # prefix を使って、圧縮対象となる会話からコア記憶・手帳メモ・約束を抽出する。
+        # 必須ゲート (autonomous_behavior_v3.md §13.3): Sluice が失敗したら
+        # 古い会話の圧縮 (eviction) を止める — あらすじ生成の失敗と同格で、anchor が据え置かれるので
         # watermark 超過が残り、次の maybe_run_metabolism が自然に再試行する。
-        # 旧 gold_panning の「失敗しても退場が進む」柔らかい格は廃止 (2026-08-19)。
-        # 編纂が failed / deferred の回は走らせない — 退場は既に止まっており、
-        # 走らせるとパンマーカーだけ前進して再試行時の担当範囲が痩せる。
+        # 旧 gold_panning の「失敗しても eviction が進む」緩い扱いは廃止 (2026-08-19)。
+        # Chronicle 生成が failed / deferred の回は実行しない — eviction は既に止まっており、
+        # 実行すると処理済み位置マーカーだけ前進して再試行時の対象範囲が狭まる。
         sluice_status = "ok"
         sluice_seen_ids: Optional[List[str]] = None
         sluice_seen_end: Optional[str] = None
         sluice_finalize = None
-        # 冷たいときの飛ばし (docs/intent/sluice_coverage_gaps.md 第一段 A):
-        # 担当範囲 (パンマーカーから窓の末尾まで) の保存行の字数が、一発の
-        # スルースの呼び出しに入る量 (SAIVERSE_SLUICE_MAX_SPAN_CHARS) を超えて
-        # いたら走らせない。判定は**量** — 位置 (マーカーが窓の中に居るか) で
-        # 引くと、一度飛ばした後にマーカーが永久に窓の外となり、スルースが
-        # 二度と走らなくなる (intent 整合性レビュー c-1)。飛ばした回は退場を
-        # そのまま進め (退役ゲートで "ok"/"disabled" と同格)、窓から出て行く
-        # 未見の範囲を memory.db (sluice_skipped_spans) に記録する — 後から
-        # 通す仕組み (第二段) がこの記録を読む。
+        # キャッシュ期限切れ時のスキップ (docs/intent/sluice_coverage_gaps.md 第一段 A):
+        # 対象範囲 (処理済み位置マーカーから窓の末尾まで) の保存行の字数が、1 回の
+        # Sluice (記憶抽出) 呼び出しに収まる量 (SAIVERSE_SLUICE_MAX_SPAN_CHARS) を超えて
+        # いたら実行しない。判定基準は**量** — 位置 (マーカーが窓の中に居るか) で
+        # 判定すると、一度スキップした後にマーカーが永久に窓の外となり、Sluice が
+        # 二度と走らなくなる (intent 整合性レビュー c-1)。スキップした回は古い会話の圧縮 (eviction) を
+        # そのまま進め (退役ゲートで "ok"/"disabled" と同格)、窓から外れる
+        # 未処理の範囲を memory.db (sluice_skipped_spans) に記録する — 後から
+        # 処理する仕組み (第二段) がこの記録を読む。
         #
-        # 飛ばす条件はもう一つある (docs/issues/sluice_skip_ignores_model_context.md):
-        # スルースが実際に送る中身 (そのモデルの会話の範囲まるごと + 指示文) が
-        # そのモデルに入らないとき。字数の判定はマーカーから末尾までしか測らない
-        # ので、モデルを切り替えると素通りする。こちらは LLM を呼ぶ直前に
-        # run_sluice が SluiceInputTooLargeError で知らせ、下の except で同じ
-        # 飛ばしの扱い (範囲の記録 → 畳みの適用) に合流する。
+        # スキップする条件はもう一つある (docs/issues/sluice_skip_ignores_model_context.md):
+        # Sluice が実際に送る中身 (そのモデルの会話の範囲全体 + 指示文) が
+        # そのモデルのコンテキスト上限に入らないとき。字数の判定はマーカーから末尾までしか測らない
+        # ので、モデルを切り替えるとチェックを通過してしまう。こちらは LLM を呼ぶ直前に
+        # run_sluice が SluiceInputTooLargeError を送出し、下の except で同じ
+        # スキップの扱い (範囲の記録 → 圧縮の適用) に合流する。
         sluice_skipped_range: Optional[Tuple[str, str]] = None
         sluice_unseen_msgs: Optional[List[Dict[str, Any]]] = None
         if chronicle_status in ("ok", "disabled"):
             from sea.sluice import SluiceStorageUnavailableError, get_max_span_chars
             from sea.sluice import is_enabled as sluice_is_enabled
             if sluice_is_enabled():
-                # 担当範囲の判定はパンマーカーの上に立つ。マーカーが読めない回は
-                # 判定そのものが成立しないので、飛ばしも通常のスルースも走らせず
-                # 退場を止め、次回の maybe_run_metabolism に委ねる (2026-09-09
-                # Codex 指摘)。読み取り障害を「マーカー無し」と読み違えると担当
-                # 範囲が窓全体に広がり、既に採取済みの履歴まで「通っていない
-                # 範囲」として記録したうえで退場させてしまう。
+                # 対象範囲の判定は処理済み位置マーカーを基準にする。マーカーが読めない回は
+                # 判定そのものが成立しないので、スキップ処理も通常の Sluice (記憶抽出) も実行せず
+                # 古い会話の圧縮 (eviction) を止め、次回の maybe_run_metabolism に委ねる (2026-09-09
+                # Codex 指摘)。読み取り障害を「マーカー無し」と誤認すると対象
+                # 範囲が窓全体に広がり、既に抽出済みの履歴まで「未処理の
+                # 範囲」として記録したうえで eviction させてしまう。
                 try:
                     unseen_msgs = self._sluice_unseen_window_messages(
                         persona, current_messages,
@@ -5321,11 +5543,11 @@ class SessionLifecycle:
             from sea.sluice import SluiceInputTooLargeError
             try:
                 from sea.sluice import run_sluice
-                # window_anchor_id: 実行頭に撮った窓の起点をスルースへ渡し、
+                # window_anchor_id: 実行開始時に取得した窓の起点を Sluice (記憶抽出) へ渡し、
                 # プロンプト組成をこの起点に凍結する — 実行中に Chronicle が
-                # 確定して機構1 (§14-2) が動いても、退場計画の土台とスルース
-                # 入力は同じ窓のまま (2026-08-24 まはー裁定「一回の整理は
-                # 一つの一貫した窓で最後まで走る」)。
+                # 確定して機構1 (§14-2) が動いても、古い会話の圧縮 (eviction)
+                # 計画の土台と Sluice 入力は同じ窓のまま (2026-08-24 まはーの
+                # 設計決定「一回の整理は一つの一貫した窓で最後まで走る」)。
                 sluice_summary = run_sluice(
                     self, persona, building_id, current_messages, evict_count,
                     event_callback, finalize=False,
@@ -5337,10 +5559,10 @@ class SessionLifecycle:
                 sluice_finalize = (sluice_summary or {}).get("finalize")
             except SluiceInputTooLargeError as exc:
                 # 送る中身がそのモデルに入らない (LLM は呼ばれていない)。量に
-                # よる飛ばしと同じ扱い: 範囲を記録して畳みを進める。レート制限
-                # ではないので小休止は置かない。
+                # よるスキップと同じ扱い: 範囲を記録して圧縮を進める。レート制限
+                # ではないのでクールダウンは置かない。
                 if sluice_unseen_msgs is None:
-                    # 担当範囲が撮れていない (スルースの有効判定がこの間に
+                    # 担当範囲が取得できていない (Sluice (記憶抽出) の有効判定がこの間に
                     # 反転した等) — 記録なしで範囲を出さない (fail-closed)。
                     LOGGER.warning(
                         "[sluice] input does not fit the model context but the "
@@ -5366,27 +5588,28 @@ class SessionLifecycle:
                 LOGGER.exception(
                     "[sluice] failed; eviction blocked, will retry on next metabolism",
                 )
-                # レート制限起因なら persona 単位の小休止を置く (C-1)。
+                # レート制限起因なら persona 単位のクールダウン期間を置く (C-1)。
                 self._note_metabolism_rate_limit(
                     getattr(persona, "persona_id", None), exc,
                 )
                 sluice_status = "failed"
 
-        # 2.9. 二段の検算と確定 (Codex 第五巡 修正 2 — v3 §13.3 の不変条件:
-        # 全経験は退場前に一度本人の目を通る)。seen_ids が None なのは disabled
-        # スキップだけで、そのとき退場は「採取なしで忘れる」設計どおり進む。
+        # 2.9. 二段の検証と確定 (Codex 第五巡 修正 2 — v3 §13.3 の不変条件:
+        # 全経験は古い会話の圧縮 (eviction) 前に一度本人の目を通る)。
+        # seen_ids が None なのは disabled スキップだけで、そのとき eviction は
+        # 「抽出なしで忘れる」設計どおり進む。
         #
-        # ① 確定 (マーカー前進 + 台帳 completed) のゲート: マーカーの新位置
+        # ① 確定 (マーカー前進 + DB 記録 completed) のゲート: マーカーの新位置
         #    (seen_span_end) 以前の窓のメッセージが**全件 seen に含まれる**とき
-        #    だけ確定する。コールド実行の anchor 前進で窓の頭が LLM 入力から
+        #    だけ確定する。コールド実行の anchor 前進で窓の先頭が LLM 入力から
         #    漏れた回にマーカーを進めると、その未提示メッセージは次回の担当
-        #    範囲からも漏れて永遠に採取されない — その回は確定を保留し、記録は
+        #    範囲からも漏れて永遠に抽出されない — その回は確定を保留し、記録は
         #    applied のまま次回の再適用に委ねる。
-        # ② 退場のゲート: 退場計画の対象 ID **全件**が seen に含まれるときだけ
-        #    退場する。新着 (seen の後ろ) が計画に入った回はここで止まる —
-        #    ①は通る (マーカーは未提示を跨がない) ので確定は済み、次回の
-        #    Metabolism が新しいスルースで新着を見てから退場する (現行の
-        #    「新着は退場見送り → 次回の新スルース」経路)。
+        # ② eviction のゲート: eviction 計画の対象 ID **全件**が seen に含まれる
+        #    ときだけ圧縮する。新着 (seen の後ろ) が計画に入った回はここで
+        #    止まる — ①は通る (マーカーは未提示を跨がない) ので確定は済み、
+        #    次回の Metabolism が新しい Sluice (記憶抽出) で新着を見てから
+        #    圧縮する (現行の「新着は eviction スキップ → 次回の新 Sluice」経路)。
         if sluice_status == "ok" and sluice_seen_ids is not None:
             finalize_ok = _marker_advance_is_safe(
                 current_messages, sluice_seen_ids, sluice_seen_end,
@@ -5417,11 +5640,11 @@ class SessionLifecycle:
                 )
                 sluice_status = "unseen_tail"
 
-        # 飛ばした範囲の記録は退場の適用と同じ回にだけ書く (退場しない回に
-        # 書くと、出て行っていない範囲が「未採取のまま退場した」記録になる)。
-        # 記録が書けない回は退場を見送る (fail-closed) — 代替の制約「通って
-        # いない範囲はユーザーに分かる状態で明示する」(intent 追加の決定 1) を
-        # 記録なしで破らない。
+        # スキップした範囲の記録は古い会話の圧縮 (eviction) の適用と同じ回にだけ書く
+        # (eviction しない回に書くと、まだ残っている範囲が「未抽出のまま圧縮された」
+        # 記録になる)。記録が書けない回は eviction をスキップする (fail-closed) —
+        # 代替の制約「通っていない範囲はユーザーに分かる状態で明示する」
+        # (intent 追加の決定 1) を記録なしで破らない。
         if (chronicle_status in ("ok", "disabled")
                 and sluice_status == "skipped_cold"
                 and sluice_skipped_range is not None):
@@ -5435,14 +5658,14 @@ class SessionLifecycle:
                 )
                 sluice_status = "failed"
 
-        # 3. Update anchor to new window start — S2 ガード: 編纂が済んだ
-        # ("ok") か編纂を持たない設計 ("disabled")、かつスルースが通った
-        # ("ok") か、量の条件または送る中身がモデルに入らないことで飛ばした
-        # ("skipped_cold" — 未見の範囲は記録済み)
+        # 3. Update anchor to new window start — S2 ガード: Chronicle 生成が済んだ
+        # ("ok") か Chronicle 生成を持たない設計 ("disabled")、かつ Sluice
+        # (記憶抽出) が通った ("ok") か、量の条件または送る中身がモデルに入らない
+        # ことでスキップした ("skipped_cold" — 未見の範囲は記録済み)
         # ときだけ退役する。failed / deferred は据え置き — watermark 超過が
         # 残るので、次の maybe_run_metabolism が自然に再試行する
         # (beat_execution_context.md §3.2 / autonomous_behavior_v3.md §13.3、
-        # 飛ばしの裁定は docs/intent/sluice_coverage_gaps.md)。
+        # スキップの設計決定は docs/intent/sluice_coverage_gaps.md)。
         if (chronicle_status in ("ok", "disabled")
                 and sluice_status in ("ok", "skipped_cold")):
             self._apply_eviction_plan(
@@ -5452,12 +5675,12 @@ class SessionLifecycle:
             # 4. Dynamic State Sync + 提示の節約: 可視化は model の節目 —
             # anchor を進めた model の (persona, model) snapshot だけを再 capture
             # する (§3.2。他 model の提示コンテキストは自分の節目まで prefix を
-            # 変えない = prefix cache 保護)。その head を描き直した**後**に、
-            # 用の済んだ操作通知を提示から下ろし、現在地でない部屋の様子を一行へ
-            # 縮める (docs/intent/presented_context_reduction.md 設計 1/2)。
+            # 変えない = prefix cache 保護)。その head を再生成した**後**に、
+            # 用の済んだ操作通知を提示から除外し、現在地でない部屋の様子を一行へ
+            # 短縮する (docs/intent/presented_context_reduction.md 設計 1/2)。
             # 順番が要る: 通知が重複になるのは head が今の状態を見せてからで、
-            # 先に下ろすと一拍だけ「通知も head も古い」瞬間ができる。
-            # head の描き直しはこの回に必ず要る (起点が動いた) ので前提条件なし。
+            # 先に除外すると一拍だけ「通知も head も古い」瞬間ができる。
+            # head の再生成はこの回に必ず要る (起点が動いた) ので前提条件なし。
             self.reduce_presentation(persona, model_key, require_pending=False)
 
             # 5. Notify completion
@@ -5477,23 +5700,27 @@ class SessionLifecycle:
                 "maybe_run_metabolism",
                 chronicle_status, sluice_status, model_key,
             )
-            # 退場は見送るが、会話以外の縮みはここでも走らせる (2026-09-10
-            # レビュー二巡目)。編纂・スルースが失敗し続けるペルソナは退場に
-            # 届かないまま提示が育つ — 縮みは LLM を呼ばないので、失敗の巻き
-            # 添えで止める理由が無い。前提条件つき (縮めるものが無ければ head の
-            # 描き直しごと見送る) なので、再試行のたびに前置きが割れることはない。
-            self.reduce_presentation(persona, model_key)
+            # 古い会話の圧縮 (eviction) はスキップするが、会話以外の知覚データ短縮・
+            # 通知除外 (reduce_presentation) はここでも走らせる (2026-09-10
+            # レビュー二巡目)。Chronicle 生成・Sluice (記憶抽出) が失敗し続ける
+            # ペルソナは eviction に届かないまま提示が育つ — reduce_presentation は
+            # LLM を呼ばないので、失敗の巻き添えで止める理由が無い。前提条件つき
+            # (短縮・除外対象が無ければ head の再生成ごとスキップする) なので、
+            # 再試行のたびにプロンプト先頭 (head) のキャッシュ一致が割れることはない。
+            self.reduce_presentation(
+                persona, model_key, before_reply=before_reply,
+            )
             if chronicle_status not in ("ok", "disabled"):
                 message = "記憶の整理を見送りました（Chronicle生成が完了しなかったため、次回に再試行します）"
                 ret = chronicle_status  # "failed" / "deferred" (手動入口の結果報告用)
             elif sluice_status == "unseen_tail":
-                # スルース自体は成功している (採取とマーカー前進は確定済み)。
-                # 退場だけを次回へ譲る。理由を戻り値で運ぶ — 手動入口
-                # (run_manual_compaction → arasuji.py / organize-memory) が
+                # Sluice (記憶抽出) 自体は成功している (抽出とマーカー前進は確定済み)。
+                # 古い会話の圧縮 (eviction) だけを次回へ譲る。理由を戻り値で運ぶ —
+                # 手動入口 (run_manual_compaction → arasuji.py / organize-memory) が
                 # 「別の整理が処理中」(claim 競合の文面) と混同して報告しない
                 # ため (docs/issues/archive/metabolism_deferral_mislabeled_as_window_claim.md 従)。
-                # 読めていない範囲は末尾の新着とは限らない (冷えた起点の前進で
-                # 窓の頭側が漏れる並びが実機の初出) — 文面で新着と断定しない。
+                # 読めていない範囲は末尾の新着とは限らない (キャッシュ期限切れによる
+                # 起点の前進で窓の先頭側が漏れる並びが実機の初出) — 文面で新着と断定しない。
                 message = "記憶の整理を見送りました（今回の採取で読めていない範囲があるため、次回に改めて整理します）"
                 ret = "deferred_sluice_unseen"
             else:
@@ -5511,33 +5738,42 @@ class SessionLifecycle:
         self, persona, model_key: Optional[str] = None,
         *, drop_notices: bool = True,
     ) -> bool:
-        """縮みの判断を台帳へ書き留める (:meth:`reduce_presentation` の下請け)。
+        """知覚データの短縮・通知除外 (reduce_presentation) の判断を DB へ記録する (:meth:`reduce_presentation` の下請け)。
 
-        正典: docs/intent/presented_context_reduction.md 設計 1 / 設計 2。
-        やることは縮みの判断の永続化だけ — 台帳の行も確定文面も書き換えず、
-        部屋の記帳に印を追加し、操作通知の境界を進める。以後の提示の組成
-        (:func:`sea.runtime_context.list_presented_perception_blocks`) がそれを
-        読むだけになる。だから提示が変わるのは Metabolism の瞬間だけで、移動や
-        発言では変わらない (プロンプトキャッシュの前方一致の保護)。
+        基準仕様: docs/intent/presented_context_reduction.md 設計 1 / 設計 2。
+        やることは短縮・除外の判断の永続化だけ — 既存の DB 記録の行も確定文面も
+        書き換えず、部屋の記録に短縮済みフラグを追加し、操作通知の境界を進める。
+        以後の提示の組み立て (:func:`sea.runtime_context.list_presented_perception_blocks`)
+        がそれを読むだけになる。だから提示が変わるのは Metabolism の瞬間だけで、
+        移動や発言では変わらない (プロンプトキャッシュの前方一致の保護)。
 
         ``model_key`` は**操作通知の境界の持ち主** — 境界は head と同じ
         (persona, model) の単位で持つ。``drop_notices=False`` はその model の
-        head を描き直せなかった回で、通知は提示に残す (部屋の様子は head と
-        無関係なので縮める)。
+        head を再生成できなかった回で、通知は提示に残す (部屋の様子は head と
+        無関係なので短縮する)。
 
-        呼び出しは :meth:`reduce_presentation` の一点だけ。失敗は WARN に倒す
-        (fail-open) — Metabolism 本体は既に確定しており、縮めそこねても提示が
-        従来どおり大きいだけで、失われるものは無い。次の Metabolism がやり直す。
+        呼び出しは :meth:`reduce_presentation` の一点だけ。失敗時は WARN として扱う
+        (fail-open) — Metabolism 本体は既に確定しており、短縮・除外に失敗しても
+        提示が従来どおり大きいだけで、失われるものは無い。次の Metabolism がやり直す。
 
-        Returns: 縮みの記録を書けたか。
+        Returns: 短縮・除外によって提示内容が実際に変わったか (境界の前進または部屋の短縮が
+            1 件以上発生し commit できたとき True)。
         """
         adapter = getattr(persona, "sai_memory", None)
         if adapter is None or not getattr(adapter, "is_ready", lambda: False)():
             return False
         try:
-            from sai_memory.presented_reduction import mark_presentation_reductions
+            from sai_memory.presented_reduction import (
+                get_notice_cutoff,
+                mark_presentation_reductions,
+            )
             with adapter._db_lock:
                 try:
+                    prev_cutoff = (
+                        get_notice_cutoff(adapter.conn, model_key)
+                        if (drop_notices and model_key)
+                        else 0
+                    )
                     result = mark_presentation_reductions(
                         adapter.conn, model_key, drop_notices=drop_notices,
                     )
@@ -5557,66 +5793,94 @@ class SessionLifecycle:
             "[metabolism] presentation reduction recorded (persona=%s): %s",
             getattr(persona, "persona_id", "?"), result,
         )
-        return True
+        notices_advanced = bool(
+            drop_notices and model_key
+            and int(result.get("notices_through", 0)) > prev_cutoff
+        )
+        rooms_shrunk = int(result.get("rooms_shrunk", 0)) > 0
+        return notices_advanced or rooms_shrunk
 
     def reduce_presentation(
         self, persona, model_key: Optional[str] = None,
-        *, require_pending: bool = True,
+        *,
+        require_pending: bool = True,
+        before_reply: bool = False,
+        update_cache_state: Optional[bool] = None,
     ) -> bool:
-        """head を描き直してから提示を縮める — 縮みへの**唯一の入口**。
+        """head を再生成してから提示を短縮・整理する — reduce_presentation への**唯一の入口**。
 
-        正典: docs/intent/presented_context_reduction.md 設計 1 / 設計 2。
-        会話以外の内容 (用の済んだ操作通知・現在地でない部屋の様子) を縮める
-        仕事は、条件の違う入口が 6 つあるのでここ一枚に寄せてある。
+        基準仕様: docs/intent/presented_context_reduction.md 設計 1 / 設計 2。
+        会話以外の内容 (用の済んだ操作通知・現在地でない部屋の様子) を短縮・除外する
+        仕事は、条件の違う入口が 6 つあるのでここに集約してある。
 
-        **順序は入れ替えられない**: 先に head を描き直し
+        **順序は入れ替えられない**: 先に head を再生成し
         (:meth:`~saiverse.dynamic_state.DynamicStateManager.on_metabolism`)、
-        その後で縮める。操作通知は head が今の状態を見せるまで唯一の情報源
-        なので、先に下ろすと一拍だけ「通知も head も古い」瞬間ができる。
+        その後で短縮・除外する。操作通知は head が今の状態を見せるまで唯一の情報源
+        なので、先に除外すると一拍だけ「通知も head も古い」瞬間ができる。
 
-        **head を描き直せなかった回は操作通知を下ろさない** (2026-09-10 レビュー
+        **head を再生成できなかった回は操作通知を除外しない** (2026-09-10 レビュー
         二巡目)。``on_metabolism`` は失敗を例外ではなく ``False`` で返す
         (persona / building 不明の無言 False、dispatch 失敗の WARN + False) ので、
         戻り値を捨てると head が古いまま通知だけが消える。部屋の様子は head に
-        載らないので、この回も縮める。
+        載らないので、この回も短縮する。
 
-        **「描き直せた」は Section 単位で確かめる** (2026-09-10 最終検分)。
+        **「再生成できた」は Section 単位で確かめる** (2026-09-10 最終レビュー)。
         head の capture は Section ごとの失敗を例外にせず、古い値を据え置くか
-        その Section を head から落とすだけなので、dispatch の成立だけでは
+        その Section を head から除外するだけなので、dispatch の成功だけでは
         「今の状態を見せている」と言えない。**通知を出す Section**
         (:data:`~saiverse.dynamic_state.NOTICE_SOURCE_SECTIONS` — コア記憶・机・
-        Memopedia 目次・スペル一覧・アドオンからの案内) が全部撮り直せた回にだけ
-        通知を下ろす。
-        境界は一方向なので、古い head のまま下ろすと、そのペルソナはその変化を
+        Memopedia 目次・スペル一覧・アドオンからの案内) が全部再取得できた回にだけ
+        通知を除外する。
+        境界は一方向なので、古い head のまま除外すると、そのペルソナはその変化を
         知る手段を恒久的に失う。失敗が続く限り通知が残るのは安全側で正しい。
 
-        **境界は model ごと・部屋の印はペルソナ共通**。一文で言うと「操作通知は、
-        そのモデルの head が描き直されたときに、そのモデルの提示から下りる。
+        **境界は model ごと・部屋のフラグはペルソナ共通**。一文で言うと「操作通知は、
+        そのモデルの head が再生成されたときに、そのモデルの提示から除外される。
         部屋は head と無関係なのでペルソナ共通」。model の同定は head と同じ解決
         (:func:`~sea.head_pipeline.integration.resolve_default_model_key`) を通す。
 
         ``require_pending`` は前提条件の有無:
 
-        - ``True`` (既定) — 縮めるものが実際にあるとき (安い読みだけの
+        - ``True`` (既定) — 短縮・除外するものが実際にあるとき (低コストな読み取り専用の
           :func:`~sai_memory.presented_reduction.has_pending_reductions`) にしか
-          動かない。**head の描き直しごと見送る**。超過が続く限り毎ターン通る
-          入口 (門・計画が空の回・退場を見送った回・小休止) で無条件に動かすと、
-          プロンプトの前置きが毎回変わってキャッシュの前方一致が無駄に割れ続ける。
-        - ``False`` — head の描き直しがそもそも要る回 (退場して起点が動いた回・
-          印戻しだけで収まった回。可視化の同期がこの回の本来の仕事) だけ。
+          動かない。**head の再生成ごとスキップする**。超過が続く限り毎ターン通る
+          入口 (ガード処理・計画が空の回・eviction をスキップした回・クールダウン中) で
+          無条件に動かすと、プロンプト先頭 (head) が毎回変わってキャッシュの前方一致が
+          無駄に割れ続ける。
+        - ``False`` — head の再生成がそもそも要る回 (古い会話の圧縮 (eviction) で
+          起点が動いた回・要約表示への再圧縮 (_refold_raw_view_folds) だけで
+          収まった回。可視化の同期がこの回の本来の仕事) だけ。
 
-        **冪等** — 縮みの記録は境界の前進と記帳への印の追加だけなので、二度目の
-        呼び出しでは前提条件が偽になって何もしない。
+        **再実行しても安全 (冪等)** — reduce_presentation の記録は境界の前進と DB 記録へのフラグ追加
+        だけなので、二度目の呼び出しでは前提条件が偽になって何もしない。
 
-        Beat ロックはここでは取らない (入口には門のようにロックの外のものがある)。
-        同時に走る本体との競合は、縮みの書き込みが SAIMemory の ``_db_lock`` の
-        内側で完結し、境界は一方向・記帳の印は追加のみであることで無害になる。
+        Beat ロックはここでは取らない (入口には事前ガード処理のようにロックの外のものが
+        ある)。同時に走る本体との競合は、短縮・除外の書き込みが SAIMemory の
+        ``_db_lock`` の内側で完結し、境界は一方向・DB 記録のフラグは追加のみで
+        あることで無害になる。
 
-        SAIMemory が未 ready の回は縮みの記録を書けないが、``require_pending=False``
-        の回の**head の描き直しは走らせる** — あちらは可視化の同期という別の
-        仕事で、記憶の読み書きに依らない (縮みの相乗りでその仕事を落とさない)。
+        SAIMemory が未 ready の回は短縮・除外の記録を書けないが、``require_pending=False``
+        の回の**head の再生成は走らせる** — あちらは可視化の同期という別の
+        仕事で、記憶の読み書きに依らない (短縮・除外処理への便乗でその処理をスキップしない)。
 
-        Returns: 縮みの記録まで進んだか (前提条件が偽 / 読めなかった回は False)。
+        ``update_cache_state`` (既定は ``require_pending`` と同値) が True のときは、
+        実際に提示内容が変わった回 (head の再生成または知覚データの短縮・通知除外が
+        発生した回) に限り :meth:`_update_cache_state_after_presentation_change` で
+        ``SessionAnchor`` の ``(TTL_SECONDS, UPDATED_AT)`` を更新する:
+
+        - 何も変わらなかった回 (短縮対象なし / head 再生成なし・部屋短縮 0 件) は
+          ``SessionAnchor`` に一切触れず、生きているキャッシュの状態をそのまま保つ。
+        - ``before_reply=False`` (返答後・手動整理・定期監視ワーカー) は
+          :meth:`cache_broken_stamp` で失効扱いにする。
+        - ``before_reply=True`` (返答直前の緊急圧縮経路) は有効期限内の行なら
+          :meth:`cache_fresh_stamp` で現行設定の TTL と現在時刻へ更新し、直後の
+          ``resolve_metabolism_anchor`` による §14-2 自動前進で復元直後の窓が同じ
+          Pulse 内で閉じられるのを防ぐ (既に期限切れの行は失効扱いのまま)。
+        - ``require_pending=False`` (古い会話の圧縮や要約表示への再圧縮の後) は直前の
+          :meth:`save_folded_ranges` が既にキャッシュ状態を更新済みなので既定では触らない。
+
+        Returns: 提示内容の変更 (head 再生成または短縮・除外の記録) が成立したか
+            (前提条件が偽 / 読めなかった回・SAIMemory 未 ready の回は False)。
         """
         adapter = getattr(persona, "sai_memory", None)
         memory_ready = (
@@ -5650,6 +5914,7 @@ class SessionLifecycle:
                     getattr(persona, "persona_id", "?"), resolved_model,
                 )
                 return False
+        head_dispatched = False
         head_rebuilt = False
         stale_sections: FrozenSet[str] = frozenset()
         try:
@@ -5662,17 +5927,18 @@ class SessionLifecycle:
                 persona, self.manager, model_key=resolved_model,
             ))
             # on_metabolism は pipeline 未初期化・未導入を「対象外 = True」で
-            # 返す (入室の再配送判定の意味論)。縮みにとっての「描き直せた」は
-            # pipeline が実在して dispatch が成立したときだけ (2026-09-10
-            # Codex 三巡目の指摘 — 未初期化の True を成功と読むと、head が
-            # 一度も描かれていない環境で通知だけが下りる)。
+            # 返す (入室の再送信判定の仕様)。reduce_presentation にとっての
+            # 「再生成できた」は pipeline が実在して dispatch が成功したときだけ
+            # (2026-09-10 Codex 三巡目の指摘 — 未初期化の True を成功と読むと、
+            # head が一度も生成されていない環境で通知だけが除外される)。
             if dispatched and head_pipeline_ready():
-                # dispatch が成立しても、Section ごとの capture 失敗は例外に
+                head_dispatched = True
+                # dispatch が成功しても、Section ごとの capture 失敗は例外に
                 # ならない (古い値の据え置き / 欠損)。**通知を出す Section**
-                # (コア記憶・机・Memopedia 目次・スペル一覧) が一つでも撮り
-                # 直せていなければ、head はその変化について古いまま — 通知を
-                # 下ろすと、境界は一方向なのでそのペルソナは変化を知る手段を
-                # 恒久的に失う (2026-09-10 最終検分)。
+                # (コア記憶・机・Memopedia 目次・スペル一覧) が一つでも再取得
+                # できていなければ、head はその変化について古いまま — 通知を
+                # 除外すると、境界は一方向なのでそのペルソナは変化を知る手段を
+                # 恒久的に失う (2026-09-10 最終レビュー)。
                 stale_sections = head_sections_not_freshly_captured(
                     persona, resolved_model,
                 )
@@ -5681,11 +5947,25 @@ class SessionLifecycle:
             LOGGER.exception("[dynamic_state] on_metabolism failed")
         if not head_rebuilt:
             self._note_head_not_redrawn(persona, resolved_model, stale_sections)
+        perceptions_changed = (
+            bool(self._reduce_presented_perceptions(
+                persona, resolved_model, drop_notices=head_rebuilt,
+            ))
+            if memory_ready else False
+        )
+        presentation_changed = head_dispatched or perceptions_changed
+        should_update_cache = (
+            require_pending if update_cache_state is None else update_cache_state
+        )
+        if should_update_cache and presentation_changed:
+            self._update_cache_state_after_presentation_change(
+                getattr(persona, "persona_id", None),
+                resolved_model,
+                preserve_active_window=before_reply,
+            )
         if not memory_ready:
             return False
-        return self._reduce_presented_perceptions(
-            persona, resolved_model, drop_notices=head_rebuilt,
-        )
+        return presentation_changed
 
     def _retry_extraction_backlog(
         self,
@@ -5693,38 +5973,38 @@ class SessionLifecycle:
         event_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
         chronicle_enabled: bool = True,
     ) -> None:
-        """失敗した抽出の拾い直し（付箋 backlog）。Metabolism の頭で呼ぶ。
+        """失敗した抽出の再試行（再試行キュー backlog）。Metabolism の先頭で呼ぶ。
 
         抽出が発火するのは「チャンクが Chronicle として確定する瞬間」の一度きり
-        で、確定済みチャンクは再実行で冪等スキップされる —— 失敗した抽出には
-        本編の再実行では二度と番が回らない。だから回収は**編纂の計画・確認・
-        claim から独立**させ、Metabolism の頭に置く。編纂対象が無い夜も、確認を
-        断った回も、claim が競合した回も回収は走る。
+        で、確定済みチャンクは再実行で重複スキップ (冪等) される —— 失敗した抽出には
+        本編の再実行では二度と番が回らない。だから回収は**Chronicle 生成の計画・確認・
+        claim から独立**させ、Metabolism の先頭に置く。Chronicle 生成対象が無い夜も、
+        確認を断った回も、claim が競合した回も回収は走る。
 
         （Sol レビュー 2026-08-06 F4: 以前は generate_chronicle の中ほどにあり、
-        「編纂対象なし → return」の向こう側だった —— 静かな夜が続くと付箋は
-        永久に残り、「次回の記憶の整理でやり直します」という画面の約束が嘘に
-        なっていた。）
+        「Chronicle 生成対象なし → return」の向こう側だった —— 静かな夜が続くと
+        backlog は永久に残り、「次回の記憶の整理でやり直します」という画面の約束が
+        嘘になっていた。）
 
-        **課金の同意について**: ここは編纂の確認ダイアログより手前なので、
-        拾い直しの LLM コールはそのダイアログの承認を通らない。通せない ——
-        通すと元の穴 (確認を断つと永久に回収されない) が戻る。代わりに
+        **課金の同意について**: ここは Chronicle 生成の確認ダイアログより手前なので、
+        再試行の LLM コールはそのダイアログの承認を通らない。通せない ——
+        通すと元の抜け漏れ (確認を断つと永久に回収されない) が戻る。代わりに
         次の三つで縛る:
 
-        1. 走ってよいのは「確認なしで編纂してよい」と設定されている persona
-           だけ (``AUTONOMOUS_CHRONICLE_ENABLED``)。拾い直しは常に確認ダイアログ
+        1. 走ってよいのは「確認なしで Chronicle 生成してよい」と設定されている persona
+           だけ (``AUTONOMOUS_CHRONICLE_ENABLED``)。再試行は常に確認ダイアログ
            の外側で起きるので、判断材料はこの設定しかない。**Pulse の種別は
-           見ない** —— ``_current_pulse_type`` は Pulse の外 (§14 の先回り畳み
-           など) で残留値になり、認可の根拠にできない (Codex 二巡 #1)。
+           見ない** —— ``_current_pulse_type`` は Pulse の外 (§14 の期限切れ時の
+           事前圧縮など) で残留値になり、認可の根拠にできない (Codex 二巡 #1)。
         2. 対象は「一度は確定と共に承認された抽出のうち失敗した分」だけ。
-           付箋 1 枚につき LLM 1 回、1 枚あたり 3 回まで (それ以上は止まる)。
-        3. 走ったことは画面通知に出す (黙って課金しない)。
+           backlog 1 件につき LLM 1 回、1 件あたり 3 回まで (それ以上は止まる)。
+        3. 走ったことは画面通知に出す (通知なしで課金しない)。
 
         止めるときは**止まっていることを見せる**。Chronicle 自体を切っている
-        persona では抽出も拾い直しも走らないが、付箋が残っているなら WARN で
-        毎回知らせる —— 黙って永久に溜まるのが元の欠陥だった (Codex 三巡 #3)。
+        persona では抽出も再試行も走らないが、backlog が残っているなら WARN で
+        毎回知らせる —— 無通知のまま永久に溜まるのが元の欠陥だった (Codex 三巡 #3)。
 
-        LLM クライアントは、拾い直せる付箋が実際にあるときだけ用意する。
+        LLM クライアントは、再試行できる backlog エントリが実際にあるときだけ用意する。
         """
         adapter = getattr(persona, "sai_memory", None)
         if not adapter or not adapter.is_ready():
@@ -5743,7 +6023,7 @@ class SessionLifecycle:
             )
             pending, total = counts["claimable"], counts["total"]
             if not total:
-                # 付箋が無い回も一行だけ残す。何も出ないと「頭で呼ばれている」
+                # 再試行キュー (backlog) が無い回も一行だけ残す。何も出ないと「先頭で呼ばれている」
                 # こと自体が実機で確かめられない (まはーは常に DEBUG で見ている)
                 LOGGER.debug(
                     "[extraction-backlog] 付箋なし — 拾い直しは不要 (persona=%s)",
@@ -5752,8 +6032,8 @@ class SessionLifecycle:
                 return
 
             if pending < total:
-                # 上限まで試して止まっている付箋。拾い直しは走らないので、
-                # 残っていること自体を毎回知らせる (黙って諦めない)
+                # 上限まで試して止まっている再試行キュー (backlog) 項目。再試行は走らないので、
+                # 残っていること自体を毎回知らせる (通知せずに放置しない)
                 LOGGER.warning(
                     "[extraction-backlog] 上限まで試して止まっている付箋が "
                     "%d 件あります (persona=%s) — この範囲の知識は自動では"
@@ -5823,9 +6103,9 @@ class SessionLifecycle:
                     ),
                 })
         except Exception:
-            # 拾い直しそのものが落ちた回。付箋は残るので次の Metabolism で
-            # もう一度番が回る —— Metabolism 本体は続ける (編纂を巻き添えに
-            # しない)。ただし WARN に畳まない: 記憶の追記が今回落ちている
+            # 再試行そのものが落ちた回。再試行キュー (backlog) は残るので次の Metabolism で
+            # もう一度番が回る —— Metabolism 本体は続ける (Chronicle 生成を巻き添えに
+            # しない)。ただし WARN に抑えない: 記憶の追記が今回落ちている
             LOGGER.error(
                 "[extraction-backlog] 拾い直しが実行できませんでした "
                 "(persona=%s) — 付箋は残るので次回もう一度試みます",
@@ -5888,12 +6168,12 @@ class SessionLifecycle:
     def _note_metabolism_rate_limit(
         self, persona_id: Optional[str], exc: BaseException,
     ) -> None:
-        """Metabolism 系 LLM の失敗理由がレート制限なら、その persona に小休止を置く。
+        """Metabolism 系 LLM の失敗理由がレート制限なら、その persona にクールダウン期間を置く。
 
         docs/intent/sluice_coverage_gaps.md 第一段 C-1: 走行単位で止めるだけだと
         自律の Pulse ごとに再試行の 429 が続く — persona 単位で一定時間
         (SAIVERSE_METABOLISM_RATE_LIMIT_COOLDOWN_S、既定 600 秒)、LLM を伴う
-        Metabolism の仕事を見送る。判定は例外の型 (:func:`_is_rate_limit_error`)。
+        Metabolism の処理をスキップする。判定は例外の型 (:func:`_is_rate_limit_error`)。
         """
         if not persona_id or not _is_rate_limit_error(exc):
             return
@@ -5908,7 +6188,7 @@ class SessionLifecycle:
         )
 
     def _metabolism_rate_limit_active(self, persona_id: Optional[str]) -> bool:
-        """その persona が RateLimitError 後の小休止中か。明けていれば記録を消す。"""
+        """その persona が RateLimitError 後のクールダウン中か。明けていれば記録を消す。"""
         if not persona_id:
             return False
         key = str(persona_id)
@@ -5931,9 +6211,10 @@ class SessionLifecycle:
         message_ids / 時間範囲) を付けて propagate する。それ以外の例外は
         error_code "unknown"、本文は str(exc)。
 
-        レート制限起因なら、あわせて persona 単位の小休止
-        (:meth:`_note_metabolism_rate_limit`) を置く — 編纂・束ねの 429 も
-        スルースの 429 と同じ扱い (sluice_coverage_gaps 第一段 C-1)。
+        レート制限起因なら、あわせて persona 単位のクールダウン
+        (:meth:`_note_metabolism_rate_limit`) を置く — Chronicle 生成・上位要約への
+        統合 (consolidation) の 429 も Sluice (記憶抽出) の 429 と同じ扱い
+        (sluice_coverage_gaps 第一段 C-1)。
         """
         self._note_metabolism_rate_limit(persona_id, exc)
         failure = {
@@ -5956,7 +6237,7 @@ class SessionLifecycle:
         """その persona の直近の generate_chronicle の失敗理由を返して消す (無ければ None)。
 
         手動生成のジョブ (api/routes/people/arasuji.py) が "failed" を受けた
-        ときに呼び、error_code / error_meta をジョブ台帳へ写す。
+        ときに呼び、error_code / error_meta をジョブ記録テーブルへ転記する。
         """
         with self._chronicle_failures_lock:
             return self._chronicle_failures.pop(
@@ -5968,16 +6249,17 @@ class SessionLifecycle:
     ) -> None:
         """generate_chronicle が "ok" を返す直前に、走行の内訳を persona ごとに保持する。
 
-        内訳 (機構 G): ``compiled_messages`` = 新しい一次あらすじに編纂した
-        メッセージ数 / ``absorbed_messages`` = 隣のあらすじへ合流した
-        メッセージ数。残り (未被覆のまま終わった分) は三系統:
-        ``silent_messages`` = 発話ゼロで自動編纂しなかった分 (``silent_runs``
-        はその run 数) / ``skipped_messages`` = 吸収の skip で未被覆のまま
-        残った分 (``skipped_reasons`` は理由別 {理由: メッセージ数}) /
-        ``deferred_messages`` = fold 照会失敗で吸収を見送った分
+        内訳 (機構 G): ``compiled_messages`` = 新しい一次あらすじとして Chronicle 生成
+        したメッセージ数 / ``absorbed_messages`` = 隣のあらすじへ統合した
+        メッセージ数。残り (要約漏れのまま終わった分) は三系統:
+        ``silent_messages`` = 発話ゼロで自動 Chronicle 生成しなかった分 (``silent_runs``
+        はその run 数) / ``skipped_messages`` = 短チャンクの統合 (absorption) の
+        skip で要約漏れのまま残った分 (``skipped_reasons`` は理由別 {理由: メッセージ数}) /
+        ``deferred_messages`` = fold 照会失敗で統合をスキップした分
         (``deferred_runs`` はその run 数)。``consolidated_folds`` = この走行で
-        確定した束ね (一次あらすじを上位へまとめた回数) — 編纂ゼロで束ねだけの
-        走行が「編纂しました」という嘘の完了文にならないための材料。
+        確定した上位要約への統合 (consolidation: 一次あらすじを上位へまとめた回数) —
+        新規 Chronicle 生成ゼロで上位統合だけの走行が「生成しました」という嘘の
+        完了文にならないための材料。
         """
         with self._chronicle_failures_lock:
             self._chronicle_breakdowns[
@@ -5995,9 +6277,9 @@ class SessionLifecycle:
     ) -> Optional[Dict[str, Any]]:
         """その persona の直近の "ok" 走行の内訳を返して消す (無ければ None)。
 
-        補修ジョブ (api/routes/people/arasuji.py の _run_coverage_repair_job)
-        が完了メッセージへ「編纂 N 件 / 合流 M 件 / 残り K 件」を写すのに使う
-        — 残りがあるのに完了の顔だけで終わらない (機構 G)。
+        要約漏れ修復ジョブ (api/routes/people/arasuji.py の _run_coverage_repair_job)
+        が完了メッセージへ「生成 N 件 / 合流 M 件 / 残り K 件」を転記するのに使う
+        — 残りがあるのに完了の見た目だけで終わらない (機構 G)。
         """
         with self._chronicle_failures_lock:
             return self._chronicle_breakdowns.pop(
@@ -6014,8 +6296,8 @@ class SessionLifecycle:
     ) -> str:
         """Generate Chronicle entries via episode-aligned chunk planning.
 
-        体験の構造 工程(2) (W4): 編纂は episode 整列チャンク
-        (sai_memory/arasuji/alignment.py — 恒等転写 / 恒等圧縮 / サイズ束ね)
+        体験の構造 工程(2) (W4): Chronicle 生成は episode 整列チャンク
+        (sai_memory/arasuji/alignment.py — 恒等転写 / 恒等圧縮 / サイズ統合)
         で行う。旧 20 件固定バッチ (ArasujiGenerator.generate_unprocessed)
         は本入口からは廃止された。
 
@@ -6025,32 +6307,32 @@ class SessionLifecycle:
         呼ばれるため ``persona._current_pulse_type`` は前回 Pulse の残留値で
         あてにならない — force はその不定性を回避する意味もある。
 
-        ``compile_groups`` は退場時圧縮の対象 (chronicle_eviction.md §2/§5):
-        指定時、**今回退場させる範囲そのもの**だけを編纂する。退場する集合と
-        編纂する集合を一致させることで、下限「退場したものは必ず編纂されている」
-        が手続きとして保証される。範囲は連続とは限らない (提示コンテキストの途中を畳むため)
-        ので、fold ごとの message id 列を並べて渡し、離れた範囲が一つのあらすじに
-        束ねられること (§4-5 連続束ねのみ) を防ぐ。自動経路
-        (_run_metabolism_locked) が退場計画から渡す。force / session close 等の
-        全量整理は None (現行どおり全未編纂を時系列で整列)。
+        ``compile_groups`` は古い会話の圧縮 (eviction) 時の対象 (chronicle_eviction.md §2/§5):
+        指定時、**今回 eviction する範囲そのもの**だけを Chronicle 生成する。eviction
+        する集合と生成する集合を一致させることで、下限「eviction されたものは必ず
+        Chronicle 生成されている」が手続きとして保証される。範囲は連続とは限らない
+        (提示コンテキストの途中を圧縮するため) ので、fold ごとの message id 列を
+        並べて渡し、離れた範囲が一つのあらすじに統合されること (§4-5 連続区間のみの
+        統合) を防ぐ。自動経路 (_run_metabolism_locked) が eviction 計画から渡す。
+        force / session close 等の全量整理は None (現行どおり全未生成を時系列で整列)。
 
         全入口 (①応答後 Metabolism ②会話前 anchor 失効 ③手動 organize-memory
-        ④session close ⑤①内 sluice) が合流する一点のため、編纂の冪等
-        claim (実行台帳 kind="metabolism.run"、M1 の解) はここで行う
-        (beat_execution_context.md §3.2 — 編纂は persona に一度)。
+        ④session close ⑤①内 sluice) が合流する一点のため、Chronicle 生成の冪等
+        claim (実行記録テーブル execution_ledger kind="metabolism.run"、M1 の解) は
+        ここで行う (beat_execution_context.md §3.2 — 生成は persona に一度)。
 
         Returns:
             status 文字列。呼び出し元 (_run_metabolism_locked) が anchor 退役の
             ゲートに使う (SEA 監査 S2):
 
-            - "ok": 編纂成功、または編纂対象なし (退役してよい)
+            - "ok": Chronicle 生成成功、または生成対象なし (退役してよい)
             - "disabled": ここでは返さない (Chronicle トグルの評価は呼び出し元
               _run_metabolism_locked が行い、OFF なら本関数を呼ばない)。ただし
               非 user Pulse で AUTONOMOUS_CHRONICLE_ENABLED=False の確認スキップは
-              「編纂しないことを選んでいる」ポリシー OFF なのでこれに該当する
+              「生成しないことを選んでいる」ポリシー OFF なのでこれに該当する
             - "failed": 例外・LLM 失敗・環境不備 (anchor 据え置き → 次回再試行)
             - "deferred": 確認 timeout/拒否、または claim 競合 (別入口が同じ提示コンテキストを
-              編纂中/編纂済み。anchor 据え置き → 次回再試行)
+              生成中/生成済み。anchor 据え置き → 次回再試行)
         """
         from sai_memory.arasuji import init_arasuji_tables
         from sai_memory.arasuji.alignment import (
@@ -6085,16 +6367,16 @@ class SessionLifecycle:
             LOGGER.warning("[metabolism] SAIMemory not available for Chronicle generation")
             return "failed"
 
-        # 帰化バックフィル (W4 D7): 既存 entry に coverage_chars を刻む
+        # 帰化バックフィル (W4 D7): 既存 entry に coverage_chars を書き込む
         # (一回きり・冪等・LLM なし)。**dry 予測より前に**実行する — dry が
         # 近似値で動くと実測 backfill 後の列のあふれ判定と食い違い、
-        # 「予測 0 → 早期 return → backfill に永久に到達しない」が成立する
+        # 「予測 0 → 早期 return → backfill に永久に到達しない」が起きてしまう
         # (Codex W4 三巡 #3)。帰化はメタデータ補完で確認ゲートの対象外。
         #
         # テーブルの用意も backfill も DDL / commit を伴う書き込み。共有接続
-        # なので adapter の錠前の内側で行う —— ロック外の commit は他所の開いた
+        # なので adapter のロックの内側で行う —— ロック外の commit は他所の開いた
         # トランザクションを途中で確定させる (Codex 六巡 #2)。LLM は呼ばないので
-        # 錠を持ったままでも待たせない。
+        # ロックを持ったままでも他を待たせない。
         from sai_memory.arasuji.bands import backfill_coverage
         with adapter._db_lock:
             init_arasuji_tables(adapter.conn)
@@ -6108,14 +6390,14 @@ class SessionLifecycle:
         all_messages = get_messages_for_chronicle(adapter.conn)
 
         # 要約してよい上限 (arasuji_levels.md §16-2): 全量計画 (compile_groups
-        # なし = 被覆補修 / 一括生成) は、温かい提示窓と**現在モデルの窓**の下を
-        # 掘らない — 掘ると生きている会話を丸ごとあらすじにする (2026-09-03
-        # 実害) か、head のあらすじ枠と生の提示の二重提示が起きる。上端の解決と
-        # 絞りは見積もり (estimate_chronicle_generation_cost) と同じ関数の対
-        # (resolve_compile_ceiling + clip_messages_before_position) を通す —
-        # 表示と実走が違う数を言ってはならない。実走なので現在モデルの冷えた
-        # 起点の前進は永続化する (persist_advance=True)。退場時圧縮
-        # (compile_groups あり) は自分の温かい窓を意図して畳む経路なので対象外。
+        # なし = 要約漏れの修復 (coverage_repair) / 一括生成) は、有効期限内の提示窓と
+        # **現在モデルの窓**の領域に踏み込まない — 踏み込むと生きている会話を丸ごと
+        # あらすじにする (2026-09-03 実害) か、head のあらすじ枠と生の提示の二重提示が
+        # 起きる。上限位置の解決と絞り込みは見積もり (estimate_chronicle_generation_cost) と
+        # 同じ関数の対 (resolve_compile_ceiling + clip_messages_before_position) を通す —
+        # 表示と実走で件数が食い違ってはならない。実走なので現在モデルの期限切れ状態の
+        # 起点の前進は永続化する (persist_advance=True)。古い会話の圧縮 (eviction:
+        # compile_groups あり) は自分の有効期限内の窓を意図して圧縮する経路なので対象外。
         if compile_groups is None:
             try:
                 from sea.coverage_repair import resolve_compile_ceiling
@@ -6124,8 +6406,8 @@ class SessionLifecycle:
                     persona=persona, persist_advance=True,
                 )
             except Exception as exc:
-                # 上端が分からないまま全量を編纂すると、温かい窓の下を掘る
-                # リスクを黙って踏む — fail-closed で止める (次回再試行)。
+                # 上限位置が分からないまま全量を Chronicle 生成すると、有効期限内の窓に
+                # 踏み込むリスクをそのまま通してしまう — fail-closed で止める (次回再試行)。
                 LOGGER.warning(
                     "[metabolism] compile ceiling resolution failed; refusing "
                     "the full-plan compile (persona=%s)",
@@ -6147,25 +6429,26 @@ class SessionLifecycle:
                     total_before, len(all_messages),
                 )
 
-        # 退場時圧縮 (§4-1): 編纂対象を「今回退場させる範囲そのもの」に絞る。
-        # 退場する集合と編纂する集合が一致することが、下限「退場したものは必ず
-        # 編纂されている」の手続き上の保証になる (chronicle_eviction.md §2)。
+        # 古い会話の圧縮 (eviction) 時処理 (§4-1): Chronicle 生成対象を「今回 eviction
+        # する範囲そのもの」に絞る。eviction する集合と生成する集合が一致することが、
+        # 下限「eviction されたものは必ず Chronicle 生成されている」の手続き上の保証になる
+        # (chronicle_eviction.md §2)。
         run_groups: Optional[List[List[str]]] = None
         if compile_groups is not None:
             wanted = {mid for group in compile_groups for mid in group}
             all_messages = [m for m in all_messages if m.id in wanted]
-            # 群の切れ目 = run の切れ目。提示コンテキストの途中を畳むと範囲は不連続になるので、
-            # 離れた範囲が一つのあらすじに束ねられないようにする (§4-5)。
-            # 渡すのは群の**全 id** — 「群の先頭 id の手前で切る」形は、
+            # グループの切れ目 = run の切れ目。提示コンテキストの途中を圧縮すると範囲は不連続になるので、
+            # 離れた範囲が一つのあらすじに統合 (consolidation) されないようにする (§4-5)。
+            # 渡すのはグループの**全 id** — 「グループの先頭 id の手前で切る」形は、
             # 先頭が Chronicle 除外対象 (除外タグ / line_role / Stelis) だと
-            # その id が編纂対象に居らず、境界が一度も立たなかった
+            # その id が生成対象に居らず、境界が一度も立たなかった
             # (docs/issues/archive/chronicle_run_boundary_lost_by_excluded_tag.md)。
-            # 群が連続範囲であることの検算は渡す側の仕事 —
+            # グループが連続範囲であることの検証は渡す側の仕事 —
             # eviction_plan.compile_groups_from_folds (提示コンテキストの完全な
             # 並びを持つのはあちら側だけ)。
             run_groups = compile_groups
 
-        # チャンク計画 (arasuji_levels.md §4)。processed_ids / サイズ束ねを
+        # チャンク計画 (arasuji_levels.md §4)。processed_ids / サイズ統合を
         # 純関数に集約 — コスト見積もり (estimate.py) と同じ計画を共有する。
         _cur = adapter.conn.execute(
             "SELECT DISTINCT json_each.value "
@@ -6181,19 +6464,19 @@ class SessionLifecycle:
             run_groups=run_groups,
         )
 
-        # 列のあふれ束ねの dry 予測 (Codex W4 #3/#4): 新チャンク確定後に発生する
-        # 統合 LLM 回数を実行と同じ選定ロジックで数え、確認ゲートの LLM 数に
-        # 含める。plan が空でも列のあふれ backlog (前回の束ね失敗の残り) があれば
-        # 実行に進む — 「新チャンクが無いと列の束ねが永久に再試行されない」抜けの
+        # 階層列のあふれによる上位要約への統合 (consolidation) の dry 予測 (Codex W4 #3/#4):
+        # 新チャンク確定後に発生する統合 LLM 回数を実行と同じ選定ロジックで数え、確認ゲートの
+        # LLM 数に含める。plan が空でも階層列のあふれ backlog (前回の統合失敗の残り) があれば
+        # 実行に進む — 「新チャンクが無いと上位要約への統合が永久に再試行されない」抜けの
         # 閉塞。
         from sai_memory.arasuji.bands import plan_band_overflow
-        # 束ね (dry / 実行) は提示中の圧縮区間を参照しない — 提示は視点で
-        # あって共有の記録に拒否権を持たない (chronicle_consolidation_veto_
-        # removal 機構 A、2026-09-27)。下の全モデル fold 集約は**吸収専用**
-        # (吸収は隣人の本文を作り直すので、提示中の digest を開けない —
-        # 第二段まで現状維持)。
-        # None = 照会失敗 = fold の有無が不明 → 吸収はその回を見送る
-        # (Codex P1-5 — 待つのは常に安全)。束ねは照会結果に依存しない。
+        # 上位要約への統合 (consolidation: dry / 実行) は提示中の圧縮区間を参照しない —
+        # 提示は視点であって共有の記録に拒否権を持たない (chronicle_consolidation_veto_
+        # removal 機構 A、2026-09-27)。下の全モデル fold 集約は**短チャンクの統合
+        # (absorption) 専用** (absorption は隣接する要約の本文を作り直すので、提示中の
+        # digest を展開できない — 第二段まで現状維持)。
+        # None = 照会失敗 = fold の有無が不明 → absorption はその回をスキップする
+        # (Codex P1-5 — 待つのは常に安全)。consolidation は照会結果に依存しない。
         folded_entry_ids: Optional[Set[str]] = None
         try:
             folded_entry_ids = self.collect_folded_chronicle_entry_ids(
@@ -6204,16 +6487,16 @@ class SessionLifecycle:
                 "[metabolism] folded-range collection failed", exc_info=True,
             )
 
-        # 極小 run の隣人吸収 (arasuji_tiny_run_absorption、2026-08-31 裁定 5):
-        # 適用は**全量計画 (compile_groups=None = 被覆補修 / 一括生成) のみ**。
-        # 通常の Metabolism 畳み (退場範囲の編纂) には入れない。材料 0.5U 未満の
-        # run は単独で編纂せず、後ろの隣人 Lv1 を開き直して合体させる。
-        # 提示中の digest (folded_entry_ids) は開けないので、fold が不明
-        # (None) の回は吸収ごと見送る (待つのは常に安全)。
+        # 極小 run の短チャンク統合 (absorption: arasuji_tiny_run_absorption、2026-08-31 設計決定 5):
+        # 適用は**全量計画 (compile_groups=None = 要約漏れの修復 (coverage_repair) / 一括生成) のみ**。
+        # 通常の Metabolism 圧縮 (eviction 範囲の Chronicle 生成) には入れない。材料 0.5U 未満の
+        # run は単独で Chronicle 生成せず、後続の隣接 Lv1 を再編集して統合させる。
+        # 提示中の digest (folded_entry_ids) は展開できないので、fold が不明
+        # (None) の回は absorption ごとスキップする (待つのは常に安全)。
         absorption_plan = None
         pending_stale_count = 0
         _stale_marker = False
-        # fold 照会失敗で吸収を見送った極小 run の勘定 (機構 G の「残り」)。
+        # fold 照会失敗で短チャンクの統合 (absorption) をスキップした極小 run のカウント (機構 G の「残り」)。
         _deferred_tiny_runs = 0
         _deferred_tiny_messages = 0
         _full_plan_end_id = (
@@ -6225,31 +6508,31 @@ class SessionLifecycle:
                 plan_absorption,
                 split_plan_for_absorption,
             )
-            # 死んだ参照の掃除 (sweep) は tiny/stale の有無に関係なく回す
+            # 無効な参照の掃除 (sweep) は tiny/stale の有無に関係なく回す
             # (Codex 五巡 H1 — 仕事ゼロだと run_absorption 自体が呼ばれず
-            # 保険が眠る。検出は単一クエリで常時実行のコストは無視できる)。
-            # 印が付けば下の pending_stale_count が仕事に数え、run_absorption
-            # の flush が本文を語り直す。
+            # 保険が動かない。検出は単一クエリで常時実行のコストは無視できる)。
+            # フラグが立てば下の pending_stale_count が処理対象に数え、
+            # run_absorption の flush が本文を再生成する。
             #
-            # **計画より先** に置く (2026-09-01): 吸収の計画は隣人の
-            # source_ids が全生存かを検査して開き直しを決めるので、掃除が
-            # 後だと孤児参照を持つ隣人がその回は開けず、取り残しの解消が
-            # 毎回 1 巡遅れる。
+            # **計画より先** に置く (2026-09-01): 短チャンクの統合 (absorption) の
+            # 計画は隣接エントリの source_ids が全生存かを検査して再編集を決めるので、
+            # 掃除が後だと孤児参照を持つ隣接エントリがその回は再編集できず、取り残しの
+            # 解消が毎回 1 巡遅れる。
             #
             # sweep / stale 件数 / 未完了マーカーの照会例外は 0 / False へ
-            # 潰さない (Codex 六巡 J4 — 「常時実行して仕事量に数える」保証が
-            # 例外時に黙って消える)。テーブル不在の縮退は各関数の内側
+            # フォールバックしない (Codex 六巡 J4 — 「常時実行して仕事量に数える」保証が
+            # 例外時にエラーを出さずに消えてしまう)。テーブル不在の縮退は各関数の内側
             # (is_missing_table_error) が持つので、ここまで届く例外は実失敗
             # = failed で止めて再実行を促す。
             #
-            # 掃除と判定は adapter の錠前の内側で一息に行う (Codex 九巡):
+            # 掃除と判定は adapter のロックの内側でまとめて行う (Codex 九巡):
             # sweep は内部で commit する書き込みで、conn は adapter と共有な
-            # ので、ロック外の commit は他所の開いた トランザクションを途中で
+            # ので、ロック外の commit は他所の開いたトランザクションを途中で
             # 確定させる (Codex 四巡 #2 — executor.execute_plan の db_lock と
-            # 同じ教義)。件数と印の照会も同じ錠の中に入れる — 掃除と判定の
-            # 間に他 writer が割り込むと、数えた世界と印を上げ下げする世界が
+            # 同じ方針)。件数とフラグの照会も同じロックの中に入れる — 掃除と判定の
+            # 間に他 writer が割り込むと、数えた状態とフラグを操作する状態が
             # ずれる (run_absorption 冒頭の保守ブロックと同形)。LLM は呼ば
-            # ないので、錠を持ったままでも他を待たせない。
+            # ないので、ロックを持ったままでも他を待たせない。
             try:
                 from sai_memory.arasuji.absorption import (
                     _sweep_broken_parents,
@@ -6259,15 +6542,15 @@ class SessionLifecycle:
                 with adapter._db_lock:
                     # 「上位あらすじ → 消えた下位あらすじ」の死んだ子 id。
                     _sweep_broken_parents(adapter.conn)
-                    # 「Lv1 → 消えたメッセージ」も同じ理由 (UI の素の削除が
-                    # 参照を直さない) で掃く。孤児参照が残っていると吸収の
-                    # 再開検査が落ち、その隣の未被覆断片が永久に取り残される。
+                    # 「Lv1 → 消えたメッセージ」も同じ理由 (UI の単純削除が
+                    # 参照を直さない) で掃く。孤児参照が残っていると短チャンクの統合
+                    # (absorption) の再開検査が落ち、その隣の要約漏れ断片が永久に取り残される。
                     _sweep_dead_message_sources(adapter.conn)
                     # 前回の未完了 (content_stale の残り) は items ゼロでも
-                    # flush する。未完了の印だけが残った状態 (差し替え確定後の
-                    # 例外など) も仕事に数える — run_absorption が仕事ゼロを
-                    # 確認して印を外す (ローカルレビュー 2026-08-31 L1: 印が
-                    # 残ると帯の「前回の処理が完了していません」が永久表示に
+                    # flush する。未完了のフラグだけが残った状態 (差し替え確定後の
+                    # 例外など) も処理対象に数える — run_absorption が対象ゼロを
+                    # 確認してフラグを外す (ローカルレビュー 2026-08-31 L1: フラグが
+                    # 残ると画面の警告バナー「前回の処理が完了していません」が永久表示に
                     # なる)。
                     pending_stale_count = len(list_stale_upper_ids(adapter.conn))
                     _stale_marker = is_repair_incomplete(adapter.conn)
@@ -6284,7 +6567,7 @@ class SessionLifecycle:
             )
             if _tiny_chunks and folded_entry_ids is None:
                 # 見送った run のメッセージ数は内訳の「残り」に理由つきで
-                # 数える (機構 G) — 成功の顔で隠さない。
+                # 数える (機構 G) — 成功扱いにして隠さない。
                 _deferred_tiny_runs = len(_tiny_chunks)
                 _deferred_tiny_messages = sum(
                     len(c.messages) for c in _tiny_chunks
@@ -6297,10 +6580,10 @@ class SessionLifecycle:
                 )
                 plan = normal_plan
             elif _tiny_chunks:
-                # 計画の例外は「見送り = ok」に潰さない (Codex 六巡 J3):
-                # 潰すと極小 run が黙って捨てられ、ジョブは成功の顔で閉じる。
+                # 計画の例外は「スキップ = ok」に握りつぶさない (Codex 六巡 J3):
+                # 握りつぶすと極小 run がエラーを出さずに捨てられ、ジョブは成功扱いとして閉じる。
                 # failed で返せばジョブ UI に失敗が出て再実行を促す。
-                # fold 不明 (上の分岐) は設計上の見送りであって失敗ではない —
+                # fold 不明 (上の分岐) は設計上のスキップであって失敗ではない —
                 # 従来どおり ok 側。
                 try:
                     from sea.coverage_repair import window_thread_id
@@ -6309,8 +6592,8 @@ class SessionLifecycle:
                         _processed_ids,
                         target_chars=chronicle_band_budget(),
                         excluded_entry_ids=frozenset(folded_entry_ids),
-                        # 末尾の帯は窓が読むスレッドの行だけ (引き戻しで
-                        # 窓に入れられるのはそこだけ)
+                        # 末尾の未要約区間は窓が読むスレッドの行だけ (アンカーの巻き戻し
+                        # (run_tail_rewind) で窓に入れられるのはそこだけ)
                         window_thread_id=window_thread_id(persona),
                     )
                 except Exception as exc:
@@ -6321,8 +6604,8 @@ class SessionLifecycle:
                     )
                     self._note_chronicle_failure(_failure_persona_id, exc)
                     return "failed"
-                # 吸収できない発話あり run (機構 E) は通常チャンクとして
-                # 整列計画へ合流させる — 参考文脈つきの通常の生成で独立の
+                # 短チャンクの統合 (absorption) ができない発話あり run (機構 E) は通常チャンクとして
+                # 整列計画へ合流させる — 参考コンテキストつきの通常の生成で独立の
                 # 一次あらすじにする。LLM 数は合流先 (plan.llm_calls) が
                 # 数えるので absorption 側とは二重計上しない。
                 from sai_memory.arasuji.absorption import (
@@ -6345,11 +6628,11 @@ class SessionLifecycle:
             skipped_reasons: Optional[Dict[str, int]] = None,
             consolidated_folds: int = 0,
         ) -> None:
-            """走行の内訳 (機構 G) を記録する — 補修ジョブが完了文へ写す。
+            """走行の内訳 (機構 G) を記録する — 要約漏れ修復ジョブが完了文へ転記する。
 
-            発話ゼロ (silent) と fold 照会失敗の見送り (deferred) は計画段階で
-            確定しているので、仕事なしの早期 return でもここを通す — silent
-            だけの走行が内訳なしの完了顔で終わらない。
+            発話ゼロ (silent) と fold 照会失敗のスキップ (deferred) は計画段階で
+            確定しているので、対象なしの早期 return でもここを通す — silent
+            だけの走行が内訳なしの完了表示だけで終わらない。
             """
             payload: Dict[str, Any] = {
                 "compiled_messages": compiled,
@@ -6394,9 +6677,9 @@ class SessionLifecycle:
                 "[metabolism] Nothing to compile or consolidate "
                 "(%d unprocessed messages)", plan.total_unprocessed,
             )
-            # 編纂対象なし = claim せず no-op (退役は許す)。silent / deferred の
+            # Chronicle 生成対象なし = claim せず no-op (退役は許す)。silent / deferred の
             # 残りは計画段階で確定しているので、内訳はここでも記録する —
-            # 発話ゼロだけの走行が「残り K 件」を落として完了顔にならない
+            # 発話ゼロだけの走行が「残り K 件」を落として完了表示だけにならない
             # (機構 G)。
             _note_breakdown(0, 0)
             return "ok"
@@ -6404,15 +6687,15 @@ class SessionLifecycle:
         unprocessed_count = plan.total_unprocessed
         estimated_llm_calls = plan.llm_calls + band_plan_count + _absorption_calls
 
-        # 冪等 claim 用の提示コンテキストの同定: 提示コンテキスト末尾 ID = 編纂対象の時系列末尾の
-        # メッセージ ID (all_messages は created_at 昇順)。失敗した提示コンテキストは
-        # 同じ鍵のままでも再試行できる (claim_execution は failed 行のキーを退避して
+        # 冪等 claim 用の提示コンテキストの同定: 提示コンテキスト末尾 ID = Chronicle 生成対象の
+        # 時系列末尾のメッセージ ID (all_messages は created_at 昇順)。失敗した提示コンテキストは
+        # 同じキーのままでも再試行できる (claim_execution は failed 行のキーを退避して
         # 新規 prepared を作る — Codex W4 二巡 #6)。会話が進んで提示コンテキストが
         # 伸びれば ID が変わり、それはそれで新しい claim になる。
-        # plan 空 (列の束ねのみ) の実行は claim しない — 束ねの並走防御は
-        # bands の tx 内再検査が担う (並走時の +1 LLM コールは許容)。
-        # 鍵は分割前の全量計画の末尾 (_full_plan_end_id) — 吸収へ回した極小
-        # チャンクも同じ提示コンテキストの一部なので、同定から外さない。
+        # plan 空 (上位要約への統合 (consolidation) のみ) の実行は claim しない —
+        # consolidation の並走防御は bands の tx 内再検査が担う (並走時の +1 LLM コールは許容)。
+        # キーは分割前の全量計画の末尾 (_full_plan_end_id) — 短チャンクの統合 (absorption) へ
+        # 回した極小チャンクも同じ提示コンテキストの一部なので、同定から外さない。
         _window_end_id = _full_plan_end_id
 
         # Request user confirmation before generating.
@@ -6501,7 +6784,7 @@ class SessionLifecycle:
                             ),
                             details={"persona_id": _alert_persona_id, "reason": reason},
                         )
-                    except Exception:  # noqa: BLE001 — 知らせの失敗で見送りの処理を止めない
+                    except Exception:  # noqa: BLE001 — 通知の失敗でスキップ時の処理を止めない
                         LOGGER.warning("[metabolism] Failed to post the chronicle skipped alert", exc_info=True)
                 return "deferred"
             LOGGER.info("[metabolism] Chronicle generation approved by user")
@@ -6509,10 +6792,10 @@ class SessionLifecycle:
             # No interactive route available and AUTONOMOUS_CHRONICLE_ENABLED is
             # False (or no event_callback/manager) — skip without waiting.
             # (auto / schedule / meta_judgment pulses, or pure CLI runs)
-            # 「編纂しない」ポリシー選択 = disabled 相当。deferred にすると
+            # 「Chronicle 生成しない」ポリシー選択 = disabled 相当。deferred にすると
             # 自律 Pulse しか走らない persona の anchor が永久に据え置かれる
             # (押し出された生ログは SAIMemory に残り、後続の user Pulse /
-            # session close (force=True) で編纂される)。
+            # session close (force=True) で Chronicle 生成される)。
             LOGGER.info(
                 "[metabolism] Skipping Chronicle generation confirmation "
                 "(pulse_type=%s, event_callback=%s, %d unprocessed)",
@@ -6520,32 +6803,33 @@ class SessionLifecycle:
             )
             return "disabled"
 
-        # ---- 冪等 claim (実行台帳、M1 の解) ----
+        # ---- 冪等 claim (実行記録テーブル execution_ledger、M1 の解) ----
         # 確認ゲート通過後・LLM 実行前に claim する。(kind, idempotency_key) の
-        # UNIQUE で全入口が同じ排他を通り、同じ提示コンテキストの二重編纂 (二重 LLM コスト) を
-        # 収束させる。台帳が無い環境 (旧テスト / 単体実行) は claim なしで従来
-        # どおり実行する (degrade)。claim 自体の失敗も degrade (編纂を止めない —
-        # arasuji の source_ids スキップが事後冪等の安全網として残る)。
+        # UNIQUE で全入口が同じ排他制御を通り、同じ提示コンテキストに対する重複した
+        # Chronicle 生成 (二重 LLM コスト) を収束させる。記録テーブルが無い環境
+        # (旧テスト / 単体実行) は claim なしで従来どおり実行する (degrade)。
+        # claim 自体の失敗も degrade (Chronicle 生成を止めない — arasuji の
+        # source_ids スキップが事後の冪等性の安全網として残る)。
         #
         # metabolism.run の期限と unknown の規則 (docs/intent/execution_ledger.md
         # 「metabolism.run の期限と unknown の規則 (2026-09-03)」):
-        # - 心拍: 走行中は UI へ進捗を流すたびに ledger.touch_running を呼ぶ
+        # - ハートビート: 実行中は UI へ進捗を流すたびに ledger.touch_running を呼ぶ
         #   (下の _heartbeat)。回復 tick の 1 時間期限は UPDATED_AT で測るので、
-        #   心拍が無いと 1 時間を超える一括編纂 (数万通のインポート) が生きた
-        #   まま unknown に落とされ、終了時の mark_failed が不正遷移で弾かれて
+        #   ハートビートが無いと 1 時間を超える一括 Chronicle 生成 (数万通のインポート) が
+        #   実行中のまま unknown 状態にされ、終了時の mark_failed が不正遷移で弾かれて
         #   unknown のまま残る。
         # - unknown の照合: この kind の成果物は arasuji テーブルで観測でき、
         #   確定済みチャンクは source_ids で冪等スキップされる (再実行しても
-        #   LLM は再発火しない)。だから claim が unknown に当たったら、その行を
+        #   LLM は再発火しない)。そのため claim が unknown に当たったら、その行を
         #   照合済み (completed、キーは #unknown- 付きで退避) として閉じ、新しい
-        #   claim で走る。閉じないと同じ鍵 (チャンクは古い順なので最新の未処理
+        #   claim で実行する。閉じないと同じキー (チャンクは古い順なので最新の未処理
         #   ID は変わらない) が永久に window_claimed になる。
         # - completed の退避 (2026-09-08、同 intent §11.2): claim が completed に
-        #   当たったらキーを #superseded- 付きで退避して新しい claim で走る。
-        #   Chronicle 全削除・古いログのインポート直後は鍵が前進せず、completed
-        #   でブロックすると再編纂が永久に塞がるため。二重 LLM コストは上と同じ
-        #   source_ids スキップが守り、並行の二重実行は running 行と Beat ロック
-        #   が塞ぐ。
+        #   当たったらキーを #superseded- 付きで退避して新しい claim で実行する。
+        #   Chronicle 全削除・古いログのインポート直後はキーが前進せず、completed
+        #   でブロックすると Chronicle の再生成が永久に塞がるため。二重 LLM コストは
+        #   上と同じ source_ids スキップで防ぎ、並行の二重実行は running 行と
+        #   Beat ロックで防ぐ。
         ledger = self._get_ledger()
         execution_id: Optional[str] = None
         if ledger is not None and _window_end_id is not None:
@@ -6558,10 +6842,10 @@ class SessionLifecycle:
                 # 永久に deferred にならない (Codex W4 二巡 #6)。running /
                 # applied はブロック。unknown は上の規則で一度だけ照合して
                 # 閉じ、再 claim する。completed は下の規則 (2026-09-08) で
-                # キーを退避して再走行する — Chronicle 全削除や古いログの
-                # インポート直後は鍵 (範囲の末尾メッセージ ID) が前進しない
-                # ため、completed でブロックすると再編纂が永久に塞がる。
-                # 二重 LLM コストは arasuji の source_ids スキップが守る。
+                # キーを退避して再実行する — Chronicle 全削除や古いログの
+                # インポート直後はキー (範囲の末尾メッセージ ID) が前進しない
+                # ため、completed でブロックすると Chronicle の再生成が永久に塞がる。
+                # 二重 LLM コストは arasuji の source_ids スキップで防ぐ。
                 execution_id, runnable, existing_status = ledger.claim_execution(
                     kind="metabolism.run",
                     idempotency_key=claim_key,
@@ -6576,10 +6860,10 @@ class SessionLifecycle:
                         execution_id, claim_key,
                     )
                     # 照合の失敗は degrade しない。ここで外側の except に落ちると
-                    # claim なし (追跡外) で走り、台帳上の unknown 行と追跡外の
-                    # 実走行が同じ鍵で並ぶ (追跡された別の走行と競合しうる)。
-                    # 照合できないなら見送る — unknown は次の claim でも同じ
-                    # 規則で再び照合を試みる (照合時刻は台帳が刻む、F3)。
+                    # claim なし (追跡外) で実行され、execution_ledger 上の unknown 行と
+                    # 追跡外の実実行が同じキーで並ぶ (追跡された別の実行と競合しうる)。
+                    # 照合できないならスキップする — unknown は次の claim でも同じ
+                    # 規則で再び照合を試みる (照合時刻は execution_ledger 側に記録される、F3)。
                     try:
                         ledger.reconcile_unknown(
                             execution_id,
@@ -6617,7 +6901,7 @@ class SessionLifecycle:
                     # ここで外側の except に落ちると claim なし (追跡外) で走る。
                     # 退避できないなら見送る。supersede が False (別経路が先に
                     # 動かした等) のときも新しい claim は取らず、従来どおり
-                    # deferred へ落とす。
+                    # deferred へフォールバックする。
                     try:
                         if ledger.supersede_completed(execution_id):
                             execution_id, runnable, existing_status = (
@@ -6644,7 +6928,7 @@ class SessionLifecycle:
                     )
                     return "deferred"
                 # prepared 再利用の同時二重 claim は同じ execution_id を返しうる
-                # — 席取り (prepared→running の条件付き遷移) で勝者を一意化。
+                # — 実行権の確保 (prepared→running の条件付き遷移) で勝者を一意化。
                 if not ledger.try_mark_running(execution_id):
                     LOGGER.info(
                         "[metabolism] Chronicle generation skipped: lost the "
@@ -6659,8 +6943,9 @@ class SessionLifecycle:
                 )
                 execution_id = None
 
-        # 台帳の心拍。UI へ進捗を流す場所すべてから呼ぶ (チャンク / 吸収 /
-        # 束ね / 本編開始)。台帳が壊れていても本体は止めず、警告は一度だけ。
+        # execution_ledger (記録テーブル) への心拍更新。UI へ進捗を流す場所すべてから呼ぶ
+        # (チャンク / 短チャンクの統合 (absorption) / 上位要約への統合 (consolidation) / 本編開始)。
+        # execution_ledger が壊れていても本体は止めず、警告は一度だけ。
         _heartbeat_failed = [False]
 
         def _heartbeat() -> None:
@@ -6677,11 +6962,11 @@ class SessionLifecycle:
                         execution_id, exc_info=True,
                     )
 
-        # 「Chronicleを生成しています (0/N)」はここでは出さない。前段の吸収
+        # 「Chronicleを生成しています (0/N)」はここでは出さない。前段の短チャンクの統合
         # (run_absorption) が先に走る回があり、そちらは run 一件ごとに LLM を
         # 呼ぶので実機では数分〜数十分かかる。開始メッセージを先に出すと、その
         # 間ずっと「(0/410)」のまま凍って見える (2026-09-01 まはー実機報告 —
-        # 実際は止まっておらず、前段だけで未被覆 410→258 まで進んでいた)。
+        # 実際は止まっておらず、前段だけで要約漏れ 410→258 まで進んでいた)。
         # 本編 (execute_plan) の直前で出す。
         def _emit_compile_start() -> None:
             _heartbeat()
@@ -6702,18 +6987,18 @@ class SessionLifecycle:
                     "content": f"Chronicleを生成しています ({processed}/{total})...",
                 })
 
-        # 束ね (run_band_overflow) の畳み 1 件ごと — LLM 1 コールずつ進むので、
-        # ここも画面と台帳に同じ信号を出す。束ねはチャンク確定のたびに挟まる
-        # (下の _consolidate) ので、run_band_overflow が渡す「この呼び出し内の
-        # (done, limit)」ではなく、走行全体の累計 / 承認済みの総予算で数える —
+        # 上位要約への統合 (run_band_overflow) での圧縮 1 件ごと — LLM 1 コールずつ進むので、
+        # ここも画面と execution_ledger に同じ信号を出す。上位要約への統合はチャンク確定の
+        # たびに挟まる (下の _consolidate) ので、run_band_overflow が渡す「この呼び出し内の
+        # (done, limit)」ではなく、実行全体の累計 / 承認済みの総予算で数える —
         # 呼び出しごとに (1/3) からやり直す表示にしない。
         _consolidated = [0]  # 走行全体で消費した承認予算 (試行回数) の累計
-        # 走行全体で**確定した** (親が実際にできた) 束ねの数。予算の消費とは
-        # 別に数える — 最後の呼び直しループの「進んだか」の判定に使う
+        # 実行全体で**確定した** (親要約が実際に生成された) 上位要約への統合の件数。
+        # 予算の消費とは別に数える — 最後の呼び直しループの「進んだか」の判定に使う
         # (2026-09-09 Codex 指摘。予算の消費を進捗と数えると、失敗しか返さない
         # 呼び出しでも残り予算の回数だけループが回る)。
         _band_created = [0]
-        _band_disabled = [False]  # LLM に届く前の失敗で、この走行の束ねを止めた印
+        _band_disabled = [False]  # LLM に届く前の失敗により、この実行内での上位要約への統合 (consolidation) を停止したフラグ
 
         def band_progress_fn(done, _total):
             _heartbeat()
@@ -6745,7 +7030,7 @@ class SessionLifecycle:
                     history_manager = getattr(persona, "history_manager", None)
 
                     for occupant_id in building_occupants:
-                        # 自分自身のみスキップ。ユーザーは意図的に含める (まはー裁定
+                        # 自分自身のみスキップ。ユーザーは意図的に含める (まはー設計決定
                         # 2026-07-11: 対ペルソナと同様にユーザーのページも持つ)。
                         # 旧ガード `startswith("user_")` はユーザーの occupant id が
                         # 素の数値 (例: "1") のため一度もマッチしていなかった —
@@ -6780,25 +7065,26 @@ class SessionLifecycle:
             note_callback = make_entity_callback(
                 client, adapter.conn,
                 persona_id=persona_id_str,
-                # adapter と同じ錠前で書く (渡さなくても DB ファイルの錠前に
-                # なるが、付箋の書き込みなど Memopedia を通らない経路にも要る)
+                # adapter と同じロックで書く (渡さなくても DB ファイルのロックに
+                # なるが、失敗時の再試行キュー (backlog) の書き込みなど Memopedia を通らない経路にも要る)
                 db_lock=adapter._db_lock,
             )
         except Exception as exc:
             LOGGER.warning("[metabolism] Entity extraction setup failed: %s", exc)
 
-        # (付箋 backlog の拾い直しは Metabolism の頭 —— `_retry_extraction_backlog`。
-        #  ここに置くと「編纂対象なし」の早期 return の向こう側になり、静かな夜が
+        # (失敗時の再試行キュー (backlog) の再試行は Metabolism の冒頭 —— `_retry_extraction_backlog`。
+        #  ここに置くと「Chronicle 生成対象なし」の早期 return の後になり、静かな夜が
         #  続くと永久に回収されない: Sol レビュー 2026-08-06 F4)
 
         from sai_memory.arasuji.bands import run_band_overflow
         from sai_memory.arasuji.executor import execute_plan
 
-        # 吸収の実行 (全量計画のみ)。通常チャンクの編纂 (execute_plan) より先
-        # — 歯抜けの古い区間を先に治し、上位あらすじを新しくしてから後続の
-        # 生成に「これまでの流れ」を引かせる (裁定 4 の時系列たたみ込み)。
+        # 短チャンクの統合 (absorption) の実行 (全量計画のみ)。通常チャンクの
+        # Chronicle 生成 (execute_plan) より先 — 欠損している古い区間を先に修復し、
+        # 上位あらすじを更新してから後続の生成に「これまでの流れ」を参照させる
+        # (設計決定 4 の時系列順の統合)。
         _absorbed_messages = 0  # 隣のあらすじへ合流したメッセージ数 (機構 G)
-        # skip されて未被覆のまま残った run のメッセージ数と理由別内訳 (機構 G)。
+        # skip されて要約漏れ (未要約) のまま残った run のメッセージ数と理由別内訳 (機構 G)。
         _skipped_messages = 0
         _skipped_reasons: Dict[str, int] = {}
         if _absorption_work:
@@ -6892,43 +7178,43 @@ class SessionLifecycle:
                     len(absorption_result.regenerated_upper_ids),
                 )
 
-        # 本編の開始をここで報告する (前段の吸収を跨いだ後)。
+        # 本編の開始をここで報告する (前段の短チャンクの統合 (absorption) を終えた後)。
         _emit_compile_start()
 
-        # 束ね (chronicle_consolidation): 未束ねの字数が発火閾値を超えたら、
-        # 古い側を 1 個の親に畳んで上のレベルへ送る (bands.run_band_overflow)。
+        # 上位要約への統合 (chronicle_consolidation): 未統合の字数が発火閾値を超えたら、
+        # 古い側を 1 個の親要約に圧縮して上のレベルへ送る (bands.run_band_overflow)。
         #
-        # 順序 (2026-09-03 まはー裁定): 束ねは**チャンクが確定するたび**に挟み、
-        # 走行の最後にもう一度呼ぶ。各チャンクのプロンプトに載る「これまでの
+        # 順序 (2026-09-03 まはー設計決定): 上位要約への統合は**チャンクが確定するたび**に挟み、
+        # 実行の最後にもう一度呼ぶ。各チャンクのプロンプトに載る「これまでの
         # 流れ」(context.get_episode_context_for_timerange) は確定済みあらすじを
         # 新しい側から 20 件辿り、近い過去はレベル1、遠い過去はレベル2 以上で
-        # 読む — 階層があって初めて 20 件で全史を覆える設計。束ねを最後に一度
-        # だけにすると、大量編纂 (数万通のインポート修復) の後半チャンクは
+        # 読む — 階層があって初めて 20 件で全史を覆える設計。上位要約への統合を最後に一度
+        # だけにすると、大量の Chronicle 生成 (数万通のインポート修復) の後半チャンクは
         # 直前 20 件のレベル1 しか見えず、それより前の流れを失っていた。W4
         # 移行前の generator はバッチごとに maybe_consolidate を呼んでいて、
-        # 移行 (2026-07-21) がこの挟み込みを落としていた (回帰)。
+        # 移行 (2026-07-21) がこの途中呼び出しを落としていた (回帰)。
         #
-        # 予算: 走行全体の畳み回数は確認ゲートに提示した dry 件数
+        # 予算: 実行全体の圧縮回数は確認ゲートに提示した dry 件数
         # (band_plan_count) を超えない — 実出力長のブレで連鎖が増えても承認
         # 回数を超えない。各呼び出しには残り予算だけを渡す。超過の無い回は
-        # run_band_overflow が 1 クエリの前検査で抜ける (LLM も並びの読み直しも
+        # run_band_overflow が 1 クエリの事前チェックで抜ける (LLM も並びの読み直しも
         # 走らない)。
         #
-        # 束ね失敗は編纂の成否に含めない (一次あらすじは確定済み = 情報の欠落は
-        # なく、次回の Metabolism の dry 予測が backlog を検出して自然に再試行
+        # 上位要約への統合の失敗は Chronicle 生成の成否に含めない (一次あらすじは確定済み =
+        # 情報の欠落はなく、次回の Metabolism の dry 予測が backlog を検出して自然に再試行
         # する)。batch_callback は恒等圧縮の子が初めて要約に変わる瞬間の
-        # Fragment 抽出 (intent §7)。束ね側の抽出失敗は下の器に積み、
+        # Fragment 抽出 (intent §7)。上位要約への統合側の抽出失敗は下のリストに積み、
         # execute_plan の結果へ合流させて executor 側とまとめて報告する
-        # (ERROR ログ / 台帳 / 画面通知)。
+        # (ERROR ログ / execution_ledger / 画面通知)。
         band_extraction_failures: List[str] = []
         band_extraction_failures_unrecorded: List[str] = []
 
         def _consolidate(reason: str) -> None:
             from llm_clients.exceptions import RateLimitError
 
-            # 台帳の心拍は成否に依らず 1 回打つ (finally)。失敗した畳みは進捗
-            # イベントを出さないので、progress 経由の心拍だけだとプロバイダ障害
-            # の間の走行が「観測途絶」に見える。
+            # execution_ledger への心拍更新は成否に依らず 1 回実行する (finally)。失敗した圧縮は
+            # 進捗イベントを出さないので、progress 経由の心拍更新だけだとプロバイダ障害
+            # の間の実行が「観測途絶」に見える。
             try:
                 if _consolidated[0] >= band_plan_count:
                     return
@@ -6937,7 +7223,7 @@ class SessionLifecycle:
                 # 予算は**試行回数**で消費する (Codex 指摘 2026-09-03 high):
                 # run_band_overflow の戻り値は確定数で、LLM 失敗・空応答・
                 # tx 内再検査の放棄は 0 で返る。成功数だけを累計すると超過が
-                # 残ったまま次の after_chunk が同じ残り予算で同じ畳みを再試行し、
+                # 残ったまま次の after_chunk が同じ残り予算で同じ圧縮を再試行し、
                 # 障害の間の課金回数が承認件数で縛られない。stats は失敗の
                 # 途中でも書かれているので、例外で抜けた回も同じ規則で数える。
                 stats: Dict[str, int] = {"attempts": 0, "created": 0}
@@ -6959,9 +7245,9 @@ class SessionLifecycle:
                     )
                 except RateLimitError as exc:
                     # レート制限は「もう一度呼べば通るかもしれない失敗」では
-                    # ないので、この走行の以後の束ねを止めて persona 単位の
-                    # 小休止を置く (2026-09-09 Codex 指摘)。止めないと残り予算の
-                    # 回数だけ 429 を撃ち続ける。
+                    # ないので、この実行の以後の上位要約への統合 (consolidation) を止めて
+                    # persona 単位のレート制限後のクールダウンを置く (2026-09-09 Codex 指摘)。
+                    # 止めないと残り予算の回数だけ 429 リクエストを送り続ける。
                     self._note_metabolism_rate_limit(persona_id_str, exc)
                     _band_disabled[0] = True
                     LOGGER.warning(
@@ -6971,11 +7257,11 @@ class SessionLifecycle:
                 except Exception:
                     LOGGER.exception("[bands] consolidation failed; continuing")
                     if not int(stats.get("attempts") or 0):
-                        # LLM に届く前 (前検査・並びの読み直し・計画) で転んだ =
+                        # LLM に届く前 (前検査・並びの読み直し・計画) で失敗した =
                         # 予算は減らないが、原因は次のチャンクでも同じなので、
-                        # この走行では束ねを止める。毎チャンク同じ例外を吐き
-                        # 続けない (ローカルレビュー 2026-09-03)。残りは次回の
-                        # 走行の dry 予測が数え直す。
+                        # この実行では上位要約への統合 (consolidation) を止める。
+                        # 毎チャンク同じ例外を出し続けない (ローカルレビュー 2026-09-03)。
+                        # 残りは次回の実行の dry 予測が数え直す。
                         _band_disabled[0] = True
                         LOGGER.warning(
                             "[bands] consolidation disabled for the rest of this "
@@ -7003,7 +7289,7 @@ class SessionLifecycle:
                 _heartbeat()
 
         def _merge_band_failures(exec_result) -> None:
-            """束ね側の抽出失敗を execute_plan の結果へ移す (二重計上しない)。"""
+            """上位要約への統合 (consolidation) 側の抽出失敗を execute_plan の結果へ移す (二重計上しない)。"""
             if band_extraction_failures:
                 exec_result.extraction_failures.extend(band_extraction_failures)
                 band_extraction_failures.clear()
@@ -7016,13 +7302,13 @@ class SessionLifecycle:
         def _report_extraction_failures_early(
             failures: List[str], unrecorded: List[str], what: str,
         ) -> str:
-            """走行が正常終了しない経路 (execute_plan の raise / キャンセル) での
+            """実行が正常終了しない経路 (execute_plan の raise / キャンセル) での
             抽出失敗の報告。
 
             正常終了なら下の報告ブロックが executor 側とまとめて拾うが、
             それらの経路はそこへ届かない。確定済みの分の失敗は事実として
-            残っているので、ここで同じ言い回しの ERROR を出し、台帳の失敗理由
-            にも添える (戻り値はその接尾辞。無ければ空)。
+            残っているので、ここで同じ言い回しの ERROR を出し、execution_ledger の
+            失敗理由にも添える (戻り値はその接尾辞。無ければ空)。
             """
             recorded = [e for e in failures if e not in unrecorded]
             unrecorded_ = list(unrecorded)
@@ -7056,20 +7342,21 @@ class SessionLifecycle:
             )
 
         def _finish_cancelled(exec_result) -> str:
-            """キャンセル終端 — 部分適用を completed で封印しない。
+            """キャンセル時の終了処理 — 部分適用を completed で確定しない。
 
-            completed で封印すると同じ提示コンテキストが再実行不能になる
-            (冪等マーカーは適用の成功だけを封印する — W3 教訓③ / Codex W4
-            #8)。failed 終端で claim を退け、anchor は据え置く。
+            completed で確定すると同じ提示コンテキストが再実行不能になる
+            (冪等マーカーは適用の成功だけを確定する — W3 教訓③ / Codex W4
+            #8)。failed 状態にして claim を退避し、anchor は据え置く。
             executor がチャンク境界で拾ったキャンセルも、最後のチャンクの後
-            (after_chunk の束ね・最後の束ねの最中) に押されたキャンセルも、
-            同じ終端に落とす — 後者を "ok" で閉じると、束ねの残りが無言で
-            切り捨てられたまま completed に封印される。
+            (after_chunk の上位要約への統合・最後の上位要約への統合の最中) に押された
+            キャンセルも、同じ failed 終了処理に回す — 後者を "ok" で閉じると、
+            上位要約への統合 (consolidation) の残りがサイレントに切り捨てられたまま
+            completed に確定される。
             """
             # キャンセルは正常終了の報告ブロックへ届かないので、確定済みの
-            # チャンクと挟み込み済みの束ねの抽出失敗 (_merge_band_failures 済み)
-            # をここで表へ出す (ローカルレビュー 2026-09-03: 付箋に残せなかった分
-            # の唯一の通知が消えていた)。
+            # チャンクと挟み込み済みの上位要約への統合 (consolidation) の抽出失敗
+            # (_merge_band_failures 済み) をここで表へ出す (ローカルレビュー 2026-09-03:
+            # 失敗時の再試行キュー (backlog) に残せなかった分の唯一の通知が消えていた)。
             suffix = _report_extraction_failures_early(
                 list(exec_result.extraction_failures),
                 list(exec_result.extraction_failures_unrecorded),
@@ -7093,7 +7380,7 @@ class SessionLifecycle:
                 progress_callback=progress_fn,
                 cancel_check=cancel_fn,
                 batch_callback=note_callback,
-                # 抽出失敗の付箋も adapter と同じ錠前で書く (Codex 四巡 #2)
+                # 抽出失敗時の再試行キュー (backlog) も adapter と同じロックで書く (Codex 四巡 #2)
                 db_lock=adapter._db_lock,
                 after_chunk=lambda done, total: _consolidate("after_chunk"),
             )
@@ -7102,13 +7389,13 @@ class SessionLifecycle:
             # LLMError の error_code / user_message / batch_meta (落ちたチャンク
             # のメッセージ id) を手動生成のジョブ UI へ届ける。
             self._note_chronicle_failure(_failure_persona_id, exc)
-            # 途中のチャンクまでに挟んだ束ねの抽出失敗は、正常終了の報告
-            # ブロックへ届かないのでここで表へ出す。
+            # 途中のチャンクまでに挟んだ上位要約への統合 (consolidation) の抽出失敗は、
+            # 正常終了の報告ブロックへ届かないのでここで表へ出す。
             band_suffix = _report_band_failures_on_abort()
             if ledger is not None and execution_id:
                 try:
                     # 部分生成 (途中チャンクまで確定済み) はあり得るが、確定済み
-                    # チャンクは source_ids で冪等スキップされるため再試行は安全。
+                    # チャンクは source_ids で重複スキップされる (冪等) ため、再試行しても安全。
                     ledger.mark_failed(
                         execution_id,
                         (str(exc) or type(exc).__name__) + band_suffix,
@@ -7117,28 +7404,28 @@ class SessionLifecycle:
                     LOGGER.warning("[metabolism] ledger mark_failed failed", exc_info=True)
             return "failed"
 
-        # チャンクの合間に挟んだ束ねの抽出失敗を、この時点で結果へ合流させる
-        # (キャンセルで早期 return する経路でも、確定した束ねの失敗は結果に残す)。
+        # チャンクの合間に挟んだ上位要約への統合 (consolidation) の抽出失敗を、この時点で結果へ合流させる
+        # (キャンセルで早期 return する経路でも、確定した上位要約への統合の失敗は結果に残す)。
         _merge_band_failures(exec_result)
 
-        # executor はチャンクの頭でしかキャンセルを見ない。最後のチャンクが確定
-        # した後 (after_chunk の束ねの最中) に押されたキャンセルは
+        # executor はチャンクの先頭でしかキャンセルを見ない。最後のチャンクが確定
+        # した後 (after_chunk の上位要約への統合の最中) に押されたキャンセルは
         # exec_result.cancelled に乗らないので、ここでもう一度トークンを見る。
         if exec_result.cancelled or (cancel_fn is not None and cancel_fn()):
             return _finish_cancelled(exec_result)
 
-        # 最後の束ね — 末尾のチャンクぶんの超過を畳む。チャンクが無く束ねだけの
-        # 走行 (plan 空 + band backlog) もここで実行される。
+        # 最後の上位要約への統合 (consolidation) — 末尾のチャンクぶんの超過を圧縮する。
+        # チャンクが無く上位要約への統合だけの実行 (plan 空 + band backlog) もここで実行される。
         #
         # 呼び直しのループ (2026-09-09 実機): run_band_overflow には 1 回の
-        # 呼び出しあたりの安全弁 (既定 3) があり、承認済み予算はチャンクごとの
-        # 呼び出しの累計で届く設計。束ねだけの走行は after_chunk が一度も
-        # 走らないので、1 回きりだと承認 5 件が 3 件で頭打ちになる — 予算が
-        # 残っていて前の呼び出しで**親が確定した**間は呼び直す。
+        # 呼び出しあたりの上限回数 (既定 3) があり、承認済み予算はチャンクごとの
+        # 呼び出しの累計で届く設計。上位要約への統合だけの実行は after_chunk が一度も
+        # 走らないので、1 回きりだと承認 5 件に対して 3 件で上限に達して止まる — 予算が
+        # 残っていて前の呼び出しで**親要約が確定した**間は呼び直す。
         #
         # 「進んだか」は確定数で見る (2026-09-09 Codex 指摘)。予算の消費で見ると、
         # LLM が毎回失敗する回 (created=0 / attempts=1) も「進んだ」と数えて
-        # しまい、残り予算の回数だけ失敗を叩き続ける。確定が 0 の呼び出しは
+        # しまい、残り予算の回数だけ失敗を繰り返す。確定が 0 の呼び出しは
         # 「超過が解消済み」か「失敗」で、どちらも次の呼び出しは仕事をしない。
         while True:
             _before_final = _band_created[0]
@@ -7152,8 +7439,8 @@ class SessionLifecycle:
         _merge_band_failures(exec_result)
         consolidated_count = _consolidated[0]
 
-        # 最後の束ねの最中に押されたキャンセル (run_band_overflow は畳みの合間で
-        # 抜けるだけで、キャンセルを戻り値に乗せない)。
+        # 最後の上位要約への統合 (consolidation) の最中に押されたキャンセル
+        # (run_band_overflow は圧縮の合間で抜けるだけで、キャンセルを戻り値に乗せない)。
         if cancel_fn is not None and cancel_fn():
             return _finish_cancelled(exec_result)
 
@@ -7163,9 +7450,9 @@ class SessionLifecycle:
             exec_result.created_count, exec_result.skipped_duplicates,
             consolidated_count,
         )
-        # 抽出の失敗は Chronicle の成否に畳み込まない (チャンクは確定済みで、
-        # failed 再実行しても冪等スキップにより抽出は再発火しない = 嘘の失敗)。
-        # 代わりに握り潰さず表へ出す: ERROR ログ + 台帳 + 画面通知
+        # 抽出の失敗は Chronicle 生成の成否に合算しない (チャンクは確定済みで、
+        # failed として再実行しても重複スキップ (冪等) により抽出は再発火しない = 偽の失敗)。
+        # 代わりに無視せず表面化させる: ERROR ログ + execution_ledger + 画面通知
         # (docs/issues/memopedia_writers_bypass_adapter_lock.md)。
         unrecorded = set(exec_result.extraction_failures_unrecorded)
         if exec_result.extraction_failures:
@@ -7179,7 +7466,7 @@ class SessionLifecycle:
                     len(recorded), ",".join(e[:8] for e in recorded),
                 )
             if unrecorded:
-                # 付箋に残せなかった分は拾い直しの対象にならない。
+                # 失敗時の再試行キュー (backlog) に残せなかった分は再試行の対象にならない。
                 # 「次回やり直します」と一緒くたに報告してはいけない
                 LOGGER.error(
                     "[metabolism] entity extraction failed for %d chunks "
@@ -7210,18 +7497,18 @@ class SessionLifecycle:
             except Exception:
                 LOGGER.warning("[metabolism] ledger apply/complete failed", exc_info=True)
 
-        # 走行の内訳 (機構 G): 補修ジョブが完了メッセージへ写す。編纂 =
-        # 新しい一次あらすじに入ったメッセージ数 (E の単独編纂も plan に
-        # 合流済みなのでここに含まれる) / 吸収 = 隣のあらすじへ合流した run
-        # メッセージ数 / 残り = 発話ゼロ (silent) + 吸収の skip で未被覆の
-        # まま残った分 (skipped) + fold 照会失敗の見送り (deferred)。
+        # 実行の内訳 (機構 G): 修復ジョブが完了メッセージへ出力する。Chronicle 生成 =
+        # 新しい一次あらすじに入ったメッセージ数 (E の単独 Chronicle 生成も plan に
+        # 合流済みなのでここに含まれる) / 短チャンクの統合 (absorption) = 隣のあらすじへ
+        # 合流した run メッセージ数 / 残り = 発話ゼロ (silent) + 統合の skip で要約漏れの
+        # まま残った分 (skipped) + fold 照会失敗のスキップ (deferred)。
         _note_breakdown(
             sum(e.message_count for e in exec_result.created),
             _absorbed_messages,
             skipped_messages=_skipped_messages,
             skipped_reasons=_skipped_reasons,
-            # この走行で確定した束ねの実数 — 編纂ゼロ・束ねだけの走行でも
-            # 完了文が仕事の実体 (まとめ) を言えるようにする。
+            # この実行で確定した上位要約への統合 (consolidation) の実数 — Chronicle 生成ゼロ・
+            # 上位要約への統合だけの実行でも完了文が処理内容 (まとめ) を言えるようにする。
             consolidated_folds=consolidated_count,
         )
 
@@ -7253,7 +7540,7 @@ class SessionLifecycle:
 
         自動想起 (ゾーン C) の想起インフラ整備。ローカル埋め込みのみで API コスト
         ゼロのため、Metabolism のたびに**無条件で**実行する (Chronicle 生成の
-        成否・トグルに相乗りさせない)。
+        成否・トグルに便乗・連動させない)。
 
         歴史的経緯: かつてこの処理は generate_chronicle の末尾にあり、生成の
         早期 return (未処理なし / 20件揃った run なし / 自律 Pulse の確認スキップ /
@@ -7303,12 +7590,12 @@ def _marker_advance_is_safe(
     seen_ids: List[str],
     seen_end_id: Optional[str],
 ) -> bool:
-    """パンマーカーを seen_end_id へ進めてよいか (未提示メッセージを跨がないか)。
+    """Sluice (記憶抽出) の処理済み位置マーカーを seen_end_id へ進めてよいか (未提示メッセージを跨がないか)。
 
     窓 (current_messages) の並びで seen_end_id 以前にある全メッセージが seen に
     含まれるときだけ True。跨ぐ形でマーカーが進むと、跨がれた未提示メッセージは
-    次回の担当範囲 (マーカー以降) からも漏れて永遠に採取されない (Codex 第五巡
-    修正 2 の芯)。seen_end_id が無い (マーカーは進まない) なら常に安全。
+    次回の担当範囲 (マーカー以降) からも漏れて永遠に抽出されない (Codex 第五巡
+    修正 2 の要点)。seen_end_id が無い (マーカーは進まない) なら常に安全。
     seen_end_id が窓に見つからない場合は安全側の False (確定保留)。
     """
     if not seen_end_id:
@@ -7332,13 +7619,13 @@ def _marker_advance_is_safe(
 def _sluice_skipped_range(
     plan, unseen_msgs: Sequence[Dict[str, Any]],
 ) -> Optional[Tuple[str, str]]:
-    """スルースを飛ばした回に記録する範囲 (読めていないまま畳まれるメッセージ)。
+    """Sluice (記憶抽出) をスキップした回に記録する範囲 (未処理のまま圧縮されるメッセージ)。
 
-    印より後ろ (``unseen_msgs`` — :meth:`SessionLifecycle._sluice_unseen_window_messages`
-    の結果) のうち、今回の畳みの対象 (``plan.folds`` の message_ids) に入って
-    いるものの先頭と末尾。該当が無い (畳まれる古い側を、すでに別のモデルの
-    スルースが読み終えている) なら None — 記録は書かずに畳みを進める。
-    量による飛ばしと、送る中身がモデルに入らないことによる飛ばしが同じ規則を
+    処理済み位置マーカーより後ろ (``unseen_msgs`` — :meth:`SessionLifecycle._sluice_unseen_window_messages`
+    の結果) のうち、今回の圧縮の対象 (``plan.folds`` の message_ids) に入って
+    いるものの先頭と末尾。該当が無い (圧縮される古い側を、すでに別のモデルの
+    Sluice が読み終えている) なら None — 記録は書かずに圧縮を進める。
+    量によるスキップと、送る中身がモデルに入らないことによるスキップが同じ規則を
     使う (docs/issues/sluice_skip_ignores_model_context.md)。
     """
     evicted_ids = {str(mid) for fold in plan.folds for mid in fold.message_ids}
@@ -7353,9 +7640,9 @@ def _sluice_skipped_range(
 
 
 def _describe_sluice_skipped_range(skipped_range: Optional[Tuple[str, str]]) -> str:
-    """飛ばしのログに添える、記録する範囲の一文 (範囲が空なら記録しないことを書く)。
+    """スキップのログに添える、記録する範囲の一文 (範囲が空なら記録しないことを書く)。
 
-    範囲が空 (畳まれるメッセージが全部パンマーカーより前) のときに「記録する」と
+    範囲が空 (圧縮されるメッセージがすべて処理済み位置マーカーより前) のときに「記録する」と
     書くと、実際には何も記録していないのにログだけが記録したと読める。
     """
     if skipped_range is None:
@@ -7370,13 +7657,13 @@ def _describe_sluice_skipped_range(skipped_range: Optional[Tuple[str, str]]) -> 
 
 
 def _eviction_within_seen(plan, seen_ids: List[str]) -> bool:
-    """退場計画の対象 ID 全件がスルースの見た集合に含まれるかを検算する。
+    """古い会話の圧縮 (eviction) 計画の対象 ID 全件が Sluice (記憶抽出) の処理済み集合に含まれるかを検証する。
 
-    v3 §13.3 の不変条件 (全経験は退場前に一度本人の目を通る) の退場側の検算。
-    末尾位置の勘定 (代理指標) ではなく **ID 集合の包含**で見る — コールド実行で
-    _prepare_context が anchor を前進させ、退場計画の土台とスルース入力がズレる
-    並び (Codex 第三巡 修正 1) は末尾勘定では拾えない。1 件でも欠ければ False
-    (退場見送り)。次回の Metabolism でスルースが今の窓を見れば自然に通る。
+    v3 §13.3 の不変条件 (全経験は古い会話の圧縮前に一度本人の目を通る) の eviction 側の検証。
+    末尾位置の比較 (代理指標) ではなく **ID 集合の包含**で見る — コールド実行で
+    _prepare_context が anchor を前進させ、圧縮計画の土台と Sluice 入力がズレる
+    並び (Codex 第三巡 修正 1) は末尾比較では拾えない。1 件でも欠ければ False
+    (eviction スキップ)。次回の Metabolism で Sluice が現在の窓を処理すれば自然に通る。
     """
     seen = {str(message_id) for message_id in seen_ids}
     for fold in plan.folds:
@@ -7391,23 +7678,23 @@ def collect_folded_chronicle_entry_ids(
 ) -> Optional[Set[str]]:
     """persona の全 model 行の圧縮区間が提示中の Chronicle entry id 集合。
 
-    使い手は**吸収** (sai_memory/arasuji/absorption.py の隣人の開き直し) の
-    計画と、その見積もり。吸収は隣人の本文を作り直すので、どこかのモデルの
-    窓が digest 提示中のエントリは開かない (docs/intent/
-    chronicle_consolidation_veto_removal.md 機構 C — 第二段で旧版保持へ
-    置き換えるまで現状維持)。束ね (bands.py) はこの集合を**使わない** — 提示は
-    束ねに拒否権を持たない (同 intent 機構 A、2026-09-27)。head の除外
-    (memory_weave section) が単一 model 行で読むのに対し、吸収は persona
-    単位の処理なので全 model 行を集約する。SessionLifecycle を持たない API
-    生成ジョブと共有するためモジュール関数 (manager 経由の read-only)。
+    使い手は**短チャンクの統合 (absorption)** (sai_memory/arasuji/absorption.py の
+    隣接エントリの再展開) の計画と、その見積もり。短チャンクの統合は隣接エントリの
+    本文を作り直すので、どこかのモデルの窓が digest 提示中のエントリは対象から外す
+    (docs/intent/chronicle_consolidation_veto_removal.md 機構 C — 第二段で旧版保持へ
+    置き換えるまで現状維持)。上位要約への統合 (bands.py) はこの集合を**使わない** —
+    提示は上位要約への統合 (consolidation) に拒否権を持たない (同 intent 機構 A、
+    2026-09-27)。head の除外 (memory_weave section) が単一 model 行で読むのに対し、
+    短チャンクの統合は persona 単位の処理なので全 model 行を集約する。SessionLifecycle
+    を持たない API 生成ジョブと共有するためモジュール関数 (manager 経由の read-only)。
 
     戻り値の意味 (Codex レビュー P1-5 — 失敗を空集合に潰さない):
 
     - ``set(...)`` = 集約に成功した (空集合 = 提示中の fold は無い)
     - ``None`` = **照会に失敗した = fold の有無が分からない**。呼び出し側は
-      「fold なし」と読み替えず、その回の吸収を見送ること — 提示中の digest
-      を知らずに開き直すと、提示中の文面が節目の外で書き換わる。待つのは
-      常に安全。
+      「fold なし」と読み替えず、その回の短チャンクの統合をスキップすること —
+      提示中の digest を知らずに隣接エントリを再展開すると、提示中の文面が
+      節目の外で書き換わる。待つのは常に安全。
     - manager / world DB が無い環境 (テスト等) は「fold という概念ごと無い」
       ので正当な空集合。
     """
@@ -7423,9 +7710,9 @@ def collect_folded_chronicle_entry_ids(
             folded = getattr(row, "FOLDED_RANGES_JSON", None)
             if not folded:
                 continue
-            # deserialize_folds は壊れた JSON を空リストへ縮退させる
+            # deserialize_folds は壊れた JSON を空リストへフォールバックさせる
             # (test_session_window_folds で固定済み) — ここでの例外は想定外の
-            # 破損なので「分からない」に倒す。
+            # 破損なので「分からない」として扱う。
             for fold in deserialize_folds(folded):
                 ids.update(fold.chronicle_entry_ids)
     except Exception as exc:
@@ -7445,22 +7732,22 @@ def remove_folds_referencing_entry(
 ) -> int:
     """persona の全 model 行から、指定 Chronicle エントリを指す圧縮区間の記録を外す。
 
-    あらすじエントリの手動削除 (api/routes/people/arasuji.py) の道連れ処理。
+    あらすじエントリの手動削除 (api/routes/people/arasuji.py) の連動削除 (クリーンアップ) 処理。
     エントリだけ消して記録が残ると「記録は生きているのに指す先のあらすじが無い」
-    半端な状態になり、提示は生ログに倒れる (fail-open) のに適用側の二重記録判定
-    がその範囲の再畳みを拒否して anchor が恒久に詰まる
-    (docs/issues/chronicle_eviction_applier_veto_deadlock.md 顔その2)。
+    半端な状態になり、提示は生ログへフォールバックする (fail-open) のに適用側の二重記録判定
+    がその範囲の再圧縮を拒否して anchor が恒久に詰まる
+    (docs/issues/chronicle_eviction_applier_veto_deadlock.md パターンその2)。
     派生状態 (圧縮区間の記録) の無効化は、元 (エントリ) を消す側が同じ操作の
     中で行う。
 
     記録は**丸ごと**外す (エントリ id を 1 本だけ抜いて残さない) — 複数エントリを
-    指す記録から 1 本抜くと、残りの digest が範囲全体の顔をして、消したエントリ
-    ぶんの体験が黙って隠れるため。外された範囲は生ログに戻り、次の Metabolism が
-    再畳みする (生き残ったエントリは再編纂されず引き当て直される)。
+    指す記録から 1 本抜くと、残りの digest が範囲全体を代表する形になり、消した
+    エントリぶんの体験がサイレントに隠れてしまうため。外された範囲は生ログに戻り、次の Metabolism が
+    再圧縮する (生き残ったエントリは Chronicle 再生成されず引き当て直される)。
 
     Returns:
         外した記録の数。照会・書き込みに失敗したら 0 (Metabolism 時の安全網
-        ``SessionLifecycle._drop_dead_folds`` が後から拾う)。
+        ``SessionLifecycle._drop_dead_folds`` が後から回収する)。
     """
     if manager is None or not hasattr(manager, "SessionLocal") or not persona_id:
         return 0
@@ -7468,11 +7755,11 @@ def remove_folds_referencing_entry(
     from sea.session_window import deserialize_folds, serialize_folds
     removed = 0
     try:
-        # Beat ロックで Metabolism (save_folded_ranges) と直列化する。行の
+        # Beat ロックで Metabolism (save_folded_ranges) と排他制御 (直列実行) する。行の
         # FOLDED_RANGES_JSON は列まるごとの read-modify-write なので、並走
-        # すると後勝ちで一方の書き込みが黙って消える (Codex レビュー 2026-07-27)。
+        # すると後勝ちで一方の書き込みがサイレントに消える (Codex レビュー 2026-07-27)。
         # check_gate=False: これは Beat (認知の一巡) ではなく保守書き込みなので、
-        # 関所 (pending flush) は通さずロックだけ取る。
+        # チェックポイント (pending flush) は通さずロックだけ取る。
         with hold_beat(
             manager, persona_id, purpose="chronicle_entry_delete",
             check_gate=False,
@@ -7487,7 +7774,7 @@ def remove_folds_referencing_entry(
                         continue
                     try:
                         # 厳格に読む — 形の壊れた記録を寛容に読んで書き戻すと、
-                        # 読めなかった属性が黙って落ちる (Codex 八巡目 #5)。読めない
+                        # 読めなかった属性がサイレントに欠落する (Codex 八巡目 #5)。読めない
                         # 行は触らない (Metabolism 時の安全網 _drop_dead_folds が拾う)。
                         folds = deserialize_folds(payload, strict=True)
                     except ValueError:
@@ -7505,6 +7792,12 @@ def remove_folds_referencing_entry(
                     if len(kept) == len(folds):
                         continue
                     row.FOLDED_RANGES_JSON = serialize_folds(kept)
+                    # 圧縮区間の記録を外すと生ログ表示に戻る = 提示コンテキストが変わるため、
+                    # 同じコミットでキャッシュ無効化を書く (提示だけ変えると、変更前の窓の
+                    # キャッシュ TTL が新しい窓のものとして生き残ってしまう)。
+                    ttl, updated_at = SessionLifecycle.cache_broken_stamp()
+                    row.TTL_SECONDS = ttl
+                    row.UPDATED_AT = updated_at
                     removed += len(folds) - len(kept)
                 if removed:
                     db.commit()

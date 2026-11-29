@@ -173,7 +173,7 @@ action_tracks / notes テーブル + alert ベースのメタレイヤー + Hand
 | ~~`track_waiting.json` Playbook~~ | ⛔ 廃止 | 「待ち」を Track 状態として持たない方針に変更 (v0.31, 2026-05-09)。下記「待ち」Track 廃止作業に統合 | C-2 残件 |
 | **「待ち」Track 廃止作業** (Track 状態 / 種別 / ツール / TrackManager コードから `waiting` を完全除去) | 🔲 別 handoff | 詳細・作業手順は [handoff_waiting_track_removal.md](handoff_waiting_track_removal.md) に集約。本 README ではトラッキングのみ | Phase 3 新規 (v0.31) |
 | **Track Chronicle 本体実装** (中断・再開機構の本体、pause_summary を完全廃止して置き換え) | 🟢 一巡完了 | Intent doc: [`../track_chronicle.md`](../track_chronicle.md)。書き込み (`_generate_track_chronicle` 新設、Metabolism 連動、Track 別生成、incomplete Lv1 + 再生成、1000 字未満スキップ) / 読み込み (head 入れ替え + 切り替え時 history 末尾近く挿入) / 時刻アンカー / dead code 撤去を含む。詳細は `revisions.md` v0.32 / v0.33、Intent doc §9 / §11 |
-| **ユーザー会話 Track 親スレッド保持機構** (生メッセージで対話温度を担保、Stelis 親子モデル流用) | 🟢 一巡完了 | `saiverse/user_conversation_preserver.py` + `sea/runtime_context.py` 連携。リンクユーザーのオーナー Track 特定 + 不足分補完。`SAIVERSE_USER_CONV_PRESERVE_COUNT` (デフォルト 20) で調整可。詳細は `revisions.md` v0.33、Intent doc §11 | Phase 3 新規 (v0.33) |
+| **ユーザー会話 Track 親スレッド保持機構** (生メッセージで対話のニュアンスを担保、Stelis 親子モデル流用) | 🟢 一巡完了 | `saiverse/user_conversation_preserver.py` + `sea/runtime_context.py` 連携。リンクユーザーのオーナー Track 特定 + 不足分補完。`SAIVERSE_USER_CONV_PRESERVE_COUNT` (デフォルト 20) で調整可。詳細は `revisions.md` v0.33、Intent doc §11 | Phase 3 新規 (v0.33) |
 | `report_to_parent` 必須バリデーション (`can_run_as_child=true` 用) | 🟡 別 handoff | 詳細・作業手順は [handoff_report_to_parent_validation.md](handoff_report_to_parent_validation.md) に集約。現状は警告ログのみ、厳密化未着手 | C-2 残件 |
 | `exclude_pulse_id` 廃止 | ✅ | 段階 4-D で 4 層 (adapter / history_manager / runtime_context / runtime) 全削除 (v0.35, 2026-05-09) | C-2 残件 |
 | Phase 3 翻訳前段の Playbook 整理 (旧プロトタイプ削除 + Spell 化) | ✅ | DB 67 → 43 件、`run_meta_auto` 関数削除、`ConversationManager` no-op 化、`playbook_sync` に prune 追加 (v0.19, 2026-05-01) | Phase 3 整理 |
@@ -210,7 +210,7 @@ action_tracks / notes テーブル + alert ベースのメタレイヤー + Hand
 | `SubLineScheduler` クラス | ✅ | `saiverse/pulse_scheduler.py:76-127` | C-3b |
 | `AutonomyManager` をメタレイヤー定期 tick タイマー化 → EventScheduler 駆動に変更 | ✅ | `saiverse/autonomy_manager.py` (v0.30 で push 駆動化) | C-3c |
 | `MetaLayer.on_periodic_tick` (定期実行入口) | ✅ | `saiverse/meta_layer.py:192-` | C-3 |
-| `MetaLayer` の per-persona 直列化 Lock (`on_track_alert` / `on_periodic_tick`) | ✅ | `saiverse/meta_layer.py:__init__`, `_get_lock` (v0.16, 2026-04-30) | handoff Part 1 |
+| `MetaLayer` の per-persona 排他制御（直列実行）Lock (`on_track_alert` / `on_periodic_tick`) | ✅ | `saiverse/meta_layer.py:__init__`, `_get_lock` (v0.16, 2026-04-30) | handoff Part 1 |
 | `meta_judgment_log` スキーマ v0.15 整合化 + 書き込み + 動的注入 | ✅ | (v0.16, 2026-04-30) | handoff Part 2 |
 | SAIMemory `messages.pulse_id` カラム化 (Phase 2.5) | ✅ | (v0.17, 2026-05-01) | Phase 2.5 |
 | 自律先制と外部 alert のレース解消 (Phase 2.6) | ✅ | (v0.18, 2026-05-01) | Phase 2.6 |
@@ -237,7 +237,7 @@ action_tracks / notes テーブル + alert ベースのメタレイヤー + Hand
 
 Handler tick による内部 alert + Track パラメータ機構 + ScheduleManager の Track 化。「ペルソナが自分の意思で動く」を技術的に支える層。
 
-> **2026-08-11**: この Phase の土台だった内部 alert ポーラと Handler `tick()` 拡張点は、Track 撤廃計画の裁定 B②③ で機構ごと撤去された（[track_retirement](../track_retirement.md) §5-B）。自律駆動の後継は時間割＋判断点（自律行動 v2）で、身体的欲求・知覚モニタリングは必要時に Track を経由しない独立サブシステムとして設計する。
+> **2026-08-11**: この Phase の土台だった内部 alert ポーラと Handler `tick()` 拡張点は、Track 撤廃計画の設計決定 B②③ で機構ごと撤去された（[track_retirement](../track_retirement.md) §5-B）。自律駆動の後継は時間割＋判断点（自律行動 v2）で、身体的欲求・知覚モニタリングは必要時に Track を経由しない独立サブシステムとして設計する。
 
 | 項目 | 状態 | 旧称 |
 |------|------|------|
@@ -252,7 +252,7 @@ Handler tick による内部 alert + Track パラメータ機構 + ScheduleManag
 | ペルソナ再会機能の汎用化 (Person Note 自動開封 + alert 化に統合) | 🔲 | C-1 後半相当 |
 | **Track ライフサイクル補完** (ペルソナ削除 / Building 移動 / 複数アカウント合流時の挙動) | 🔲 | Phase 5 新規 (track_social 着手前提) |
 | **Track 忘却の自動化** (dormant → forgotten 遷移 / `MAX_DORMANT_COUNT` 超過時の優先 forget) | 🔲 | Phase 5 新規 (不変条件 5 担保) |
-| **時間差ツール基盤** (call_id 採番 / イベントメッセージ配送 / 不在 Track への alert 通知 / タイムアウトはツール側責務) | 🔲 | Phase 5 新規 (v0.31, Phase 3 から移送)。Kitchen / MCP Progress / dispatch_persona / X 投稿等の個別ツール実装はサブタスク化。詳細は `revisions.md` v0.31 |
+| **時間差ツール基盤** (call_id 採番 / イベントメッセージ送信 / 不在 Track への alert 通知 / タイムアウトはツール側責務) | 🔲 | Phase 5 新規 (v0.31, Phase 3 から移送)。Kitchen / MCP Progress / dispatch_persona / X 投稿等の個別ツール実装はサブタスク化。詳細は `revisions.md` v0.31 |
 
 **詳細**: `phases/phase_5_autonomy.md`
 
@@ -301,7 +301,7 @@ Stelis 統合 / モニタリングライン / Note 同期 / 創発 Track。本�
 9. **他者との会話は重量級モデル** — 軽量での外向き発話は禁止
 10. **Metabolism 機構を活用** — 新規キャッシュ管理層を作らない
 11. **メタ判断はペルソナの自分の思考** — 別人格扱いしない
-12. **親-子ラインの寿命関係** — 子は親の中で完結
+12. **親-子ラインの生存期間の関係** — 子は親の中で完結
 
 ---
 
