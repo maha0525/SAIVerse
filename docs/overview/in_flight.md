@@ -129,4 +129,5 @@
 | 🟣 検証待ち | 反射判断 — 型付き質問で確率を返す判断層と答える側の差し替え | Gemini Decisions と画像の変更 (intent §7・§8) は v0.3.31 で発行し、Gemini Decisions は本番で動くことをまはーが確かめた。次 = 画像を添付したターンの判断と、それより前の部分を含めた全体を、まはーが実機で評価する。 | まはー (実機評価) | [intent](../intent/reflex_judgment.md) | 2026-11-14 |
 | 🟣 検証待ち | Stack-chan のファームウェアが一般ユーザーに届かない (導入した人が「ファームウェア書き込み」を使えない) | SAIVerse v0.3.21 とアドオン v0.5.1 を出し、公開カタログにも署名して載せた。次 = まはーの手元カタログの設定を外し、最初の報告者に更新を案内する。 | まはー (`.env` の行の削除・報告者への連絡) | [issue](../issues/stackchan_firmware_not_distributed.md) | 2026-10-04 |
 | 🟣 検証待ち | モデル編集の追加 JSON に書いた閾値 (watermark) の引き取り | JSON の閾値 (watermark) を専用欄へ引き取る修正は develop に入った。次 = モデル編集画面で追加設定の JSON に閾値を書いて保存し、開き直すと専用欄に入っていることを実機で見る。 | まはー (実機確認) | [issue](../issues/model_editor_drops_watermark_keys_from_json.md) | 2026-10-03 |
+| 🟣 検証待ち | ライフを設定していないペルソナで keep-alive (キャッシュを延ばす呼び出し) が止まらない | lives 未宣言のペルソナでは keep-alive を動かさない修正は、ブランチ fix/keepalive-requires-life にあり、push していない。次 = まはーが PR にするかと、いつ出すかを決める。 | まはー (PR と出す時期の判断) | [issue](../issues/keepalive_runs_without_declared_life.md) | 2026-11-29 |
 <!-- 構想止まり(当分動かない)は一覧外。intent draft で管理: observer/Fixture, Social Track 入口(Phase 5) など -->
