@@ -10,8 +10,6 @@ import mimetypes
 from typing import Dict, List, Optional, Set, Tuple, Iterator, Union, Any, Callable
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
-import importlib
-import tools.core
 from discord_gateway.mapping import ChannelMapping
 import os
 
@@ -34,7 +32,6 @@ from .remote_persona_proxy import RemotePersonaProxy
 from manager.sds import SDSMixin
 from manager.background import DatabasePollingMixin
 from manager.history import HistoryMixin
-from manager.blueprints import BlueprintMixin
 from manager.ids import build_identifier, is_valid_identifier
 from manager.persona import CreationErrorDetail, PersonaMixin, ai_stem_taken
 from manager.visitors import VisitorMixin
@@ -54,8 +51,6 @@ from database.models import (
     City as CityModel,
     VisitingAI,
     ThinkingRequest,
-    Tool as ToolModel,
-    BuildingToolLink,
     Item as ItemModel,
     ItemLocation as ItemLocationModel,
     PersonaEventLog,
@@ -73,7 +68,6 @@ class SAIVerseManager(
     VisitorMixin,
     PersonaMixin,
     HistoryMixin,
-    BlueprintMixin,
     SDSMixin,
     DatabasePollingMixin,
     GatewayMixin,
@@ -289,7 +283,7 @@ class SAIVerseManager(
 
         # --- ペルソナ登録後の共通初期化 ---
         # 全ペルソナに対して AutonomyManager 同期と各種予約の再確立を実行する。
-        # _on_persona_registered は動的作成/Blueprint からも呼ばれる統一フック。
+        # _on_persona_registered は動的作成からも呼ばれる統一フック。
         self._run_persona_post_registration()
 
         # Load saved meta playbook preference from DB
@@ -1140,8 +1134,8 @@ class SAIVerseManager(
     def _on_persona_registered(self, persona_id: str) -> None:
         """PersonaCore を personas[] に登録した後に実行する共通初期化。
 
-        起動時のペルソナロード、動的なペルソナ作成 (_create_persona)、
-        Blueprint spawn のいずれの経路でも同じ後処理が走ることを保証する。
+        起動時のペルソナロードと動的なペルソナ作成 (_create_persona) の
+        どちらの経路でも同じ後処理が走ることを保証する。
         各ステップは独立で、1 つが失敗しても残りは実行される。
         """
         # (旧 1. 交流 Track / 1b. 候補補充 Track の常設は 2026-08-21 に退役 —
@@ -1467,7 +1461,7 @@ class SAIVerseManager(
         from saiverse.autonomy_wiring import is_autonomy_on
 
         # 起動前 (start() 前) は AutonomyManager スレッドを立てない。起動時の全 ON
-        # ペルソナぶんは start() がまとめて同期する。動的作成 / Blueprint 経路は
+        # ペルソナぶんは start() がまとめて同期する。動的作成の経路は
         # start() 後 (=_started True) に呼ばれるので通常どおり即時同期される。
         if not getattr(self, "_started", False):
             return
@@ -1572,92 +1566,6 @@ class SAIVerseManager(
     def get_building_id(self, building_name: str, city_name: str) -> str:
         """指定されたCityとBuilding名からBuildingIDを生成する"""
         return f"{building_name}_{city_name}"
-
-    def execute_tool(self, tool_id: int, persona_id: str, arguments: Dict[str, Any]) -> str:
-        if getattr(self, "runtime", None):
-            return self.runtime.execute_tool(tool_id, persona_id, arguments)
-
-        db = self.SessionLocal()
-        try:
-            persona = self.personas.get(persona_id)
-            if not persona:
-                return f"Error: ペルソナ '{persona_id}' が見つかりません。"
-
-            current_building_id = persona.current_building_id
-            building = self.building_map.get(current_building_id)
-            if not building:
-                return f"Error: ペルソナ '{persona_id}' は有効な建物にいません。"
-
-            link = (
-                db.query(BuildingToolLink)
-                .filter_by(BUILDINGID=current_building_id, TOOLID=tool_id)
-                .first()
-            )
-            if not link:
-                return f"Error: ツールID {tool_id} は '{building.name}' で利用できません。"
-
-            tool_record = db.query(ToolModel).filter_by(TOOLID=tool_id).first()
-            if not tool_record:
-                return f"Error: ツールID {tool_id} がデータベースに見つかりません。"
-
-            module_path = tool_record.MODULE_PATH
-            function_name = tool_record.FUNCTION_NAME
-
-            try:
-                tool_module = importlib.import_module(module_path)
-                tool_function = getattr(tool_module, function_name)
-                logging.info(
-                    "Executing tool '%s' for persona '%s' with args %s.",
-                    tool_record.TOOLNAME,
-                    persona.persona_name,
-                    arguments,
-                )
-                result = tool_function(**arguments)
-                content, _, _, _ = tools.core.parse_tool_result(result)
-                return str(content)
-            except ImportError:
-                logging.error(
-                    "Failed to import tool module: %s", module_path, exc_info=True
-                )
-                return (
-                    f"Error: ツールファイル '{module_path}' が見つかりませんでした。"
-                    "パスを確認してください。"
-                )
-            except AttributeError:
-                logging.error(
-                    "Function '%s' not found in module '%s'.",
-                    function_name,
-                    module_path,
-                    exc_info=True,
-                )
-                return (
-                    f"Error: ツール関数 '{function_name}' が '{module_path}' に"
-                    "見つかりませんでした。"
-                )
-            except TypeError as exc:
-                logging.error(
-                    "Argument mismatch for tool '%s': %s",
-                    function_name,
-                    exc,
-                    exc_info=True,
-                )
-                return (
-                    f"Error: ツール '{tool_record.TOOLNAME}' に不正な引数が渡されました。"
-                    f"詳細: {exc}"
-                )
-            except Exception as exc:
-                logging.error(
-                    "An error occurred while executing tool '%s': %s",
-                    module_path,
-                    exc,
-                    exc_info=True,
-                )
-                return (
-                    "Error: ツールの実行中に予期せぬエラーが発生しました: "
-                    f"{exc}"
-                )
-        finally:
-            db.close()
 
     def trigger_world_event(self, event_message: str) -> str:
         """
@@ -2046,10 +1954,6 @@ class SAIVerseManager(
         """Deletes an AI after checking its state."""
         return self.admin.delete_ai(ai_id)
 
-    def get_linked_tool_ids(self, building_id: str) -> List[int]:
-        """Gets a list of tool IDs linked to a specific building."""
-        return self.admin.get_linked_tool_ids(building_id)
-
     def update_building(
         self,
         building_id: str,
@@ -2058,7 +1962,6 @@ class SAIVerseManager(
         description: str,
         system_instruction: str,
         city_id: int,
-        tool_ids: List[int],
         interval: int,
         image_path: Optional[str] = None,
         extra_prompt_files: Optional[List[str]] = None,
@@ -2084,7 +1987,6 @@ class SAIVerseManager(
             description,
             system_instruction,
             city_id,
-            tool_ids,
             interval,
             image_path,
             extra_prompt_files,

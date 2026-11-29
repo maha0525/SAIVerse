@@ -1419,10 +1419,6 @@
     "ja": "この Building 内のペルソナ用の追加システムプロンプト",
     "en": "Additional system prompts for personas in this building"
   },
-  "components.BuildingSettingsModal.text023": {
-    "ja": "利用可能なツール",
-    "en": "Available tools"
-  },
   "components.BuildingSettingsModal.text024": {
     "ja": "事前実行スペル",
     "en": "Spells to run in advance"
@@ -7419,18 +7415,6 @@
     "ja": "移動リクエストを送信しました",
     "en": "Movement request sent"
   },
-  "components.settings.WorldEditor.text019": {
-    "ja": "この Blueprint を削除しますか？",
-    "en": "Delete this Blueprint?"
-  },
-  "components.settings.WorldEditor.text020": {
-    "ja": "生成しました！",
-    "en": "Generated!"
-  },
-  "components.settings.WorldEditor.text021": {
-    "ja": "このツールを削除しますか？",
-    "en": "Delete this tool?"
-  },
   "components.settings.WorldEditor.text022": {
     "ja": "このアイテムを削除しますか？",
     "en": "Delete this item?"
@@ -7454,10 +7438,6 @@
   "components.settings.WorldEditor.text027": {
     "ja": " ペルソナ",
     "en": " Personas"
-  },
-  "components.settings.WorldEditor.text028": {
-    "ja": " ツール",
-    "en": " Tools"
   },
   "components.settings.WorldEditor.text029": {
     "ja": " アイテム",
@@ -7603,10 +7583,6 @@
     "ja": "この Building 内のペルソナ用の追加システムプロンプト",
     "en": "Additional system prompts for personas in this building"
   },
-  "components.settings.WorldEditor.text063": {
-    "ja": "ツール",
-    "en": "Tools"
-  },
   "components.settings.WorldEditor.text064": {
     "ja": "ペルソナ一覧",
     "en": "Personas"
@@ -7702,94 +7678,6 @@
   "components.settings.WorldEditor.text087": {
     "ja": "移動",
     "en": "Move"
-  },
-  "components.settings.WorldEditor.text088": {
-    "ja": "Blueprint 一覧",
-    "en": "Blueprints"
-  },
-  "components.settings.WorldEditor.text089": {
-    "ja": "+ 新規作成",
-    "en": "+ Create new"
-  },
-  "components.settings.WorldEditor.text090": {
-    "ja": "Blueprint を編集",
-    "en": "Edit Blueprint"
-  },
-  "components.settings.WorldEditor.text091": {
-    "ja": "新しい Blueprint",
-    "en": "New Blueprint"
-  },
-  "components.settings.WorldEditor.text092": {
-    "ja": "名前",
-    "en": "Name"
-  },
-  "components.settings.WorldEditor.text093": {
-    "ja": "タイプ",
-    "en": "Type"
-  },
-  "components.settings.WorldEditor.text094": {
-    "ja": "都市",
-    "en": "City"
-  },
-  "components.settings.WorldEditor.text095": {
-    "ja": "City を選択...",
-    "en": "Select City..."
-  },
-  "components.settings.WorldEditor.text096": {
-    "ja": "システムプロンプト",
-    "en": "System prompt"
-  },
-  "components.settings.WorldEditor.text097": {
-    "ja": "説明",
-    "en": "Description"
-  },
-  "components.settings.WorldEditor.text098": {
-    "ja": "エンティティを生成",
-    "en": "Generate entity"
-  },
-  "components.settings.WorldEditor.text099": {
-    "ja": "新しいエンティティ名",
-    "en": "New entity name"
-  },
-  "components.settings.WorldEditor.text100": {
-    "ja": "Building を選択...",
-    "en": "Select building..."
-  },
-  "components.settings.WorldEditor.text101": {
-    "ja": "生成",
-    "en": "Generate"
-  },
-  "components.settings.WorldEditor.text102": {
-    "ja": "ツール一覧",
-    "en": "Tools"
-  },
-  "components.settings.WorldEditor.text103": {
-    "ja": "+ 新規作成",
-    "en": "+ Create new"
-  },
-  "components.settings.WorldEditor.text104": {
-    "ja": "ツールを編集",
-    "en": "Edit tool"
-  },
-  "components.settings.WorldEditor.text105": {
-    "ja": "新しいツール",
-    "en": "New tool"
-  },
-  "components.settings.WorldEditor.text106": {
-    "ja": "名前",
-    "en": "Name"
-  },
-  "components.settings.WorldEditor.text107": {
-    "ja": "モジュールパス",
-    "en": "Module path"
-  },
-  "components.settings.WorldEditor.text108": {
-    "ja": "関数名",
-    "en": "Function name"
-  },
-  "components.settings.WorldEditor.text109": {
-    "ja": "説明",
-    "en": "Description"
   },
   "components.settings.WorldEditor.text110": {
     "ja": "アイテム一覧",
@@ -11990,10 +11878,6 @@
   "components.settings.WorldEditor.label002": {
     "ja": " Building",
     "en": " Building"
-  },
-  "components.settings.WorldEditor.label003": {
-    "ja": " Blueprint",
-    "en": " Blueprint"
   },
   "components.settings.WorldEditor.label004": {
     "ja": " Playbook",

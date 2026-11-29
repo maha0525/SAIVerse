@@ -1,6 +1,6 @@
 """ミックスインと土台の契約 — self. で読む状態が、どの土台でも解決できるか。
 
-`PersonaMixin` / `BlueprintMixin` / `HistoryMixin` は **二つの土台**に載る:
+`PersonaMixin` / `HistoryMixin` は **二つの土台**に載る:
 
 - `SAIVerseManager` (世界そのもの。状態の実体を持つ)
 - `AdminService` (CRUD の窓口。状態は manager / CoreState から受け取る)
@@ -32,7 +32,6 @@ from manager.admin import AdminService
 #: AdminService が継承し、その状態を self. で読むミックスインの実装ファイル
 MIXIN_MODULES = [
     "manager/persona.py",
-    "manager/blueprints.py",
     "manager/history.py",
 ]
 

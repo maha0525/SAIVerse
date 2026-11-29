@@ -20,6 +20,18 @@
 
 HTTP 中継の設定値は `http://host:port` のような origin とし、末尾 `/`・パス・クエリ・フラグメントを含めない。URL の結合は従来どおり（rewrite は文字列連結、Route Handler はルート相対 URL）で、たとえば末尾 `/` を付けると rewrite は `//api`、パスを付けると rewrite にだけ接頭辞が残る。共通の base path は未対応で、今回も URL の正規化はしない。詳細: [intent](../intent/frontend_backend_origin.md)。
 
+## バックエンドが受け付けるブラウザの接続 (Origin・Host)
+
+この節の変数はリポジトリルートの `.env` に設定する (バックエンドが読む)。
+
+| 変数 | 既定 | 説明 |
+|---|---|---|
+| `SAIVERSE_ALLOWED_ORIGINS` | 未設定 | カンマ区切り。URL の形 (`http://city.local:3000`) と、ホスト名だけの形 (`192.168.1.10`) を書ける。LAN に公開する起動 (`--listen-host` / `SAIVERSE_API_HOST` がループバック以外) では必須で、`OwnerAuthMiddleware` が状態を変える操作の `Origin` をこれと照らし合わせる。URL の形の値は、CORS と音声通話の WebSocket の `Origin` の検査 (`allowed_browser_origins`) にも入る。**LAN に公開していない起動では、ここに書いた値のホスト名が、バックエンドが受け付ける `Host` にも足される** (`AllowedHostMiddleware`。既定で受け付けるのは `localhost`・`127.0.0.1`・`::1` と、この端末自身の Tailscale の名前と IP) |
+
+`SAIVERSE_BACKEND_ORIGIN` に `localhost`・`127.0.0.1` 以外の名前を書いてバックエンドへ中継する場合は、その名前を `SAIVERSE_ALLOWED_ORIGINS` にも書く。書かないと、中継されたリクエストが 400 (`Request host is not allowed`) で断られる。
+
+LAN に公開していない既定の起動で、画面を `localhost`・`127.0.0.1`・この端末自身の Tailscale の名前や IP 以外の名前 (LAN の IP、PC の名前、手前に置いたリバースプロキシの名前) で開く場合も、その名前を `SAIVERSE_ALLOWED_ORIGINS` に書く。書かないと、画面からの API の呼び出しが同じ 400 で断られる。
+
 ## SearXNG の導入・起動
 
 この節は `.env` ではなく、セットアップ・起動スクリプトを実行するシェルの環境変数で指定する。通常は変更不要。既定版は `scripts/searxng_pin.json` で固定し、起動時に同じ版と依存の実 import を確認する。

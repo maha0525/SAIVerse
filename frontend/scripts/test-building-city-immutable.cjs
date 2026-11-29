@@ -75,7 +75,7 @@ function expectedPayload(fixture, edits = {}) {
         auto_interval: fixture.AUTO_INTERVAL_SEC, item_display_limit: fixture.ITEM_DISPLAY_LIMIT,
         show_movement_notices: null,
         system_instruction: fixture.SYSTEM_INSTRUCTION, image_path: fixture.IMAGE_PATH,
-        extra_prompt_files: ['room.txt'], tool_ids: [9], city_id: fixture.CITYID, ...edits,
+        extra_prompt_files: ['room.txt'], city_id: fixture.CITYID, ...edits,
     };
 }
 function harness(buildingId = 'a') {
@@ -134,8 +134,6 @@ function harness(buildingId = 'a') {
         if (name.endsWith('/lib/dbTable')) return { fetchAllTableRows: async table => {
             if (table === 'building') return buildingReads.shift() ?? buildings;
             if (table === 'city') return cities;
-            if (table === 'tool') return [{ TOOLID: 9, TOOLNAME: 'Synthetic tool', DESCRIPTION: '' }];
-            if (table === 'building_tool_link') return buildings.map(row => ({ BUILDINGID: row.BUILDINGID, TOOLID: 9 }));
             throw new Error(`Unexpected table ${table}`);
         } };
         if (name === '@/i18n/api') return { apiFetch: async (url, options) => {

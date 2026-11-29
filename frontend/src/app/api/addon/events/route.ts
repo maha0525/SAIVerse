@@ -12,6 +12,7 @@
 import type { NextRequest } from "next/server";
 
 import { resolveBackendOrigin } from "../../../../../backend-origin.cjs";
+import { setForwardedHost } from "@/lib/forwardedHost";
 
 const BACKEND = resolveBackendOrigin();
 
@@ -23,16 +24,18 @@ export const maxDuration = 3600;
 
 export async function GET(req: NextRequest): Promise<Response> {
     const upstream = new URL("/api/addon/events", BACKEND);
+    const headers = new Headers({
+        accept: "text/event-stream",
+        "cache-control": "no-cache",
+        "x-forwarded-for": req.headers.get("x-forwarded-for") ?? "",
+    });
+    setForwardedHost(headers, req.headers);
 
     let upstreamResp: Response;
     try {
         upstreamResp = await fetch(upstream, {
             method: "GET",
-            headers: {
-                accept: "text/event-stream",
-                "cache-control": "no-cache",
-                "x-forwarded-for": req.headers.get("x-forwarded-for") ?? "",
-            },
+            headers,
             signal: req.signal,
             // duplex は GET（body 無し）では不要。削除するとデフォルト ReadableStream
             // 挙動が保たれ、Next.js ランタイムでの互換性が高い。

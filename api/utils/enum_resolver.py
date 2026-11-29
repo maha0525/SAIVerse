@@ -7,12 +7,11 @@ Examples:
   - "buildings:current_city"
   - "personas:current_city"
   - "items:current_building"
-  - "tools:available"
 """
 
 from typing import Any, Dict, List, Optional
 from database.session import SessionLocal
-from database.models import Playbook, Building, AI, Item, ItemLocation, Tool, BuildingToolLink
+from database.models import Playbook, Building, AI, Item, ItemLocation
 
 
 class EnumResolverContext:
@@ -59,7 +58,6 @@ def resolve_enum_source(
         "buildings": _resolve_buildings,
         "personas": _resolve_personas,
         "items": _resolve_items,
-        "tools": _resolve_tools,
     }
 
     resolver = resolvers.get(collection)
@@ -191,33 +189,3 @@ def _resolve_items(scope: str, context: EnumResolverContext) -> List[Dict[str, A
     finally:
         db.close()
 
-
-def _resolve_tools(scope: str, context: EnumResolverContext) -> List[Dict[str, Any]]:
-    """Resolve tool options."""
-    db = SessionLocal()
-    try:
-        if scope == "available":
-            # Tools linked to current building
-            if not context.building_id:
-                return []
-
-            links = db.query(BuildingToolLink).filter(
-                BuildingToolLink.BUILDINGID == context.building_id
-            ).all()
-            tool_ids = [link.TOOLID for link in links]
-
-            if not tool_ids:
-                return []
-
-            tools = db.query(Tool).filter(Tool.TOOLID.in_(tool_ids)).all()
-        elif scope == "all":
-            tools = db.query(Tool).all()
-        else:
-            raise ValueError(f"Unknown tools scope: {scope}")
-
-        return [
-            {"value": t.NAME, "label": t.DESCRIPTION or t.NAME}
-            for t in tools
-        ]
-    finally:
-        db.close()

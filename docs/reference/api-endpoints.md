@@ -5,7 +5,7 @@
 
 API 全エンドポイントの一覧（自動生成）。すべて `/api` 配下にマウントされる。メソッド WS は WebSocket。
 
-**エンドポイント数**: 414（tag グループ: 27）
+**エンドポイント数**: 407（tag グループ: 27）
 
 ## addon
 
@@ -509,10 +509,6 @@ API 全エンドポイントの一覧（自動生成）。すべて `/api` 配�
 | PUT | `/api/world/ais/{ai_id}` | ペルソナの設定を保存する。 |
 | DELETE | `/api/world/ais/{ai_id}` |  |
 | POST | `/api/world/ais/{ai_id}/move` |  |
-| POST | `/api/world/blueprints` |  |
-| PUT | `/api/world/blueprints/{bp_id}` |  |
-| DELETE | `/api/world/blueprints/{bp_id}` |  |
-| POST | `/api/world/blueprints/{bp_id}/spawn` |  |
 | POST | `/api/world/buildings` |  |
 | PUT | `/api/world/buildings/positions` | 街マップ編集モード用: 複数 Building の MAP_X/MAP_Y を一括更新する。 |
 | PUT | `/api/world/buildings/{building_id}` |  |
@@ -552,6 +548,3 @@ API 全エンドポイントの一覧（自動生成）。すべて `/api` 配�
 | POST | `/api/world/regions/{region_id}/game/start` |  |
 | PATCH | `/api/world/regions/{region_id}/map-background` | Region 内マップの背景画像だけを軽量に更新する PATCH エンドポイント。 |
 | POST | `/api/world/regions/{region_id}/ruler` | game Region に Ruler (GM ペルソナ) と控室を生成して紐づける。 |
-| POST | `/api/world/tools` |  |
-| PUT | `/api/world/tools/{tool_id}` |  |
-| DELETE | `/api/world/tools/{tool_id}` |  |

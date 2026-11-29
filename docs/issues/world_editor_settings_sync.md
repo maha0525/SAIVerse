@@ -22,7 +22,7 @@ City / Building / Persona などの設定項目が、個別の設定モーダル
 - 調査基準は `53944ed9faf3eecd03e92ea5a07ec1b1329479a2`。以下のソースリンクはこの版に固定した。入力欄だけでなく、送信 payload と受け側も照合した。実機操作・本番データ変更・LLM 実行はしていない。
 - **既存データの編集**と**新規作成**を分ける。「UI に無い」と「保存先 API に無い」も区別する。差分は追加候補であって、全項目の追加決定ではない。
 - 個別ペルソナ設定の現行入口は `SettingsModal`。旧 `PersonaProfileModal` は [Track 撤廃時に削除済み](../intent/track_retirement.md)。削除済み UI の項目を復活候補に数えない。
-- 今回の差分比較は City / Building / Persona と、その作成・街マップ経路に限定する。WorldEditor の Blueprint / Tool / Item / Playbook タブ、RSS 設置物、アドオン固有設定は全項目比較していない。
+- 今回の差分比較は City / Building / Persona と、その作成・街マップ経路に限定する。WorldEditor の Blueprint / Tool (どちらも 2026-11-29 に削除) / Item / Playbook タブ、RSS 設置物、アドオン固有設定は全項目比較していない。
 
 ### 1. 現在編集できる項目
 
@@ -68,7 +68,7 @@ City / Building / Persona などの設定項目が、個別の設定モーダル
 - **自律 ON/OFF**: WorldEditor には残るが、SettingsModal は値を保持するだけで UI は非表示 ([WE-P] / [P-AUTONOMY])。[v0.3 は運転 UI を隠す方針](../intent/autonomous_behavior_v3.md) のため、個別画面へ再追加して揃えてはいけない。WorldEditor 側の残存は方針との整合確認事項。
 - **旧自動インターバル**: 調査版では両方に入力欄がある ([WE-B] 738 行 / [B-FORM] 314–322 行)。新機能の欠落ではなく [削除 issue](building_auto_interval_setting_removal.md) の対象。別 draft 作業 `feature/remove-obsolete-building-interval-inputs` で両入力欄を撤去予定 (保存互換は保持)。この監査は削除・DB 廃止の判断を行わない。
 - **アイテム表示上限**: 両 UI に実装済み。空欄 = 既定、0 = 非表示を同じように扱う ([WE-B] / [B-FORM])。[両経路への配置は裁定済み](../intent/room_item_display_cap.md) なので欠落に数えない。
-- **旧 Tool 紐付け**: 両 UI に欄があるが、`BuildingToolLink` は現在の Tool/Spell 実行経路では使われない ([CLAUDE.md](../../CLAUDE.md))。新しい Spell 管理と同一視しない。
+- **旧 Tool 紐付け**: 2026-11-29 に、両 UI の欄と `BuildingToolLink` の表を削除した。この項目は比べる対象から外れた。(起票の時点の記録: 両 UI に欄があるが、`BuildingToolLink` は現在の Tool/Spell 実行経路では使われない。)
 - **チュートリアルの City 再保存**: 調査版では未編集の旧ホスト画像列と地図背景の設定参照が消える。旧列は現行 UI に表示される案内役アバターではない。送信 payload → `CityUpdate` → `AdminService.update_city` の上書きを照合して [別 issue](archive/tutorial_city_resave_clears_images.md) に分離した。後続修正は未送信を保持し、明示解除だけ反映する。隔離 API 往復と、隔離環境の画面でのチュートリアル保存 → 地図背景の再表示まで確認済み (2026-10-08)。
 - **CityMap の座標保存**: `PUT /api/world/buildings/positions` は Building ID ごとに更新し、対象が現在の City に属するかをサーバーで検査しない。画面が現在の街の建物を送ることと、API が所属を保証することは別。所属 City 自体を変更する API ではない。
 - **モデル欄を消す過去の不具合**: [別 issue で修正済み](archive/world_editor_save_wipes_persona_model_overrides.md)。追加モデルの編集欄が無いことと、保存で既存値を消すことは別件。[現行保存処理][W-P-SAVE]は未送信欄を保持する。

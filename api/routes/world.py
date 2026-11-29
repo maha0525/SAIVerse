@@ -68,7 +68,6 @@ class BuildingUpdate(BaseModel):
     capacity: int
     system_instruction: str
     city_id: int
-    tool_ids: List[int]
     auto_interval: int
     image_path: Optional[str] = None  # Building interior image for LLM visual context
     extra_prompt_files: Optional[List[str]] = None  # Additional prompt files for this building
@@ -162,23 +161,6 @@ class AIUpdate(BaseModel):
 
 class AIMove(BaseModel):
     target_building_name: str
-
-class BlueprintCreate(BaseModel):
-    name: str
-    description: str
-    city_id: int
-    system_prompt: str
-    entity_type: str
-
-class BlueprintSpawn(BaseModel):
-    entity_name: str
-    building_name: str
-
-class ToolCreate(BaseModel):
-    name: str
-    description: str
-    module_path: str
-    function_name: str
 
 class ItemCreate(BaseModel):
     name: str
@@ -326,7 +308,7 @@ def update_building(building_id: str, b: BuildingUpdate, manager: SAIVerseManage
         display_settings["show_movement_notices"] = b.show_movement_notices
     return _check_result(manager.update_building(
         building_id, b.name, b.capacity, b.description, b.system_instruction,
-        b.city_id, b.tool_ids, b.auto_interval, b.image_path, b.extra_prompt_files,
+        b.city_id, b.auto_interval, b.image_path, b.extra_prompt_files,
         item_display_limit, **display_settings,
     ))
 
@@ -598,39 +580,6 @@ def move_ai(ai_id: str, move: AIMove, manager: SAIVerseManager = Depends(get_man
         target_id = move.target_building_name
 
     return _check_result(manager.move_ai_from_editor(ai_id, target_id))
-
-# Blueprint
-@router.post("/blueprints")
-def create_blueprint(bp: BlueprintCreate, manager: SAIVerseManager = Depends(get_manager)):
-    return _check_result(manager.create_blueprint(bp.name, bp.description, bp.city_id, bp.system_prompt, bp.entity_type))
-
-@router.put("/blueprints/{bp_id}")
-def update_blueprint(bp_id: int, bp: BlueprintCreate, manager: SAIVerseManager = Depends(get_manager)):
-    return _check_result(manager.update_blueprint(bp_id, bp.name, bp.description, bp.city_id, bp.system_prompt, bp.entity_type))
-
-@router.delete("/blueprints/{bp_id}")
-def delete_blueprint(bp_id: int, manager: SAIVerseManager = Depends(get_manager)):
-    return _check_result(manager.delete_blueprint(bp_id))
-
-@router.post("/blueprints/{bp_id}/spawn")
-def spawn_blueprint(bp_id: int, spawn: BlueprintSpawn, manager: SAIVerseManager = Depends(get_manager)):
-    success, msg = manager.spawn_entity_from_blueprint(bp_id, spawn.entity_name, spawn.building_name)
-    if not success:
-        raise HTTPException(status_code=400, detail=msg)
-    return {"message": msg}
-
-# Tool
-@router.post("/tools")
-def create_tool(t: ToolCreate, manager: SAIVerseManager = Depends(get_manager)):
-    return _check_result(manager.create_tool(t.name, t.description, t.module_path, t.function_name))
-
-@router.put("/tools/{tool_id}")
-def update_tool(tool_id: int, t: ToolCreate, manager: SAIVerseManager = Depends(get_manager)):
-    return _check_result(manager.update_tool(tool_id, t.name, t.description, t.module_path, t.function_name))
-
-@router.delete("/tools/{tool_id}")
-def delete_tool(tool_id: int, manager: SAIVerseManager = Depends(get_manager)):
-    return _check_result(manager.delete_tool(tool_id))
 
 # Item
 @router.post("/items")

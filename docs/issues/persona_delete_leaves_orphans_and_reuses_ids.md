@@ -57,7 +57,7 @@ persona_id 名の列・ペルソナを指す OWNER_ID / RULER_ID の列を持つ
 | 表 | 扱い | 根拠 |
 |---|---|---|
 | user_ai_link | 消す | 紐づけ。主キー (USERID, AIID) で、残ると同じ ID の作成が UNIQUE で落ちる (事象 1) |
-| ai_tool_link | 消す | 紐づけ (legacy で読み手はいない)。主キー (AIID, TOOLID) が再作成で衝突しうる |
+| ai_tool_link | 消す | 紐づけ (legacy で読み手はいない)。主キー (AIID, TOOLID) が再作成で衝突しうる。2026-11-29 に表ごと削除した (`database/migrate.py` の `KNOWN_TABLE_DROPS`) ので、この行はもう対象外 |
 | persona_schedule | 消す | 予約。残ると EventScheduler の予約の元が持ち主の無いまま残る |
 | persona_event_log | archived 以外の行を消す | 受信箱。archived は処理済みの過去の記録なので残す。pending (未処理の現在の状態) を含め、それ以外の値の行は消す (将来 STATUS の値が増えても孤児にしない) |
 | addon_persona_config | 消す | 設定。UNIQUE (addon_name, persona_id) |

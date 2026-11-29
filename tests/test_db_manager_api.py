@@ -23,7 +23,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from api.routes import db_manager
-from database.models import Base, Tool
+from database.models import Base, User
 
 ROW_COUNT = 250
 
@@ -44,11 +44,11 @@ class DbManagerPaginationTest(unittest.TestCase):
         db = self.Session()
         try:
             # 主キー順に並ぶことを見るため、挿入順は主キー順とわざとずらす
-            for tool_id in sorted(range(1, ROW_COUNT + 1), key=lambda n: (n * 7) % ROW_COUNT):
-                db.add(Tool(
-                    TOOLID=tool_id,
-                    TOOLNAME=f"tool_{tool_id:04d}",
-                    MODULE_PATH=f"tools/tool_{tool_id:04d}.py",
+            for user_id in sorted(range(1, ROW_COUNT + 1), key=lambda n: (n * 7) % ROW_COUNT):
+                db.add(User(
+                    USERID=user_id,
+                    USERNAME=f"user_{user_id:04d}",
+                    PASSWORD="synthetic",
                 ))
             db.commit()
         finally:
@@ -72,20 +72,20 @@ class DbManagerPaginationTest(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         tables = res.json()
         self.assertEqual([table["name"] for table in tables], sorted(db_manager.TABLE_MAP))
-        tool = next(table for table in tables if table["name"] == "tool")
-        self.assertEqual(tool["pk_columns"], ["TOOLID"])
-        self.assertIn("TOOLNAME", tool["columns"])
+        user = next(table for table in tables if table["name"] == "user")
+        self.assertEqual(user["pk_columns"], ["USERID"])
+        self.assertIn("USERNAME", user["columns"])
 
     def test_generic_write_routes_are_unavailable(self):
         """全テーブルの汎用書き込みを閉じ、GET の一覧・スキーマは残す。"""
         schema = self.client.get("/openapi.json").json()
         self.assertEqual(set(schema["paths"]["/api/db/tables/{table_name}"]), {"get"})
-        before = self.client.get("/api/db/tables/tool?limit=1000").json()
+        before = self.client.get("/api/db/tables/user?limit=1000").json()
         # Building の DELETE → 同 ID の POST による City 変更も入口で止める。
         payloads = {
-            "DELETE": {"pks": {"BUILDINGID": "synthetic", "TOOLID": 1}},
+            "DELETE": {"pks": {"BUILDINGID": "synthetic", "USERID": 1}},
             "POST": {"data": {"BUILDINGID": "synthetic", "CITYID": 2,
-                              "TOOLID": 1, "TOOLNAME": "Must not be saved"}},
+                              "USERID": 1, "USERNAME": "Must not be saved"}},
         }
         for table in [*db_manager.TABLE_MAP, "not_a_table"]:
             for method, payload in payloads.items():
@@ -93,11 +93,11 @@ class DbManagerPaginationTest(unittest.TestCase):
                     res = self.client.request(method, f"/api/db/tables/{table}", json=payload)
                     self.assertEqual(res.status_code, 405)
                     self.assertIn("GET", res.headers["allow"])
-        self.assertEqual(self.client.get("/api/db/tables/tool?limit=1000").json(), before)
+        self.assertEqual(self.client.get("/api/db/tables/user?limit=1000").json(), before)
 
     def test_default_page_reports_total_count(self):
         """引数なしでも「全部で何件あるか」が分かる。"""
-        res = self.client.get("/api/db/tables/tool")
+        res = self.client.get("/api/db/tables/user")
         self.assertEqual(res.status_code, 200)
         self.assertEqual(len(res.json()), 100)
         self.assertEqual(res.headers["X-Total-Count"], str(ROW_COUNT))
@@ -107,45 +107,45 @@ class DbManagerPaginationTest(unittest.TestCase):
         seen: list[int] = []
         offset = 0
         while True:
-            res = self.client.get(f"/api/db/tables/tool?limit=100&offset={offset}")
+            res = self.client.get(f"/api/db/tables/user?limit=100&offset={offset}")
             self.assertEqual(res.status_code, 200)
             rows = res.json()
             self.assertEqual(res.headers["X-Total-Count"], str(ROW_COUNT))
             if not rows:
                 break
-            seen.extend(row["TOOLID"] for row in rows)
+            seen.extend(row["USERID"] for row in rows)
             offset += len(rows)
 
         self.assertEqual(seen, list(range(1, ROW_COUNT + 1)))
 
     def test_offset_beyond_the_end_returns_empty_with_total(self):
-        res = self.client.get(f"/api/db/tables/tool?offset={ROW_COUNT + 10}")
+        res = self.client.get(f"/api/db/tables/user?offset={ROW_COUNT + 10}")
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.json(), [])
         self.assertEqual(res.headers["X-Total-Count"], str(ROW_COUNT))
 
     def test_limit_at_the_cap_is_accepted(self):
-        res = self.client.get("/api/db/tables/tool?limit=1000")
+        res = self.client.get("/api/db/tables/user?limit=1000")
         self.assertEqual(res.status_code, 200)
         self.assertEqual(len(res.json()), ROW_COUNT)
 
     def test_limit_over_the_cap_is_rejected(self):
         """黙って切り詰めない。上限超えは 422 で返す。"""
-        res = self.client.get("/api/db/tables/tool?limit=100000")
+        res = self.client.get("/api/db/tables/user?limit=100000")
         self.assertEqual(res.status_code, 422)
 
     def test_non_positive_limit_is_rejected(self):
         for bad in (0, -1):
             with self.subTest(limit=bad):
-                res = self.client.get(f"/api/db/tables/tool?limit={bad}")
+                res = self.client.get(f"/api/db/tables/user?limit={bad}")
                 self.assertEqual(res.status_code, 422)
 
     def test_negative_offset_is_rejected(self):
-        res = self.client.get("/api/db/tables/tool?offset=-1")
+        res = self.client.get("/api/db/tables/user?offset=-1")
         self.assertEqual(res.status_code, 422)
 
     def test_empty_table_reports_zero(self):
-        res = self.client.get("/api/db/tables/blueprint")
+        res = self.client.get("/api/db/tables/phenomenon_rule")
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.json(), [])
         self.assertEqual(res.headers["X-Total-Count"], "0")

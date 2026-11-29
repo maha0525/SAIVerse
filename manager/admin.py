@@ -19,7 +19,6 @@ from database.models import (
     Building as BuildingModel,
     BuildingMessage as BuildingMessageModel,
     BuildingOccupancyLog,
-    BuildingToolLink,
     City as CityModel,
     Fixture as FixtureModel,
     User as UserModel,
@@ -29,7 +28,6 @@ from database.models import (
     RealtimeSpellBinding as RealtimeSpellBindingModel,
     Region as RegionModel,
 )
-from manager.blueprints import BlueprintMixin
 from manager.history import HistoryMixin
 from manager.items import item_db_filter
 from manager.persona import CreationErrorDetail, PersonaMixin, purge_persona_state_rows
@@ -155,7 +153,7 @@ def _delete_bag_contents_rows(db, bag_id: str) -> List[str]:
 BUILDING_ITEM_POLICIES = ("keep", "delete")
 
 
-class AdminService(BlueprintMixin, HistoryMixin, PersonaMixin):
+class AdminService(HistoryMixin, PersonaMixin):
     """Administrative operations for world editing and CRUD."""
 
     def __init__(self, manager, runtime, state: CoreState):
@@ -209,7 +207,7 @@ class AdminService(BlueprintMixin, HistoryMixin, PersonaMixin):
         self.get_persona_pending_events = manager.get_persona_pending_events
         self.archive_persona_events = manager.archive_persona_events
         # --- ミックスインが self. で読むが、実体は SAIVerseManager 側にあるもの ---
-        # AdminService は PersonaMixin / BlueprintMixin / HistoryMixin を継承する
+        # AdminService は PersonaMixin / HistoryMixin を継承する
         # 「もう一つの土台」なので、ミックスインのコードが触る状態はここで揃える。
         # 欠けると commit 後に AttributeError になり、DB には作られたのに失敗を
         # 返す形で壊れる (2026-08-09 に _on_persona_registered で実際に発生)。
@@ -839,7 +837,6 @@ class AdminService(BlueprintMixin, HistoryMixin, PersonaMixin):
         description: str,
         system_instruction: str,
         city_id: int,
-        tool_ids: List[int],
         interval: int,
         image_path: Optional[str] = None,
         extra_prompt_files: Optional[List[str]] = None,
@@ -882,7 +879,7 @@ class AdminService(BlueprintMixin, HistoryMixin, PersonaMixin):
 
             # 分離監査 P1-7 (W7 柱5): City は通常更新では immutable。
             # City 変更は User.CURRENT_BUILDINGID / Region 所属 / private room /
-            # tool・item link の全参照を検査・一括移送する専用 migration の責務であり、
+            # item link の全参照を検査・一括移送する専用 migration の責務であり、
             # multi-city 凍結中は提供しない (凍結解除時に監査の修正方針を基準仕様
             # として設計する)。
             if building.CITYID != city_id:
@@ -910,16 +907,8 @@ class AdminService(BlueprintMixin, HistoryMixin, PersonaMixin):
             if show_movement_notices is not UNSET:
                 building.SHOW_MOVEMENT_NOTICES = show_movement_notices
 
-            db.query(BuildingToolLink).filter_by(BUILDINGID=building_id).delete(
-                synchronize_session=False
-            )
-            for tool_id in tool_ids:
-                db.add(BuildingToolLink(BUILDINGID=building_id, TOOLID=int(tool_id)))
-
             db.commit()
-            logging.info(
-                "Updated building '%s' (%s) and its tool links.", name, building_id
-            )
+            logging.info("Updated building '%s' (%s).", name, building_id)
             return f"Building '{name}' updated successfully."
         except Exception as exc:
             db.rollback()
@@ -2189,20 +2178,6 @@ class AdminService(BlueprintMixin, HistoryMixin, PersonaMixin):
         except Exception as exc:
             logging.error("Failed to trigger world event: %s", exc, exc_info=True)
             return f"An internal error occurred: {exc}"
-
-    def get_linked_tool_ids(self, building_id: str) -> List[int]:
-        if not building_id:
-            return []
-        db = self.SessionLocal()
-        try:
-            links = (
-                db.query(BuildingToolLink.TOOLID)
-                .filter_by(BUILDINGID=building_id)
-                .all()
-            )
-            return [link[0] for link in links]
-        finally:
-            db.close()
 
     # --- Playbook Management ---
 

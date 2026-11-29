@@ -22,7 +22,7 @@
 
 ## ペルソナが使えるようにするには
 
-> ⚠️ 「ツールを Building に紐付ける」`building_tool_link` テーブルや、ワールドエディタの Tools タブは**現在使われていない**。ツールをペルソナに届ける経路は上記の Spell / Playbook の2つ。
+> ⚠️ 「ツールを Building に紐付ける」`building_tool_link` テーブルと、ワールドエディタの Tools タブは、読む処理が無いまま残っていたので **2026-11-29 に削除した**。ツールをペルソナに届ける経路は上記の Spell / Playbook の2つ。
 
 - **Spell 化**: ツールの schema に `spell=True`（+ `spell_display_name`）を設定
 - **Playbook**: Playbook の TOOL ノードで実行し、その Playbook を `run_playbook` / メタ判断から起動
