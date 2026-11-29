@@ -29,7 +29,7 @@ text spell、pre-spell、realtime spell、Playbook node/finalizer、native/MCP t
 
 ### secretはwrite-only
 
-password、OAuth access/refresh token、provider credentialのAPI応答はmaskと`is_set`に限定する。credentialを任意endpointと組み合わせず、provider recordと接続先policyへ束縛する。
+password、OAuth access/refresh token、provider credentialのAPI応答はmaskと`is_set`に限定する。credentialを任意endpointと組み合わせず、provider recordと接続先policyへ紐づける。
 
 ### world backup / restore / updateの基準仕様は一つ
 
@@ -46,7 +46,7 @@ world snapshot、restore、update前復元点は共通engineへ集約する。re
 
 ### version不整合・chain欠落はfail closed
 
-upgrade registry import失敗、handler遷移graphの欠損、未来version、変換不能dataは起動失敗とする。City移動はprotocol互換rangeが設計されるまで完全一致versionだけを受理する。cross-DB副作用は実行記録テーブル (execution_ledger) で冪等化する。
+upgrade registry import失敗、handler遷移graphの欠損、未来version、変換不能dataは起動失敗とする。City移動はprotocol互換rangeが設計されるまで完全一致versionだけを受理する。cross-DB副作用は実行記録テーブル (execution_ledger) で再実行しても安全 (冪等) にする。
 
 ## 実装結果
 
@@ -67,7 +67,7 @@ upgrade registry import失敗、handler遷移graphの欠損、未来version、�
 
 公式Addon catalogの署名検証境界は実装済みだが、公開者の秘密鍵をrepository内で生成・保有してはならない。公式registry運用側でEd25519鍵を生成し、署名済みenvelopeをpublishし、raw public keyを `SAIVERSE_ADDON_REGISTRY_PUBLIC_KEY` として配布するまで、公式catalogは意図的にfail-closedとなる。
 
-**→ 2026-08-17 完了。** Ed25519鍵を生成し (秘密鍵はrepository外でメンテナ保管、key_id=`7f840ff5961afbd1`)、`saiverse-addon-registry` に署名スクリプト (`sign_registry.py`) と署名済みenvelope形式の `registry.json` をpublishした。公開鍵は本体 `saiverse/addon_registry.py` の `DEFAULT_REGISTRY_PUBLIC_KEY` に焼き込み (エンドユーザーのenv設定は不要、`SAIVERSE_ADDON_REGISTRY_PUBLIC_KEY` はセルフホスト用の上書き口として残存)。鍵ローテーションは新鍵で署名し直して焼き込み公開鍵を差し替えたリリースを出せばよい。
+**→ 2026-08-17 完了。** Ed25519鍵を生成し (秘密鍵はrepository外でメンテナ保管、key_id=`7f840ff5961afbd1`)、`saiverse-addon-registry` に署名スクリプト (`sign_registry.py`) と署名済みenvelope形式の `registry.json` をpublishした。公開鍵は本体 `saiverse/addon_registry.py` の `DEFAULT_REGISTRY_PUBLIC_KEY` に焼き込み (エンドユーザーのenv設定は不要、`SAIVERSE_ADDON_REGISTRY_PUBLIC_KEY` はセルフホスト用の上書き手段として残存)。鍵ローテーションは新しい鍵で署名し直して焼き込み公開鍵を差し替えたリリースを出せばよい。
 
 旧ZIP overlay updaterは、旧release manifestなしでは「退役tracked file」と「ユーザーが追加した未知file」を安全に区別できないため廃止した。非Git配布を再導入する場合は、署名済みrelease manifestとprotected rootsを持つstaging/mirror swapとして設計する。
 

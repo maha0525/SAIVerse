@@ -4,7 +4,7 @@ Building に固定で常駐し、定期的にツール / Playbook を実行し�
 
 SAIVerse の世界モデルに、これまでの「持ち運べる物 (Item)」「主体 (Persona)」に加えて「**固定設置物 (Fixture)**」という第三の存在論を導入する。Observer はその Fixture の一種で、定期実行・時系列蓄積・通知の能力を持つ。
 
-直接の発端は ｽﾀｯｸﾁｬﾝの SGP30 (CO2eq / TVOC センサー) 対応 (`docs/intent/stackchan_extension_modules.md` の延長)。SGP30 は ENV III と違い「1Hz で連続ポーリングし続けないと意味のある値が出ない」ステートフルなセンサーで、既存の「ペルソナが呼んだら単発測定」パターンに乗らない。これを「誰かが定期的に回してキャッシュし、ペルソナは最新値を読むだけ」に転換する必要があり、その器を汎用機構として立てるのが本書。
+直接の発端は ｽﾀｯｸﾁｬﾝの SGP30 (CO2eq / TVOC センサー) 対応 (`docs/intent/stackchan_extension_modules.md` の延長)。SGP30 は ENV III と違い「1Hz で連続ポーリングし続けないと意味のある値が出ない」ステートフルなセンサーで、既存の「ペルソナが呼んだら単発測定」パターンに乗らない。これを「誰かが定期的に回してキャッシュし、ペルソナは最新値を読むだけ」に転換する必要があり、その仕組みを汎用機構として立てるのが本書。
 
 > **本書のステータス: ドラフト (v0.1, 2026-05-28)**。骨子はまはーと合意済み (Fixture 型分離 / 通知まで初版に含む / EventScheduler を実行主体とする)。詳細はインタビューで詰める。末尾「未解決の論点」参照。
 
@@ -14,7 +14,7 @@ SAIVerse の世界モデルに、これまでの「持ち運べる物 (Item)」�
 - **Observer**: 定期実行能力を持つ Fixture。指定間隔でツール / Playbook を実行し、戻り値を時系列テーブルに蓄積する。閾値超過・大変動を検知して Building 内に通知する。
 - **時系列蓄積基盤**: Observer が溜めた値を保持し、最新値の参照・トレンドの確認・閾値判定の材料にする (`observer_metrics`)。
 
-SGP30 はこの機構の **最初の利用者** にすぎない。SwitchBot の温湿度トレンド、定期ニュース取得ボット、室内人数の推移など、「定期的に観測して溜める」ものは全て同じ器に乗る。
+SGP30 はこの機構の **最初の利用者** にすぎない。SwitchBot の温湿度トレンド、定期ニュース取得ボット、室内人数の推移など、「定期的に観測して溜める」ものは全て同じ基盤に乗る。
 
 ## これは何でないか
 
@@ -89,7 +89,7 @@ SOURCE_CONTEXT String     nullable  ← 由来 (どのアドオン/ペルソナ�
 CREATED_AT / UPDATED_AT  DateTime
 ```
 
-`Item` テーブル (`models.py:228`) とほぼ同じ顔だが、`ItemLocation` を介さず `BUILDING_ID` を直持ちする点が型レベルの差別化。
+`Item` テーブル (`models.py:228`) とほぼ同じ構造だが、`ItemLocation` を介さず `BUILDING_ID` を直持ちする点が型レベルの差別化。
 
 ### `observer_config`
 
@@ -128,7 +128,7 @@ Index(OBSERVER_ID, METRIC_NAME, RECORDED_AT)
 2. **発火**: callback が `EXEC_KIND`/`EXEC_TARGET` を実行 (tool は `TOOL_REGISTRY` 経由、playbook は `PulseDispatcher` 経由)。
    - **重い実行 (I2C 往復・外部 API・playbook) は別 executor に投げる**。`EventScheduler` は単一スレッドなので callback 内で塞がない。
 3. **蓄積**: 戻り値を `METRIC_KEYS_JSON` に従ってパースし、`observer_metrics` に INSERT。最新値は `fixture.STATE_JSON` にもキャッシュ (ペルソナ向け spell が即読めるように)。
-4. **通知判定**: `NOTIFY_RULES_JSON` を評価 (閾値超過 / 前回比の大変動)。ヒットしたら `add_building_event(role='host', event_type='observer_alert', ...)` (`manager/history.py:90`) で Building の文脈に注入。既存の Building event / `STATUS_ALERT` パイプラインに乗せ、Observer 独自の通知経路は作らない。
+4. **通知判定**: `NOTIFY_RULES_JSON` を評価 (閾値超過 / 前回比の大変動)。ヒットしたら `add_building_event(role='host', event_type='observer_alert', ...)` (`manager/history.py:90`) で Building のコンテキストに注入。既存の Building event / `STATUS_ALERT` パイプラインに乗せ、Observer 独自の通知経路は作らない。
 5. **ペルソナの参照**: ペルソナ向け spell は `observer_metrics` / `fixture.STATE_JSON` の **キャッシュを読むだけ**。spell の中で I2C や外部 API を同期で叩かない。
 
 ## 登録の仕組み
@@ -258,7 +258,7 @@ Content-Type: application/json
 - 認証: Bearer token (`.env` に `OBSERVER_PUSH_TOKEN` として保持。初版は単一トークン、将来は observer_id 別に拡張可能)
 - `metrics` の各キーが `observer_metrics.METRIC_NAME` に対応
 - `recorded_at` 省略時は server 側 now()
-- 冪等性: (OBSERVER_ID, METRIC_NAME, RECORDED_AT) の自然キーで upsert
+- 再実行しても安全 (冪等): (OBSERVER_ID, METRIC_NAME, RECORDED_AT) の自然キーで upsert
 
 ### ウェアラブルコンパニオンアプリ (push 型の最初の利用者)
 
@@ -278,7 +278,7 @@ Android コンパニオンアプリが Health Connect からデータを読み�
 
 - 同期間隔: 15〜30分 (WorkManager 定期ジョブ)
 - 送信失敗時: ローカルキュー → リトライ (アプリ側責務)
-- SAIVerse 側は upsert で冪等
+- SAIVerse 側は upsert で再実行しても安全 (冪等)
 
 ### 将来拡張: Fixture サブスクライブ
 

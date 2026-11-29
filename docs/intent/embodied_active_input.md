@@ -13,7 +13,7 @@
 ## これは何でないか
 
 - **受動センサー入力ではない** (`embodied_passive_input.md`)。温湿度・照度のような「感じ取る」値は扱わない。
-- **有線拡張モジュールではない** (`stackchan_extension_modules.md`)。CardKB 等の I2C 有線入力は汎用 I2C 口で済むが、本書の BLE HID は無線でファーム改修 (HID ホスト追加) が必須という別軸。
+- **有線拡張モジュールではない** (`stackchan_extension_modules.md`)。CardKB 等の I2C 有線入力は汎用 I2C ポートで済むが、本書の BLE HID は無線でファーム改修 (HID ホスト追加) が必須という別軸。
 - **出力 (ジェスチャー/表情) ではない** (`embodied_expression.md`)。本書が叩く先は出力系デバイスツールだが、入力 → 機能発火の経路そのものが主題。
 - **ペルソナの自律行動ではない**。ユーザー起点の決定的な操作であり、LLM の判断を介さない (後述・不変条件3)。
 
@@ -83,7 +83,7 @@ down/up は**生のまま**流す。「クリック/長押し/連打」の判定
 | 表情/口/目 | `set_avatar` / `set_mouth` / `set_mouth_sequence` / `set_blink` |
 | 首 | `move_head` |
 
-現状 UI に配線されているのは `set_volume` と `clear_leds` の 2 つのみ。残り 13 個は MCP 経由で叩けるのに手動操作の口がなく、リモコン割り当て先として活用できる。
+現状 UI に配線されているのは `set_volume` と `clear_leds` の 2 つのみ。残り 13 個は MCP 経由で叩けるのに手動操作の手段がなく、リモコン割り当て先として活用できる。
 
 ### ファーム側スコープ (現役ファーム = `temp/stackchan-mcp`, xiaozhi-esp32 ベース)
 
@@ -113,7 +113,7 @@ down/up は**生のまま**流す。「クリック/長押し/連打」の判定
 
 ## upstream PR 戦略との整合
 
-BLE HID ホスト + `input_event` push は、特定アプリに依らない**汎用の能動入力口**として stackchan-mcp 本家への PR 候補になりうる (`stackchan_extension_modules.md` の汎用口戦略、`stackchan_mcp_upstream_pr_strategy.md` のロードマップと整合)。本家保守姿勢を見ながら投入判断する。
+BLE HID ホスト + `input_event` push は、特定アプリに依らない**汎用の能動入力インターフェース**として stackchan-mcp 本家への PR 候補になりうる (`stackchan_extension_modules.md` の汎用口戦略、`stackchan_mcp_upstream_pr_strategy.md` のロードマップと整合)。本家保守姿勢を見ながら投入判断する。
 
 ## 将来のツール追加 (本書スコープ完了後・別口)
 
@@ -137,7 +137,7 @@ BLE HID ホスト + `input_event` push は、特定アプリに依らない**汎
 - `docs/intent/embodied_expression.md` — 出力側 (ジェスチャー/表情)。本書の入力が叩く先の一部。
 - `docs/intent/stackchan_extension_modules.md` — 有線拡張モジュール (CardKB 等の入力含む)。本書は無線 BLE HID という別軸。
 - `docs/intent/stackchan_vessel.md` — Vessel = 身体メタファー、gateway 統合、building_ids visibility (A-3-c)。
-- `docs/issues/stackchan_mcp_upstream_pr_strategy.md` — upstream PR 戦略。BLE HID 口 PR はここに追加する形。
+- `docs/issues/stackchan_mcp_upstream_pr_strategy.md` — upstream PR 戦略。BLE HID 入力機能の PR はここに追加する形。
 
 ## オープン課題
 

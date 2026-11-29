@@ -6,7 +6,7 @@
 
 ペルソナの LLM 呼び出しに、**ツール戻り値由来のマルチモーダル content（画像・音声・動画・汎用binary）を流すための汎用基盤**。MCP ツールとネイティブツールのどちらから返ってきても同じ経路で扱う。アドオン作者が「これは attachment として LLM に見せるだけ」「これはアイテム化して世界に残す」を**コンテンツ単位で選べる**インターフェースを提供する。
 
-着手契機は WiFi Camera MCP アドオン（TP-Link Tapo カメラを操作）の採用判断。「ペルソナが部屋を眺める」体験には、MCP `ImageContent` がペルソナの LLM 入力に届く必要があるが、現状の `tools/mcp_client.py::_format_tool_result` (~229-249行) は binary を `[binary: N bytes]` 文字列に潰してしまう。これを直すついでに、汎用基盤として整備する。
+着手契機は WiFi Camera MCP アドオン（TP-Link Tapo カメラを操作）の採用判断。「ペルソナが部屋を眺める」体験には、MCP `ImageContent` がペルソナの LLM 入力に届く必要があるが、現状の `tools/mcp_client.py::_format_tool_result` (~229-249行) は binary を `[binary: N bytes]` 文字列に置き換えて中身を破棄してしまう。これを直すついでに、汎用基盤として整備する。
 
 ## これは何でないか
 

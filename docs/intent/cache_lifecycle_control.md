@@ -18,13 +18,13 @@ LLM provider の prompt cache を、3 つの利用モード (**標準 / 連続 /
 
 加えて、現在生きているキャッシュが**効いているか / 残り時間**をリアルタイムに可視化し、手動 extend / delete を提供する **キャッシュタイマー UI** を ChatOptions モーダル付近に常設する。
 
-タイマーに載せるのは **即時性のある情報のみ** (効いてるか / 残り秒)。累計ヒット token / 推定節約額のような**即時性のない集計値はタイマーに載せない** — それは Usage ページ (`/api/usage/*` + 既存 UI) の領分とする (理由は §1「これは何でないか」)。
+タイマーに載せるのは **即時性のある情報のみ** (効いてるか / 残り秒)。累計ヒット token / 推定節約額のような**即時性のない集計値はタイマーに載せない** — それは Usage ページ (`/api/usage/*` + 既存 UI) の担当範囲とする (理由は §1「これは何でないか」)。
 
 ### これは何でないか
 
 - head 内容の安定性を保証する仕組みではない。それは `cached_head_architecture.md` の責務
 - ペルソナの autonomous pulse (自律行動) における cache 戦略は scope 外。本機構は **chat UI からの対話** における cache 制御を扱う (自律行動連携は別 intent doc で後追い、§8 に展望のみ)
-- 累計集計 (累計ヒット token / 節約額) の表示機構ではない。これらは即時性がなく、タイマー (1-2 秒粒度の即時表示) に載せる性質ではない → **Usage ページの領分** (`/api/usage/*` に集計 API + UI が既存)。タイマーは「効いてるか / 残り時間」だけを扱う
+- 累計集計 (累計ヒット token / 節約額) の表示機構ではない。これらは即時性がなく、タイマー (1-2 秒粒度の即時表示) に載せる性質ではない → **Usage ページの担当範囲** (`/api/usage/*` に集計 API + UI が既存)。タイマーは「効いてるか / 残り時間」だけを扱う
 - provider 横断の billing 集計ダッシュボードではない
 - cache 設定の永続化機構ではない。設定はセッション (chat tab) の有効期間中のみ有効、再オープンでデフォルト (= モード = 標準) に戻る
 
@@ -302,7 +302,7 @@ class CacheLifecycleState:
     expires_at: float | None         # created_at + resolve_ttl_seconds(state)
 ```
 
-累計ヒット / 節約額のフィールドは持たない (タイマーに載せず Usage ページの領分 — §1)。`last_extended_at` も持たない (自動 extend がないため)。手動 extend / delete はユーザー操作で都度発火、状態は `expires_at` の更新だけで表現する。
+累計ヒット / 節約額のフィールドは持たない (タイマーに載せず Usage ページの担当範囲 — §1)。`last_extended_at` も持たない (自動 extend がないため)。手動 extend / delete はユーザー操作で都度発火、状態は `expires_at` の更新だけで表現する。
 
 **TTL は state に数値として持たない**。`mode` (+ `provider`、manual 時のみ `manual_ttl_seconds`) から翻訳関数 `resolve_ttl_seconds(state)` で都度算出する (設計原則 P1「TTL はモードの結果」)。これが doc §7 Phase 2 の「モード → TTL 翻訳ロジック」の実体:
 
@@ -446,7 +446,7 @@ head が変わると cache hit しなくなるため、Metabolism dispatch で�
 - **ChatOptions モーダル内に「キャッシュタイマー」セクション** (効いてるか + 残り時間バーのみ)、`useActivityTracker` パターンで 2 秒 polling
 - 既存 `cache_enabled` + `cache_ttl` UI はそのまま残し、タイマー UI を併設
 
-**state を持たない**。タイマーは anchor から read-only で算出するため `CacheLifecycleState` は導入しない (Phase 2 へ)。**累計ヒット / 節約額はタイマーに載せない** (Usage ページの領分、§1)。extend / delete ボタンも Phase 1 では出さない (Anthropic は extend/delete が no-op のため見せても意味がない。Gemini で意味を持つ Phase 3 で追加)。
+**state を持たない**。タイマーは anchor から read-only で算出するため `CacheLifecycleState` は導入しない (Phase 2 へ)。**累計ヒット / 節約額はタイマーに載せない** (Usage ページの担当範囲、§1)。extend / delete ボタンも Phase 1 では出さない (Anthropic は extend/delete が no-op のため見せても意味がない。Gemini で意味を持つ Phase 3 で追加)。
 
 この時点ではモード抽象は導入しない (= 既存マニュアル UI のみ)。タイマー UI が単独で動くことを Anthropic で検証。
 
@@ -493,7 +493,7 @@ head が変わると cache hit しなくなるため、Metabolism dispatch で�
 
 ## 8. 未確定事項 / 検討事項
 
-### 8.1. 累計節約額は Usage ページの領分 (タイマーに載せない)
+### 8.1. 累計節約額は Usage ページの担当範囲 (タイマーに載せない)
 
 当初タイマーに「累計ヒット / 節約額」を載せる設計だったが、これらは**即時性がない** (1-2 秒粒度で更新する意味がない) ため、タイマー (即時表示) ではなく **Usage ページ**で見せる。`LLMUsageLog` (`PERSONA_ID / MODEL_ID / CACHED_TOKENS / COST_USD`) に既にデータがあり、`/api/usage/*` に集計 API も既存。節約額計算 (`cached hit token × (通常単価 - cache 単価)`) は `saiverse/model_configs.py:calculate_cost` / `get_model_pricing` を再利用できる。
 → タイマーは「効いてるか / 残り時間」のみ。累計系の Usage ページ拡張は別タスク (本 intent の scope 外)。
@@ -569,7 +569,7 @@ context が 1024 tokens に満たない場合、create が失敗する。標準�
 - v0.7 (2026-05-25): 実機テストで判明した遡及ズレを修正。5m→1h→5m と TTL を切り替えて書き込んだ後に設定を変えると、既存キャッシュの残り時間表示が**現行設定**で再計算され遡及的にズレていた。原因は「既存キャッシュの有効期限」を `_get_anchor_validity_seconds` (現行設定) で評価していたこと。修正: 書き込み時の TTL を `METABOLISM_ANCHORS[model].ttl_seconds` に記録し、timer / head 再capture / metabolism anchor 判定は記録値を読む (`_anchor_entry_ttl_seconds`、旧 anchor は現行設定にフォールバック)。「既存キャッシュ有効期限=書き込み時 TTL / 次の書き込み=現行設定」を分離。§5.2 / §5.4 更新。
 - v0.6 (2026-05-24): まはー指摘で Phase 2 UI を是正。当初 per-persona TTL セレクタを既存 global cache UI に**併設**したため「TTL を決める口が 2 箇所」になり混乱 (「グローバル既定」表記も不可解)。→ cache 設定を **per-persona 1 箇所** (「キャッシュ: オフ/5分/1時間」) に統合、「データ送信量の管理」の重複 cache UI を削除。backend は per-persona を `{enabled, ttl}` に拡張し解決を `manager.resolve_persona_cache` に集約。§7 Phase 2 を更新。
 - v0.5 (2026-05-24): Phase 1 (read-only タイマー UI) + Phase 2 (per-persona TTL 基盤 + §5.4 配線付け替え) 実装完了を反映。まはー判断で Phase 2 から 3 モード UI / `CacheLifecycleState` を外し Phase 3 へ移動 (Anthropic 単独ではモードが 5m/1h の言い換えに潰れ、behavioral 差は Gemini で出るため)。Phase 2 は `manager._persona_cache_ttl` override + `SEARuntime._resolve_cache_ttl_str` を単一解決点に、3 消費者 a/b/c を per-persona 化。UI はタイマーに per-persona TTL セレクタを追加。§7 Phase 2/3 を再構成。
-- v0.4 (2026-05-24): まはー指摘でタイマー UI の scope を是正。**累計ヒット / 節約額はタイマーに載せない** (即時性がない → Usage ページの領分、`/api/usage/*` + `LLMUsageLog` に既存)。タイマーは「効いてるか / 残り時間」のみ。これに伴い Phase 1 を read-only (anchor から算出、state なし) に縮小、`CacheLifecycleState` 導入は Phase 2 へ移動。Phase 1 では extend/delete ボタンも出さない (Anthropic では no-op)。§1 / P3 / §4.1 / §4.3 / §4.6 / §7 / §8.1 を更新。
+- v0.4 (2026-05-24): まはー指摘でタイマー UI の scope を是正。**累計ヒット / 節約額はタイマーに載せない** (即時性がない → Usage ページの担当範囲、`/api/usage/*` + `LLMUsageLog` に既存)。タイマーは「効いてるか / 残り時間」のみ。これに伴い Phase 1 を read-only (anchor から算出、state なし) に縮小、`CacheLifecycleState` 導入は Phase 2 へ移動。Phase 1 では extend/delete ボタンも出さない (Anthropic では no-op)。§1 / P3 / §4.1 / §4.3 / §4.6 / §7 / §8.1 を更新。
 
 ### 日付別料金と保管費の見積もり（2026-10-10）
 
@@ -578,5 +578,5 @@ TTL 前払いは維持し、作成時刻から終了までに料金境界があ�
 [モデル料金の契約](model_provider_management.md#日付による料金切替2026-10-10)を参照。
 継続キャッシュは、サーバーの失効時刻から TTL 分さかのぼった区間を前払いし、
 削除成功から区間末尾までの未使用部分を同じ日付料金で返金する。時計差で削除が
-予約開始より前になった場合も、返金区間は元の予約内へ丸める。削除失敗や自然失効は返金しない。
+予約開始より前になった場合も、返金区間は元の予約内に収める。削除失敗や自然失効は返金しない。
 自動キャッシュの返金は未実装のままで、この変更で実請求との一致を保証するものではない。

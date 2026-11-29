@@ -94,7 +94,7 @@
 |------|------|------|
 | 起動時の識別子発行 (call_id 的な ID) | 🔲 | 結果イベント側で参照可能にする |
 | ツール側で時間差処理 (バックグラウンド or 外部 API ポーリング) | 🔲 | 個別ツールの責務、基盤は I/F のみ提供 |
-| 完了時に Track にイベントメッセージとして配送 | 🔲 | `inject_persona_event` 等の既存経路を活用検討 |
+| 完了時に Track にイベントメッセージとして送信 | 🔲 | `inject_persona_event` 等の既存経路を活用検討 |
 | Track が active なら次 Pulse で参照 (= 通常の messages として見える) | 🔲 | `origin_track_id` カラムへの正しい記録が前提 |
 | Track が inactive なら Alert として通知 | 🔲 | 既存 alert observer 経路と統合 |
 | timeout 自体もイベントメッセージ化 (「結果が来なかった」も結果の一形態) | 🔲 | EventScheduler 予約はツール側に持たせる |
@@ -217,7 +217,7 @@ pending Track:
 
 1. occupancy event 検出 (Building 入退室)
 2. **occupancy レイヤー** が同席ペルソナの Person Note を検索 (ペルソナ単位、Track 非依存)
-3. 既存 Person Note があれば開封し、Memopedia ページ + 直近メッセージを文脈注入
+3. 既存 Person Note があれば開封し、Memopedia ページ + 直近メッセージをコンテキストに注入
 4. 既存 Note がなければ新規作成 (Person Note は最初の会話で自動作成)
 5. ペルソナが Building を去ったら Person Note を閉じる
 
@@ -235,7 +235,7 @@ pending Track:
 - [ ] SomaticHandler / ScheduledHandler / PerceptualHandler のうち少なくとも 1 つが運用ペルソナで動作確認済み
 - [ ] ScheduleManager と並走して、Track 経由のスケジュール起因 alert が動く
 - [ ] ペルソナ再会機能が occupancy レイヤー経由の Person Note 自動開封で動き、v0.3.0 繋ぎ実装 (`inject_copresence_recall`) が Note 経由に差し替えられる
-- [ ] 時間差ツール基盤が動作し、少なくとも 1 つの個別ツール (Kitchen 完了 / MCP Elicitation / dispatch 等) が基盤上で結果配送できる
+- [ ] 時間差ツール基盤が動作し、少なくとも 1 つの個別ツール (Kitchen 完了 / MCP Elicitation / dispatch 等) が基盤上で結果を送信できる
 
 ---
 

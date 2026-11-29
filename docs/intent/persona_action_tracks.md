@@ -7,7 +7,7 @@
 
 > ⚠ **alert 状態・メタレイヤー判断に関する記述は廃止 (2026-08-14)**: 本ドキュメントの `alert` 遷移 (`set_alert`)・alert observer・MetaLayer の状況分類メタ判断 (v1) は Track 撤廃の順序① ([track_retirement.md](track_retirement.md) §7.4) で退役した。別行動中のユーザー発話の仲裁は on_event 判断点への直結 (`autonomy_wiring.handle_user_utterance_conflict`) が後継。STATUS_ALERT は既存 DB 行の互換のためだけに残る (書き手なし)。
 >
-> ⚠ **`waiting` 状態に関する記述は廃止 (2026-05-11)**: 本ドキュメント全体に登場する `status='waiting'` / `track_wait` / `track_resume_from_wait` / `waiting_for` / `waiting_timeout_at` 等の「待ち」Track 機構は v0.31 (2026-05-09) で廃止された。「待ち」は Track 状態として保持せず、Phase 5 の時間差ツール基盤が完了イベントとして配送する設計に変わっている。最新仕様は [persona_cognition/](persona_cognition/README.md) 配下を参照。詳細経緯: [persona_cognition/revisions.md](persona_cognition/revisions.md) v0.31 / [handoff_waiting_track_removal.md](persona_cognition/handoff_waiting_track_removal.md)。
+> ⚠ **`waiting` 状態に関する記述は廃止 (2026-05-11)**: 本ドキュメント全体に登場する `status='waiting'` / `track_wait` / `track_resume_from_wait` / `waiting_for` / `waiting_timeout_at` 等の「待ち」Track 機構は v0.31 (2026-05-09) で廃止された。「待ち」は Track 状態として保持せず、Phase 5 の時間差ツール基盤が完了イベントとして通知する設計に変わっている。最新仕様は [persona_cognition/](persona_cognition/README.md) 配下を参照。詳細経緯: [persona_cognition/revisions.md](persona_cognition/revisions.md) v0.31 / [handoff_waiting_track_removal.md](persona_cognition/handoff_waiting_track_removal.md)。
 
 ## 重要な前提認識
 
@@ -1081,7 +1081,7 @@ Note 概念導入によりさらに整理される:
 | `recall_conversation_with:587` | **Person Note 自動開封 + Note 内容のコンテキスト挿入**として再実装 |
 | `get_messages_with_persona_in_audience` (`adapter:1694`) | Note メッセージの取得経路として活用、または Note 自動メンバーシップ生成の入力 |
 | Memopedia ページ取得 (`ensure_persona_page`) | Note の `note_pages` を介して取得 |
-| `recalled_by` 冪等性マーカー | 同じ occupancy event で同じ Note が二重で開かれない冪等性に位置づけ直す |
+| `recalled_by` 冪等性マーカー | 同じ occupancy event で同じ Note が二重で開かれないよう、再実行しても安全な制御 (冪等性) に位置づけ直す |
 | `[想起: ...との過去の会話]` info_text | **Person Note の差分挿入テンプレート**として汎用化 |
 
 **重要な設計修正 (2026-06-07)**: Note の開閉は **2 つの独立経路** を持つ:
@@ -1097,7 +1097,7 @@ Person Note の自動開封は Track Handler の責任ではなく、**occupancy
 
 1. occupancy event 検出（Building 入退室）
 2. 同席ペルソナの **Person Note** を検索（`notes.note_type='person', metadata.persona_id=対象ペルソナ`）
-3. 既存 Person Note があればペルソナ単位で開封し、Memopedia ページ + 直近メッセージを文脈注入
+3. 既存 Person Note があればペルソナ単位で開封し、Memopedia ページ + 直近メッセージをコンテキストに注入
 4. 既存 Note がなければ新規作成（Person Note は最初の会話で自動作成）
 5. ペルソナが Building を去ったら Person Note を閉じる
 
@@ -1844,7 +1844,7 @@ class MetaLayerDispatcher:
 
 ### 命名
 
-`MetaLayer` という名前は判断責務を含意するため、縮退後は `AlertDispatcher` 等にリネームする方向。実装時に確定する。
+`MetaLayer` という名前は判断責務を持つ意味合いになるため、縮退後は `AlertDispatcher` 等にリネームする方向。実装時に確定する。
 
 ### Phase C-1 実装の扱い
 

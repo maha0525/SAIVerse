@@ -14,7 +14,7 @@ OpenAI SDK → Chat Completions の経路を使い、キーの保存・可用性
 ## 接続の責任と不変条件
 
 - 接続先は `https://api.sarashina.ai/v1`、認証は `SARASHINA_API_KEY`。
-- 会話モデルは `sarashina3-mini` と `sarashina3-nano`。文脈長は128k、
+- 会話モデルは `sarashina3-mini` と `sarashina3-nano`。コンテキスト長は128k、
   出力の設定は公式の `max_completion_tokens`（1〜8000）を使う。
 - Guard / Embeddings / Rerank / Translate は会話モデルとして登録しない。
 - provider の `openai_compat_options` を model に継承する。OpenAI クライアントの

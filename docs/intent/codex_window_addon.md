@@ -18,7 +18,7 @@ Codex CLI のエージェント人格は実装作業に最適化されており�
 
 既存の OpenAI Codex Backend (OAuth) 経由の LLM 呼び出し (`docs/intent/` には未起草、`memory/project_openai_codex_oauth.md` に詳細) はチャット応答までしか引き出せていない。Codex CLI 経由なら、サブスククォータで以下が引き出せる:
 
-- **画像生成**: Codex の `image_generation` first-class tool は Codex backend OAuth 認証のときだけ有効化される (`core/src/session/turn_context.rs:13-15`)。`/v1/images/generations` を直接叩く OAuth 経路はないが、Codex CLI 越しなら `~/.codex/generated_images/` にバイナリが落ちる
+- **画像生成**: Codex の `image_generation` first-class tool は Codex backend OAuth 認証のときだけ有効化される (`core/src/session/turn_context.rs:13-15`)。`/v1/images/generations` を直接叩く OAuth 経路はないが、Codex CLI 越しなら `~/.codex/generated_images/` にバイナリが保存される
 - **Web 検索 / リサーチ**: Codex backend が提供する web_search ツールがそのまま使える
 - **リポジトリ作業**: Codex CLI の本来用途。ペルソナ経由で「自分の世界の管理者から開発を頼まれる」という関係性が成立する
 
@@ -59,7 +59,7 @@ Windows での Codex sandbox はローカルユーザー作成と Firewall ル�
 
 ### 7. SAIVerse 内 script 実行は本 addon の範囲外
 
-Codex が生成したスクリプトを SAIVerse 内で実行する機能は本 intent に含めない。「ペルソナが任意のコードを安全に動かせる基盤」は別 intent (`sandboxed_script_execution.md`、未起草) として独立企画する。基盤ができた段階で、本 addon が成果物のひとつとして「実行可能スクリプト」を扱う合流口を用意する。
+Codex が生成したスクリプトを SAIVerse 内で実行する機能は本 intent に含めない。「ペルソナが任意のコードを安全に動かせる基盤」は別 intent (`sandboxed_script_execution.md`、未起草) として独立企画する。基盤ができた段階で、本 addon が成果物のひとつとして「実行可能スクリプト」を扱う連携経路を用意する。
 
 ## 設計
 
@@ -275,4 +275,4 @@ Codex backend OAuth の primary window は 5 時間ローリング、secondary �
 
 ### Codex の sandbox setup 失敗時の挙動
 
-Windows で UAC 昇格セットアップに失敗すると、`codex exec` は sandbox なしで動こうとするか、エラーで落ちるかはバージョン依存。addon は事前検査として「sandbox が有効化されているか」を確認するヘルスチェックを実装する (例: 危険なコマンドを `--full-auto` でも実行できないことを確認)。
+Windows で UAC 昇格セットアップに失敗すると、`codex exec` が sandbox なしで動こうとするか、エラーで終了するかはバージョン依存。addon は事前検査として「sandbox が有効化されているか」を確認するヘルスチェックを実装する (例: 危険なコマンドを `--full-auto` でも実行できないことを確認)。

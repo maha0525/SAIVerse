@@ -409,7 +409,7 @@ Stelis 親子スレッドのメタファーを流用する:
 
 ### ユーザー会話 Track の Track Chronicle 化はスキップ
 
-親保持機構が生メッセージで文脈を担保するため、ユーザー会話 Track は Track Chronicle の対象外とする:
+親保持機構が生メッセージでコンテキストを担保するため、ユーザー会話 Track は Track Chronicle の対象外とする:
 
 - `_generate_track_chronicle` のループ内で `track_type='user_conversation'` をスキップ
 - `_get_track_chronicle_context` でアクティブ Track が user_conversation なら "" を返す

@@ -43,7 +43,7 @@ City は「名前」を入れる欄を 2 つ持っているが、**どちらが�
 | 1 | 起動コマンドの引数 → City 行の検索キー | `main.py` → `manager/initialization.py:58` |
 | 2 | ユーザーの部屋の建物 ID `user_room_{CITYNAME}` | `manager/initialization.py:113` / `database/seed.py:337` / `api/routes/user.py:234` |
 | 3 | 建物ログの保存先 `~/.saiverse/cities/{CITYNAME}/buildings/…/log.json` | `manager/initialization.py:161` |
-| 4 | 二重起動チェックの鍵 | `saiverse/runtime_marker.py` |
+| 4 | 二重起動チェックのキー | `saiverse/runtime_marker.py` |
 | 5 | ペルソナ ID の生成 `{name}_{CITYNAME}` | `manager/blueprints.py:193` / `frontend/src/components/PersonaWizard.tsx:67,79` |
 | 6 | Building ID の生成 `{name}_{CITYNAME}` | `manager/admin.py` の `create_building` |
 | 7 | SDS への登録名 | `manager/sds.py:172` |
@@ -90,7 +90,7 @@ City は「名前」を入れる欄を 2 つ持っているが、**どちらが�
    - 理由: 発行済みの建物 ID・ペルソナ ID・ディスク上のログフォルダが既にこの文字列を含んでおり、後から変えるとそれらと食い違う。§2-4 の欠陥 A はまさにこれ。
    - 起動時の「CITYNAME 自動修復」は、この不変条件が破られた世界を救う機構として残す (供給源は塞ぐが、既に壊れた DB の救済経路は要る)。
 3. **`CITYNAME` (表示名) は一意性を要求しない。** 空文字を許し、空なら画面は `CITY_SLUG` を代わりに表示する。
-4. **表示名を変えても、識別子から派生したものは一切変わらない。** 部屋の建物 ID、ペルソナ ID、ログの保存先、二重起動チェックの鍵は `CITY_SLUG` だけを見る。
+4. **表示名を変えても、識別子から派生したものは一切変わらない。** 部屋の建物 ID、ペルソナ ID、ログの保存先、二重起動チェックのキーは `CITY_SLUG` だけを見る。
 
 不変条件 2 が今回もっとも大きな挙動変更にあたる。今は World Editor から識別子を編集でき、それが壊れる供給源になっている。
 
@@ -148,7 +148,7 @@ SQLite の `ALTER TABLE RENAME COLUMN` は制約が参照する列名を書き�
 
 ### なぜコピー元を `DESCRIPTION` にするのか
 
-チュートリアルで街の名前を入力した人の入力は `DESCRIPTION` に入っている。ここを移さないと、その入力が黙って消える。逆に `DESCRIPTION` が seed の説明文のままだった世界 (まはーの DB がこれ) では、表示名が一度だけ説明文になる。それは**マップの編集ボタンで直せる**ので、取り返しがつく側の不都合を選ぶ。
+チュートリアルで街の名前を入力した人の入力は `DESCRIPTION` に入っている。ここを移さないと、その入力がサイレントに消える。逆に `DESCRIPTION` が seed の説明文のままだった世界 (まはーの DB がこれ) では、表示名が一度だけ説明文になる。それは**マップの編集ボタンで直せる**ので、取り返しがつく側の不都合を選ぶ。
 
 `DESCRIPTION` を空にしない判断は、まはーの設計決定 (2026-08-14)。説明文として読める値がそのまま残る方が、情報を捨てるより安全という理由。
 
@@ -167,9 +167,9 @@ SQLite の `ALTER TABLE RENAME COLUMN` は制約が参照する列名を書き�
 | 何を | 結果 |
 |---|---|
 | 識別子の改名だけを当てた状態で全テスト | 4306 passed / 3 skipped。旧名を識別子として読む取りこぼしはゼロ |
-| 新設テスト `tests/test_city_identity.py` | 22 件。移行・冪等性・一意制約の追随・識別子の不変性・表示名 PATCH・見出しのフォールバック |
+| 新設テスト `tests/test_city_identity.py` | 22 件。移行・再実行しても安全なこと (冪等性)・一意制約の追随・識別子の不変性・表示名 PATCH・見出しのフォールバック |
 | フロントの型検査 (`tsc --noEmit`) | エラーなし |
-| **まはーの実 DB のコピーで移行を予行演習** | 追加系パスで完了 (全書換に落ちない)。`city_a` / `city_b` の識別子は保持、表示名は `DESCRIPTION` から復元、`DESCRIPTION` は残存、一意制約は `CITY_SLUG` へ追随、`user_room_city_a` とペルソナ ID 18 件は無変化。2 回目の実行は無変化 (冪等) |
+| **まはーの実 DB のコピーで移行を予行演習** | 追加系パスで完了 (全書換に落ちない)。`city_a` / `city_b` の識別子は保持、表示名は `DESCRIPTION` から復元、`DESCRIPTION` は残存、一意制約は `CITY_SLUG` へ追随、`user_room_city_a` とペルソナ ID 18 件は無変化。2 回目の実行は無変化 (再実行しても安全 / 冪等) |
 
 予行演習で判明した実データの見え方: まはーの世界は `DESCRIPTION` が seed の説明文 (`city_aの街です。`) のままなので、**移行直後の表示名は「city_aの街です。」になる**。§6 で選んだ「取り返しがつく側の不都合」がそのまま出る形で、マップ画面の編集ボタンで直せる。
 

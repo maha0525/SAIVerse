@@ -90,7 +90,7 @@ Spell loop 接続・cache 処理・emit（発話イベント）・usage 記録�
 **なぜ危ないか**:
 - ここは **Beat 生成の心臓部**（landscape §4）。自律行動 v2 でも確実に触る場所
 - 閉包内ローカル変数が数十個あり、部分テストが書けない（テストは外側からの結合テストのみ）
-- 「1 行直すのに 1,600 行分の文脈を頭に載せる」状態で、修正事故率が構造的に高い
+- 「1 行直すのに 1,600 行分のコンテキストを頭に載せる」状態で、修正事故率が構造的に高い
 - Beat が型を持たない問題（`docs/issues/beat_concept_not_typed_in_implementation.md`）の根本原因がここ。
   Beat の実体（`full_merged_text` / `final_continuation`）がこの閉包のローカル変数として埋まっているため、型を与える場所がない
 
@@ -129,7 +129,7 @@ Beat 型の担当範囲は「中身の対」だけに縮小（設計書の Beat 
 
 **処方**: Anchor / Metabolism / Chronicle / context 構築系を `SessionLifecycle`（仮称）として
 `sea/` 内の別モジュールに抽出する。SEARuntime はそれを保持して委譲。
-これは単なる掃除ではなく **session.md 実装の受け皿づくり**になる — 抽出したクラスが
+これは単なる掃除ではなく **session.md の実装先づくり**になる — 抽出したクラスが
 そのまま「Session 統一制御単位」に育つ。
 
 **トリガー**: session.md（v0.1 起草中）を実装に移すとき、その第一歩として。記憶アーキテクチャ v2 の Phase 0（自律 Pulse の Chronicle 欠落修正）で Chronicle 系に入るなら、そのときでも良い。
@@ -215,7 +215,7 @@ fan-in 480 で全域から参照される。
 **症状**: fan-in 133 で `database.models` に次ぐ被参照。ContextVar 10 本
 （persona_id / manager 参照 / pulse_context / LLM messages 等）がツール実行時の暗黙 DI として機能。
 
-**評価**: これは欠陥ではなく**意図した設計**（ツール関数のシグネチャを汚さずに実行文脈を渡す）。
+**評価**: これは欠陥ではなく**意図した設計**（ツール関数のシグネチャを汚さずに実行コンテキストを渡す）。
 ただし ①テストで patch 必須（`reference_test_infrastructure` に記録済み）②「誰が set して誰が
 read するか」がコードから追えない、という特性がある。ContextVar を増やす前に「本当に暗黙で
 渡すべきものか」を一度考える、set/read の対応表を `docs/concepts/` のツール解説に持つ、程度で十分。
@@ -224,7 +224,7 @@ read するか」がコードから追えない、という特性がある。Con
 
 landscape §9 の残り 7 件（ConversationManager / BuildingToolLink / working_memory /
 note_extractor / task / Emotion / Blueprint）+ `docs/issues/` の dead code 系
-（~~`quarantine_path_dead_code_removal`~~: 2026-10-02 に撤去差分を作成、PR レビュー待ち。現役の旧ログ検算・退避は維持）。
+（~~`quarantine_path_dead_code_removal`~~: 2026-10-02 に撤去差分を作成、PR レビュー待ち。現役の旧ログ検証・退避は維持）。
 ※ `action_handler` と `legacy_action_handler_cleanup` は 2026-07-23 に撤去完了（→ `docs/issues/archive/`）。
 ※ `phase3_4d_dead_code_removal` は 2026-05-09 に完了済みだったのを弾倉に載せたままだった（2026-07-28 に archive へ移動）。
 すべて把握済みで新規発見なし。**谷間タスクの弾倉**として機能している。掃除の際は

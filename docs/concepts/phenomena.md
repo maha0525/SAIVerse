@@ -35,7 +35,7 @@ X mentions、SwitchBot センサー、webhook など、ペルソナ自身の思�
 
 - [Pulse](pulse.md) — Phenomena が起動する対象
 - [Addon](addon.md) — X / SwitchBot 等の外部イベント源を提供
-- [Track](track.md) — 起動された Pulse が乗る文脈
+- [Track](track.md) — 起動された Pulse の実行コンテキスト
 
 ## 参照
 

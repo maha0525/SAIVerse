@@ -70,7 +70,7 @@ task_history:(既存 standalone のまま)
 
 - **track_task**: `Track.tasks_json` の各 `{title, done}` → task 行（`track_id` バインド、`status` は done→completed/else open、`goal` は title 流用）。まはー環境のみなので**一方向移行で可**（ロールバック層は作らない）。移行後 `tasks_json` 列は廃止。
 - **旧 standalone task**: per-persona tasks.db の tasks/task_steps/task_history → main DB の統合テーブルへ（親なし or 既存の所属があれば付与）。**リリース済みで他ユーザーにデータが在りうるため、取りこぼさない正式なデータ移行を用意する**（「使ってる人いないはず」で消さない＝監督できない相手のデータは壊せない）。これが §4 不変条件3（backup + dry-run）の主対象。
-- 実装上は**両者を同じ移行スクリプトに同居**させる（tasks.db→統合テーブルの読み口を1本足すだけで track_task 変換と共存でき、安く付く）。
+- 実装上は**両者を同じ移行スクリプトに同居**させる（tasks.db→統合テーブルの読み取り経路を1本足すだけで track_task 変換と共存でき、安く付く）。
 
 ### 3.2 コード touch points
 - **track_task 系**: `saiverse/track_manager.py`（`get_tasks`/`add_task`/`complete_task`/`format_task_list`）、`database/models.py`（`tasks_json` 列削除）、`builtin_data/tools/track_list.py`（`"tasks": "2/5"` 集計）。
@@ -100,16 +100,16 @@ task_history:(既存 standalone のまま)
 3. ✅ 移行（backup + dry-run 付き、安全バー非対称 §3.1）。
    - track_task: `database/migrate.py` の post-migration フック
      `_migrate_track_tasks_json_to_persona_task`（source=backup から `tasks_json` を読み
-     `persona_task` 行へ、冪等）。`tasks_json` 列ドロップ（step 6）が全書換を誘発した時に発火。
+     `persona_task` 行へ、再実行しても安全 (冪等)）。`tasks_json` 列ドロップ（step 6）が全書換を誘発した時に発火。
    - 旧 standalone: `scripts/migrate_tasks_db_to_unified.py`（per-persona tasks.db →
-     統合テーブル、id/ステップ/履歴/タイムスタンプ保持、`--dry-run`、冪等）。end-to-end 検証済み。
+     統合テーブル、id/ステップ/履歴/タイムスタンプ保持、`--dry-run`、再実行しても安全 (冪等)）。end-to-end 検証済み。
 4. read/write 経路を統合 Manager に張り替え（§3.2 の touch points）。**ここから live 経路に触る**。
    - 4a ✅ **track_task 側**: `TrackManager` のタスク系4メソッド（`get_tasks`/`add_task`/
      `complete_task`/`format_task_list`）を `PersonaTaskManager` の track_task 互換層へ委譲
      （persona_id は Track 行から導出）。`builtin_data/tools/track_list.py` の `tasks_json`
      直読みを `get_tasks()` 委譲に置換。スペル `track_task_add`/`track_task_done` は
      `TrackManager` 経由なので変更不要。順方向移行 `scripts/migrate_track_tasks_json.py`
-     （live `tasks_json` → persona_task、列ドロップ前に実行、冪等）。e2e 検証済み。
+     （live `tasks_json` → persona_task、列ドロップ前に実行、再実行しても安全 (冪等)）。e2e 検証済み。
    - 4b ✅ **standalone 側**: アダプタ方式を採用。`persona/tasks/store.py` に旧 `TaskStorage`
      互換 API（同メソッド署名・同 `TaskRecord`/`TaskStepRecord`/`TaskHistoryEntry` dataclass
      戻り値）を持つ persona バインドアダプタ `PersonaTaskStore` を新設し、内部で

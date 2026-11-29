@@ -191,7 +191,7 @@ PaHub に channel 選択を追加する (`stackchan_extension_modules.md` §D �
 - vessels.db: 現行 `capabilities` TEXT(JSON、`{T: bool}`) から、`{version, hub, units}`
   を持つ新形へ。**新カラム `unit_config` を追加** (JSON) し、light migration で既存
   `capabilities` の true な type を `units: [{type, channel: null, label: ""}]` に展開し
-  `version: 1` を刻む。hub は旧グローバル params があれば `hub` に移す (channel は不明
+  `version: 1` を設定する。hub は旧グローバル params があれば `hub` に移す (channel は不明
   なので null、ユーザーが UI で埋める)。`capabilities` カラムは移行期の読み取り互換の
   ため即削除しない。今後スキーマが進化したら `version` を上げ、読み取り側でバージョン
   分岐して再 migration する (§13)。

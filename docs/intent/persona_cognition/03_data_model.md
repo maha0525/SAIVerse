@@ -186,7 +186,7 @@ per-persona の `memory.db` の messages テーブルに `pulse_id TEXT` 専用�
 - Phase 2 実装中に発覚した OperationalError (`no such column: pulse_id`) を一旦 `json_each(metadata, '$.tags')` 経由で回避したが、INDEX が効かず線形スキャンになる
 - Phase 2.5 で専用カラム化 + INDEX。`_store_memory` は当面、列とタグの両方に書き込む (互換維持)
 
-**バックフィル**: `sai_memory/memory/storage.py` の `_backfill_messages_pulse_id` が起動時 (init_db → 既存 DB 検出時の `_ensure_column` 後) に走る。`pulse_id IS NULL AND metadata.tags に "pulse:..." を含む` 行を json_each で抜いて埋めるべき等処理。
+**バックフィル**: `sai_memory/memory/storage.py` の `_backfill_messages_pulse_id` が起動時 (init_db → 既存 DB 検出時の `_ensure_column` 後) に走る。`pulse_id IS NULL AND metadata.tags に "pulse:..." を含む` 行を json_each で抜いて埋める処理 (再実行しても安全な冪等処理)。
 
 **段階的タグ廃止**:
 - 移行期間: `_store_memory` が列とタグの両方を書く (現在)
@@ -333,7 +333,7 @@ ALTER TABLE AI ADD COLUMN current_active_track_id TEXT;
    is_forgotten フラグは任意状態と両立、forget/recall ツールで切り替え
 
    ※ 「待ち」は Track 状態として持たない (v0.31, 2026-05-09)。時間差ツールの
-     結果配送として処理される (詳細: revisions.md v0.31 / phases/phase_5_autonomy.md)
+     結果通知として処理される (詳細: revisions.md v0.31 / phases/phase_5_autonomy.md)
 ```
 
 **主要遷移トリガー**:
@@ -346,7 +346,7 @@ ALTER TABLE AI ADD COLUMN current_active_track_id TEXT;
 | `running` → `completed` | `track_complete` |
 | 任意 → `aborted` | `track_abort` |
 | `is_forgotten` ON/OFF | `track_forget` / `track_recall` |
-| 時間差ツールの結果到達 (応答 / timeout 共通) | ツール側がイベントメッセージとして Track に配送、Track 不在なら alert |
+| 時間差ツールの結果到達 (応答 / timeout 共通) | ツール側がイベントメッセージとして Track に送信、Track 不在なら alert |
 
 **`alert` への遷移トリガー** (SAIVerse 側で自動発生):
 
@@ -381,12 +381,12 @@ ALTER TABLE AI ADD COLUMN current_active_track_id TEXT;
 | `autonomous` | プロジェクト遂行、記憶整理、創作等の自律行動 | `none` (基本独白) |
 | `external` | 外部 SAIVerse / Discord 等への通信 | `external:<channel>:<address>` |
 
-「外部応答待ち」は専用 track_type を持たない。時間差ツール基盤 (Phase 5) で起動元 Track にイベントメッセージとして配送する (v0.31, 2026-05-09)。
+「外部応答待ち」は専用 track_type を持たない。時間差ツール基盤 (Phase 5) で起動元 Track にイベントメッセージとして送信する (v0.31, 2026-05-09)。
 
 ### 「対ペルソナ会話 Track」を持たない理由
 
 - ペルソナ B との関係性は **対 B Person Note** で記録
-- B との会話の場の文脈は **交流 Track** が担う (場所・時間軸での文脈)
+- B との会話の場のコンテキストは **交流 Track** が担う (場所・時間軸でのコンテキスト)
 - 同ビルディングに居れば交流 Track の output_target=building:current で B に届く
 - 別ビルディング・外部経由なら external 通信 Track を一時的に作る
 

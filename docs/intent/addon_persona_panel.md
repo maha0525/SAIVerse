@@ -16,7 +16,7 @@
 - ペルソナ別設定で選んだ `selectedPersonaId` がパネルに渡らず、パネル内にもう一つペルソナ選択プルダウンを置く二度手間が生じる
 - 上の入力欄（Voice ID や話速）を変えた直後に下のテストボタンを押すと、保存 PUT の完了前に古い設定で合成が走りうる
 
-ペルソナ別設定ブロック自体に差し込み口と「未完了の保存を待つ口 (`flushPendingSaves`)」を用意すれば、設定変更からテスト実行までを一つの文脈で完結でき、他のアドオンでも同じ拡張点を再利用できる。
+ペルソナ別設定ブロック自体に差し込み口と「未完了の保存を待つ仕組み (`flushPendingSaves`)」を用意すれば、設定変更からテスト実行までを一連の流れで完結でき、他のアドオンでも同じ拡張点を再利用できる。
 
 ## 全体像（結果・経路・所有境界）
 
@@ -27,7 +27,7 @@
   3. `AddonManagerModal.tsx` の `ParamsSection` が `ADDON_PERSONA_PANELS[addon.addon_name]` を引き、ペルソナ選択後に `personaConfigBlock` と `OAuthFlowSection` の直下へ `Suspense` 付きで描画する。
 - **不変条件と所有境界**:
   - **発見と配線は本体が所有、パネルの中身と API はアドオンが所有**: 本体側は `personaId` / `personaName` / `personas` / `addonApiBase` / `onConfigChanged` / `flushPendingSaves` / `configRevision` / `getConfigRevision` の契約だけを提供する。
-  - **保存完了と鮮度判定の保証**: `ParamsSection` の直列保存鎖 (`saveChainRef`) を `flushPendingSaves` として公開し、さらにグローバル設定・ペルソナ設定の変更ごとに同期インクリメントする連番 (`configRevision` / `getConfigRevision`) を渡すことで、パネル側が設定変更後の古いプレビューキャッシュを誤再利用しないようにする。
+  - **保存完了と鮮度判定の保証**: `ParamsSection` の直列保存チェーン (`saveChainRef`) を `flushPendingSaves` として公開し、さらにグローバル設定・ペルソナ設定の変更ごとに同期インクリメントする連番 (`configRevision` / `getConfigRevision`) を渡すことで、パネル側が設定変更後の古いプレビューキャッシュを誤再利用しないようにする。
   - **ペルソナ欄の表示条件**: `persona_configurable` なパラメータや `oauth_flows` が無くても、`PersonaPanel` を持つアドオンならペルソナ選択セクションを表示する。
   - **バージョン互換**: 古い SAIVerse 本体（v0.3.34 以前）は `ui/PersonaPanel.tsx` を無視するだけで壊れないが UI が出ないため、`ui/PersonaPanel.tsx` に依存するアドオン版はカタログ側で `min_saiverse_version: "0.3.35"` を要求する。
 
@@ -47,6 +47,6 @@
 - 2026-11-27 (v0.3.35 の発行): 本体側のパネル枠を v0.3.35 として発行した。記録テーブルにあった行:
 
 | 🟣 検証待ち | アドオン管理のペルソナ別パネル枠 (`ui/PersonaPanel.tsx`) と Voice TTS テスト再生・一括 ZIP 出力 | 本体側のパネル枠は v0.3.35 に載る。次 = v0.3.35 の発行後、`saiverse-voice-tts` v0.7.0 をカタログへ `min_saiverse_version: "0.3.35"` で載せるかをまはーが決める。 | まはー (カタログの判断) | [intent](../intent/addon_persona_panel.md) | 2026-11-27 |
-- 2026-11-27 (カタログへの掲載、まはー「voice-ttsのカタログ登録も進めよう。確かv0.3.35待ちだったはず。」「署名して公開して」): `saiverse-voice-tts` v0.7.0 (コミット `eec0076e`) を GitHub のリリースとして発行し、アドオンカタログ (`maha0525/saiverse-addon-registry`) へ `min_saiverse_version: "0.3.35"`・`setup_version: 4` で載せて、公式の鍵で署名して公開した。公開のあとで確かめたこと: 本体 v0.3.35 のカタログ読み込み (公式の URL、署名の検証つき) が voice-tts の最新版を 0.7.0・必要な本体を 0.3.35 と読むこと。本体の版の検査が 0.3.35 を通し、0.3.34 を「このアドオンには SAIVerse 0.3.35 以降が必要です」で止めること。本番とは別の場所に置いた 0.6.4 を、本体の更新処理 (`prepare_update` → `plan_update_confirm` → `execute_update_plan`) でカタログの 0.7.0 へ更新でき、セットアップのやり直しが起きず、`ui/PersonaPanel.tsx` が入ること。確かめていないこと: アドオン管理の画面のボタンを押して更新する操作そのもの。記録テーブルにあった行:
+- 2026-11-27 (カタログへの掲載、まはー「voice-ttsのカタログ登録も進めよう。確かv0.3.35待ちだったはず。」「署名して公開して」): `saiverse-voice-tts` v0.7.0 (コミット `eec0076e`) を GitHub のリリースとして発行し、アドオンカタログ (`maha0525/saiverse-addon-registry`) へ `min_saiverse_version: "0.3.35"`・`setup_version: 4` で載せて、公式の署名キーで署名して公開した。公開のあとで確かめたこと: 本体 v0.3.35 のカタログ読み込み (公式の URL、署名の検証つき) が voice-tts の最新版を 0.7.0・必要な本体を 0.3.35 と読むこと。本体の版の検査が 0.3.35 を通し、0.3.34 を「このアドオンには SAIVerse 0.3.35 以降が必要です」で止めること。本番とは別の場所に置いた 0.6.4 を、本体の更新処理 (`prepare_update` → `plan_update_confirm` → `execute_update_plan`) でカタログの 0.7.0 へ更新でき、セットアップのやり直しが起きず、`ui/PersonaPanel.tsx` が入ること。確かめていないこと: アドオン管理の画面のボタンを押して更新する操作そのもの。記録テーブルにあった行:
 
 | 🟣 検証待ち | アドオン管理のペルソナ別パネル枠 (`ui/PersonaPanel.tsx`) と Voice TTS テスト再生・一括 ZIP 出力 | 本体側のパネル枠は v0.3.35 で発行済み。次 = `saiverse-voice-tts` v0.7.0 をカタログへ `min_saiverse_version: "0.3.35"` で載せるかをまはーが決める。 | まはー (カタログの判断) | [intent](../intent/addon_persona_panel.md) | 2026-11-27 |

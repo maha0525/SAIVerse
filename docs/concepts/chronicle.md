@@ -8,7 +8,7 @@
 
 ## 役割
 
-生ログは無限に増えるが、[Session](session.md)（短期記憶）に載せられる量は限られる。Chronicle は古い経験を digest へ圧縮して、ペルソナが過去の文脈を圧縮された形で参照できるようにする。
+生ログは無限に増えるが、[Session](session.md)（短期記憶）に載せられる量は限られる。Chronicle は古い経験を digest へ圧縮して、ペルソナが過去のコンテキスト（経緯）を圧縮された形で参照できるようにする。
 
 ## 仕組み (あらすじのレベル制 — 2026-07-28 世代交代)
 
@@ -18,7 +18,7 @@
 
 ### レベル0 (生ログ) → 一次あらすじ
 
-- 古い会話の圧縮計画 (eviction、`sea/eviction_plan.py::plan_eviction`): 残す量 (既定 6 万字) より古い側を、古い順に U (既定 1 万字、`SAIVERSE_CHRONICLE_BAND_BUDGET`) ずつの範囲に刻んで全部圧縮する。切り位置は pulse 関節 (発言の切れ目) に寄せる。**エピソードには圧縮を止める制御は無い** (open episode も圧縮する)。末尾の U 未満の端数は圧縮せず次回へ残す — 小さい一次あらすじを作らない
+- 古い会話の圧縮計画 (eviction、`sea/eviction_plan.py::plan_eviction`): 残す量 (既定 6 万字) より古い側を、古い順に U (既定 1 万字、`SAIVERSE_CHRONICLE_BAND_BUDGET`) ずつの範囲に分割して全部圧縮する。切り位置は pulse 関節 (発言の切れ目) に寄せる。**エピソードには圧縮を止める制御は無い** (open episode も圧縮する)。末尾の U 未満の端数は圧縮せず次回へ残す — 小さい一次あらすじを作らない
 - チャンク計画 (`sai_memory/arasuji/alignment.py::plan_alignment`): 古い会話の圧縮 (eviction) 対象範囲を U ずつのチャンクに計画。全チャンクが LLM 圧縮 (**小さくても要約する** — 生ログを生のまま置く恒等圧縮は廃止)
 - 実行 (`sai_memory/arasuji/executor.py::execute_plan`): チャンク単位の単一トランザクション。材料に作業ダイジェスト行 (tag `session_digest`) が混ざる場合は `[作業のまとめ]` の種別ラベルを付けて LLM に渡す — **作業セッションの体験が長期記憶へ入る唯一の道はこの合流** (入口は一本)
 
@@ -36,7 +36,7 @@
 
 ### 生成タイミングと原子性
 
-[Metabolism](metabolism.md) 発火時に `generate_chronicle` (sea/session_lifecycle.py) が「新 anchor より古い範囲」だけを Chronicle 生成する。anchor 前進は Chronicle 生成成功後のみ (S2 ゲート)。入口は自動 (予算超過の Metabolism)・手動 (organize-memory / API 生成ジョブ — どちらも `run_manual_compaction` に合流)・§14 の保守経路 (返答前の緊急圧縮 / 期限切れ時の事前圧縮 — [metabolism.md](metabolism.md) 実行点表参照) で、いずれも範囲規則は「残す量より古い側だけ」、実行記録テーブル (execution_ledger) の冪等 claim `metabolism.run` を通る (M1)。旧入口 (anchor 失効時の会話前 Chronicle 生成 / session close の前倒し Chronicle 生成) は 2026-07-29 に撤去 (intent [`arasuji_levels.md`](../intent/arasuji_levels.md) §13。§14 の 2 経路はその復活ではない — §14-5 の検算)。Fragment 生成 (entity 抽出) は全チャンクの処理と同時に実行する。
+[Metabolism](metabolism.md) 発火時に `generate_chronicle` (sea/session_lifecycle.py) が「新 anchor より古い範囲」だけを Chronicle 生成する。anchor 前進は Chronicle 生成成功後のみ (S2 ゲート)。入口は自動 (予算超過の Metabolism)・手動 (organize-memory / API 生成ジョブ — どちらも `run_manual_compaction` に合流)・§14 の保守経路 (返答前の緊急圧縮 / 期限切れ時の事前圧縮 — [metabolism.md](metabolism.md) 実行点表参照) で、いずれも範囲規則は「残す量より古い側だけ」、実行記録テーブル (execution_ledger) の、再実行しても安全な（冪等な）claim `metabolism.run` を通る (M1)。旧入口 (anchor 失効時の会話前 Chronicle 生成 / session close の前倒し Chronicle 生成) は 2026-07-29 に撤去 (intent [`arasuji_levels.md`](../intent/arasuji_levels.md) §13。§14 の 2 経路はその復活ではない — §14-5 の検証)。Fragment 生成 (entity 抽出) は全チャンクの処理と同時に実行する。
 
 ## 実装
 
@@ -51,7 +51,7 @@
 
 ## 関連概念
 
-- [SAIMemory](saimemory.md) — Chronicle を内包する容れ物
+- [SAIMemory](saimemory.md) — Chronicle を内包する保存先
 - [Memopedia](memopedia.md) — 同じ Chronicle 生成チャンクで Fragment 連動生成
 - [Metabolism](metabolism.md) — Chronicle 生成を発火する節目
 - [Episode](../intent/episode.md) — 体験の切れ目の記録 (あらすじとは分離 — 2026-07-28 の設計決定)

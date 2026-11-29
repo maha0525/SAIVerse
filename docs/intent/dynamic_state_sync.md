@@ -4,7 +4,7 @@
 >
 > 1. **通知は操作ラベル型 → 内容型** — 「〜が更新されました」でなく、head に入るときと同一の render 断片を内容ごと届ける (§3.3 不変条件4。本書の「想定フォーマット」例は旧世代の記述)
 > 2. **検知の主役は操作起点 push** — head を書き換えたツールが成功時に自分で通知を発行する (`sea/head_pipeline/notify.py`)。snapshot 差分検出 (B との比較) は「ツールを経由しない変化 (UI 編集・migration 等) を拾う backstop」に退いた。「差分検出は確実に行う」「C=B なら挿入しない」の不変条件は backstop 側にのみ適用される
-> 3. **配送は outbox (DB 記録 `execution_ledger`) 経由** — 知覚バッファ flush 失敗での全消失 (S5) を配達保証で塞ぎ、B (last_notified) の前進は配送の durable 確定後 (S3)。B は (persona, model) の Session ごとに分離 (§3.1)
+> 3. **通知の送信は outbox (DB 記録 `execution_ledger`) 経由** — 知覚バッファ flush 失敗での全消失 (S5) を到達保証で塞ぎ、B (last_notified) の前進は通知送信の durable 確定後 (S3)。B は (persona, model) の Session ごとに分離 (§3.1)
 
 ## 概要
 
@@ -169,7 +169,7 @@ Metabolism処理に以下のフックを追加する：
 - **B = A + Σが常に成立するように管理する**: イベントメッセージの挿入と飛ばしが発生しないよう、差分検出は確実に行う
 - **同一変化の重複通知禁止**: C = B の場合はイベントメッセージを挿入しない
 
-※ 上記2つの不変条件は **backstop (snapshot 差分検出) 経路にのみ適用** — head 表示物の操作は操作起点 push (判定なし常時通知) が主役になった (冒頭の改訂注記 2)。B の前進は配送の durable 確定後 (S3)、B は (persona, model) ごとに分離。
+※ 上記2つの不変条件は **backstop (snapshot 差分検出) 経路にのみ適用** — head 表示物の操作は操作起点 push (判定なし常時通知) が主役になった (冒頭の改訂注記 2)。B の前進は通知送信の durable 確定後 (S3)、B は (persona, model) ごとに分離。
 
 ---
 

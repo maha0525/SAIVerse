@@ -26,7 +26,7 @@
 - ✅ **Phase 1**: pulse_logs / Important フラグ / 自動タグ付け / サブエージェント隔離
 - ✅ **Phase 2**: Chronicle / Memopedia 実装 / Spell 化統合
 - ✅ **自律行動 v2 (旧 Phase 3 の後継)** — 旧「自律バイオリズム (1 時間サイクル)」構想は v1/v2 の実機診断を経て**時間割モデル**に置き換わった: 習慣テンプレート (ユーザーとペルソナの合意で固定した一日の枠) + 判断点 (起床/就寝、専用 Playbook) + 予算付き作業セッション + コマ種別カタログ ([`timetable_redesign.md`](../intent/timetable_redesign.md))。骨格・時間割改修・実行記録テーブル (`execution_ledger`、W1〜W8) まで実装済み — ただし **v0.3 は制御フラグで運転を凍結** (`saiverse/autonomy_wiring.py` の `AUTONOMOUS_DRIVING_SHIPPED = False`、[`autonomous_behavior_v3.md`](../intent/autonomous_behavior_v3.md) §11.1)。判断点・定期監視ワーカー (`watchdog`)・時間割のコマは発火しないので、この領域の実機検証は **v0.4 で運転を配線するときに再開**する (2026-08-23 まはーの設計決定で関連 6 件を管理一覧から外して凍結)
-- 🟡 **モデル格 (Aspect) 再設計** — v1 由来の 4 席を「声 (会話・標準) / 監督 (標準・発注検収・キャッシュ有効維持) / 手足 (軽量)」へ引き直す。リリースゲート §2-1、設計議論は Wave 2
+- 🟡 **モデル格 (Aspect) 再設計** — v1 由来の 4 スロットを「声 (会話・標準) / 監督 (標準・発注検収・キャッシュ有効維持) / 手足 (軽量)」へ再構成する。リリースゲート §2-1、設計議論は Wave 2
 - 🔲 **Phase 4 相当: 恒常入力処理** — RSS フィード施設 (§7) が第一弾として実装済み。カメラ / X 等は v0.4+
 
 ---
@@ -37,7 +37,7 @@
 
 - ✅ **Track** 実装済 — ただし方向は**役割縮小 → 溶解** ([`recall_tags_and_track_reduction.md`](../intent/persona_cognition/recall_tags_and_track_reduction.md))。行動への指令をやめ、体験の記録テーブルになる
 - ✅ **入れ子サブライン Spell**（`/run_playbook`、深さ4段、`report_to_parent`）実装済（v0.24）
-- ✅ **aspect** v0.2 実装済・実機検証済 (2026-07-08)。**再設計 (3 席化) がリリースゲート §2-1 で予定されている** (§1)
+- ✅ **aspect** v0.2 実装済・実機検証済 (2026-07-08)。**再設計 (3 スロット化) がリリースゲート §2-1 で予定されている** (§1)
 - ✅ **エピソード (出来事)** — 記憶と世界の共通単位。開き/閉じ・層0タグ (origin_episode)・Lv1 整列生成まで実装済み。**単位の確定と LoD 搭載制御がリリースゲート Wave 1 の設計議論** ([`episode.md`](../intent/episode.md))
 - 🟡 **Metabolism / head / Anchor** 実装済 (`sea/head_pipeline/`)。Chronicle 生成の発火は予算超過一本 + 保守経路
 - 🔲 **Social Track 入口（ペルソナ間会話）** — 凍結継続 (6/27 の線でも既にスコープ外、リリースゲート §5)。ペルソナ間会話の機序はここが入るまで成立しない

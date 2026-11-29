@@ -288,7 +288,7 @@ SAIVerse のユーザー層（AITuber 運用者・創作者中心）が組み込
 - **共通ツール**（首・表情・LED・カメラ等、全 Stack-chan が必ず持つ）: 全 Vessel Building で visible
 - **ユニット由来ツール**: そのユニットを capability に持つ vessel の Vessel Building でのみ visible
 
-「全 Vessel Building の無条件和集合」で可視性を決めてはならない（= capability の差を潰すため）。詳細は「設計 K-5. capability カタログ」を参照。
+「全 Vessel Building の無条件和集合」で可視性を決めてはならない（= capability の差を消してしまうため）。詳細は「設計 K-5. capability カタログ」を参照。
 
 ### 15. 内蔵センサーは専用 tool で読み、内部 I2C bus を汎用公開しない（v0.11 追加）
 
@@ -802,7 +802,7 @@ AddonManager に Stack-chan アドオン専用パネル:
 
 **静的手書き（`mcp_servers.json` に機体数ぶんエントリを書く）は不採用**。`vessels.db` を source に機体数ぶんのインスタンスを動的起動する。ペアリング追加で起動、削除で停止、アプリ起動時は全機体ぶん起動。「動的起動まで作らないとリリースしない」をリリース要件とする。
 
-**gateway ライフサイクルは「常時接続」（ペルソナ在室に連動させない）**。ペアリング済みの各機体の gateway は SAIVerse 稼働中ずっと起動しておく。起動契機は 3 つ ——① 起動時 reconcile（全ペアリング機体）② ペアリング直後（`pair_vessel`）③ 入室時の冪等な保険（`vessel_gateways:on_persona_entered_building`）。停止はペアリング解除時（`delete_vessel`）のみ。**退室では止めない**。理由: (1) 機体設定（音量など `gateway_config`）はペルソナが降りていなくても機体管理 UI から触れて当然、(2) 入室のたびに subprocess 起動 + device 接続を待たされる体験を避ける、(3) 退室時に「gateway 停止」と avatar の「表情消し（`set_avatar`）」が同一イベントでレースし、停止済み gateway 宛の `set_avatar` が timeout → MCP client の auto-reconnect で **port を掴んだ孤児 subprocess** を生む退行を構造的に潰す（実装 `expansion_data/saiverse-stackchan-addon/vessel_gateways.py`。孤児防止の根ガードは `tools/mcp_client.py` の `MCPServerConnection._closed`＝意図的 stop 済みは call_tool の auto-reconnect を素通しで raise）。※ かつて一時的に「入室で起動・退室で停止」の lazy 実装だった時期があるが、本 K-2 の当初設計（全機体常時起動）に揃え直した。
+**gateway ライフサイクルは「常時接続」（ペルソナ在室に連動させない）**。ペアリング済みの各機体の gateway は SAIVerse 稼働中ずっと起動しておく。起動契機は 3 つ ——① 起動時 reconcile（全ペアリング機体）② ペアリング直後（`pair_vessel`）③ 入室時の再実行しても安全 (冪等) な保険（`vessel_gateways:on_persona_entered_building`）。停止はペアリング解除時（`delete_vessel`）のみ。**退室では止めない**。理由: (1) 機体設定（音量など `gateway_config`）はペルソナが降りていなくても機体管理 UI から触れて当然、(2) 入室のたびに subprocess 起動 + device 接続を待たされる体験を避ける、(3) 退室時に「gateway 停止」と avatar の「表情消し（`set_avatar`）」が同一イベントでレースし、停止済み gateway 宛の `set_avatar` が timeout → MCP client の auto-reconnect で **port を掴んだ孤児 subprocess** を生む退行を構造的に防ぐ（実装 `expansion_data/saiverse-stackchan-addon/vessel_gateways.py`。孤児防止の根ガードは `tools/mcp_client.py` の `MCPServerConnection._closed`＝意図的 stop 済みは call_tool の auto-reconnect を素通しで raise）。※ かつて一時的に「入室で起動・退室で停止」の lazy 実装だった時期があるが、本 K-2 の当初設計（全機体常時起動）に揃え直した。
 
 #### K-3. ポート: ペアリング時に確定・vessels.db 永続
 
@@ -936,7 +936,7 @@ stackchan-mcp プロトコルが既に Bearer Token ベース。これを変え�
 
 v0.6 までは「stackchan-mcp gateway 内部 Whisper で STT → テキストを SAIVerse に返す」設計だった。v0.7 で以下の理由により Gemini inline 認識（= 音声ファイルそのものを Gemini ペルソナの `inline_data` として渡す）に転換:
 
-1. **文脈なし STT の精度限界**: ペルソナ名・ユーザー名・SAIVerse 固有用語など、Whisper 学習データに含まれない固有名詞が高頻度で誤認識される（= 別案件ナチュレの実証で足踏みした既知パターン）。
+1. **コンテキストなし STT の精度限界**: ペルソナ名・ユーザー名・SAIVerse 固有用語など、Whisper 学習データに含まれない固有名詞が高頻度で誤認識される（= 別案件ナチュレの実証で足踏みした既知パターン）。
 2. **Gemini の音声理解能力**: 1 秒 = 32 token、9.5 時間まで対応。SAIVerse の対話シナリオでは精度・コスト・遅延すべての面で gateway 側 Whisper を上回る。
 3. **既存基盤の流用**: ユーザー添付音声経路（v1.0, 2026-05-18 実装済み）で `/upload-audio` + `metadata.media[]` + Gemini `inline_data` の出口が既に揃っており、入口側（= gateway → SAIVerse の音声ファイル push）を追加すれば足りる。
 4. **責務の分離**: gateway 側に STT エンジン（Whisper）を持たせる必要がなくなり、device + gateway はマイク信号の集約と Opus 圧縮配信に専念できる。
@@ -1045,7 +1045,7 @@ stackchan-mcp の 21 ツールから:
 
 ### Phase 5' — タッチ知覚
 
-> **2026-10-05、保留。** 頭のタッチセンサーは誤検出が多く、いまは撫でられたことをペルソナへ届ける作りを入れない (まはー:「そもそも撫でセンサー不具合多すぎてまともに使えないし」)。17 の調査の答えは出ている: 本家の gateway 0.18.0 は、ファームウェアからの tap / stroke (撫でた時間つき) を受け取り、MCP の通知 (`stackchan/event`)・Claude Channels の通知・JSONL への追記の三つの口で外へ出せる。三つとも初期設定では切ってあり (`~/.config/stackchan-mcp/notify.yml` か環境変数 `STACKCHAN_NOTIFY_CONFIG` で入れる)、SAIVerse 側はどれも受け取っていない。再開するときは、撫でられたらペルソナがどうなるか (次の発言のときに気づくだけか、反応して話し出すか) を先に決める。身体の説明のひな形は、アドオン v0.5.2 で「撫でられた瞬間に知らせが届くわけではない」といまの作りに合わせた。
+> **2026-10-05、保留。** 頭のタッチセンサーは誤検出が多く、いまは撫でられたことをペルソナへ届ける作りを入れない (まはー:「そもそも撫でセンサー不具合多すぎてまともに使えないし」)。17 の調査の答えは出ている: 本家の gateway 0.18.0 は、ファームウェアからの tap / stroke (撫でた時間つき) を受け取り、MCP の通知 (`stackchan/event`)・Claude Channels の通知・JSONL への追記の三つの出力経路で外へ出せる。三つとも初期設定では切ってあり (`~/.config/stackchan-mcp/notify.yml` か環境変数 `STACKCHAN_NOTIFY_CONFIG` で入れる)、SAIVerse 側はどれも受け取っていない。再開するときは、撫でられたらペルソナがどうなるか (次の発言のときに気づくだけか、反応して話し出すか) を先に決める。身体の説明のひな形は、アドオン v0.5.2 で「撫でられた瞬間に知らせが届くわけではない」といまの作りに合わせた。
 
 17. **gateway 側調査**: touch event push hook の有無確認、なければ PR
 18. **アドオン**: `touch_handler.py` で `add_building_event` 注入
@@ -1312,7 +1312,7 @@ Phase 3' の音声入力経路を **stackchan-mcp gateway 内部 Whisper STT 経
 
 **転換の判断軸**:
 
-- 文脈なし STT は固有名詞（ペルソナ名・ユーザー名・SAIVerse 固有用語）を高頻度で誤認識する（= 別案件ナチュレの実証で足踏みした既知パターン）
+- コンテキストなし STT は固有名詞（ペルソナ名・ユーザー名・SAIVerse 固有用語）を高頻度で誤認識する（= 別案件ナチュレの実証で足踏みした既知パターン）
 - 2026-05-18 に SAIVerse 本体でユーザー添付音声・動画経路（v1.0、`/upload-audio` + `metadata.media[]` + Gemini `inline_data`）が実装完了し、Vessel 経由音声もこの基盤に乗せれば追加実装が最小
 - Gemini 音声理解能力（1 秒 = 32 token、9.5 時間まで対応）は SAIVerse の対話シナリオで精度・コスト・遅延すべて gateway Whisper を上回る
 
