@@ -590,3 +590,4 @@ CLAUDE.md の Continuous Refactoring 節に書かれている「Pre-work health 
   - §6 の表に無かったもの: `tests/test_arasuji_regenerate.py` の `RegenerateSwapTest::test_concurrent_content_edit_during_generation_is_not_overwritten` は、このファイルだけを単独で回すと落ちる (ほかのテストと一緒に回すと通る)。何も読み込んでいない状態で `scripts.arasuji.build_arasuji_core` を import すると、循環 import で失敗するためである (§3.3 の循環)。直していない。
   - この監査で見つけた、media の URI がフォルダの外のファイルを指せる件は、v0.3.37 として直して発行した (`docs/overview/release_history.md`)。
 - 2026-11-29 (リリース): 上の、pytest の収集の修正と Chronicle の再生成の修正は PR #540 で develop に入り、v0.3.38 のリリース用のブランチに載せた。PR の Codex の自動レビューで、再生成の呼び方の変更に合わせていなかった既存のテスト (`tests/test_arasuji_absorption.py` の `test_patch_and_regenerate_routes_hold_the_beat_lock`) を指摘されて直した。それまでの台帳の行は「ブランチ fix/audit-first-fixes にあり、develop 向けの PR に載っている」だった。
+- 2026-11-29 (発行): 上の修正は v0.3.38 として発行した。台帳の、再生成の修正の行は「実機で再生成ボタンを押して確かめる」を残している (それまでの行は「リリース用のブランチ release/v0.3.38 に載っている。次 = まはーが main 向けの PR を確認してマージ」だった)。
