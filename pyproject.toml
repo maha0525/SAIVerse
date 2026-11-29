@@ -57,7 +57,7 @@ asyncio_mode = "auto"
 # uneven test durations across workers. For a single-file / targeted run the
 # worker startup (each re-imports the app, ~15s) outweighs the gain — pass
 # `-n 0` to run in-process instead.
-addopts = "-ra --ignore=temp --ignore=test_data -n auto --dist worksteal"
+addopts = "-ra --ignore=temp --ignore=test_data --ignore=test_fixtures -n auto --dist worksteal"
 
 [tool.setuptools]
 packages = ["saiverse"]

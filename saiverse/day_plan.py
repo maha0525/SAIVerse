@@ -1348,10 +1348,16 @@ def get_life_for_time(lives: List[Dict[str, Any]], hhmm: str) -> Optional[int]:
 def is_keepalive_allowed(manager: Any, persona_id: str) -> bool:
     """keep-alive 連鎖のライフ従属ゲート (life.md §5.2)。
 
-    その日 lives が宣言されていれば、現在時刻がいずれかのライフ区間内のときだけ
-    True (谷では False = keep-alive を止める)。lives 未宣言の日 / ペルソナは
-    常に True (旧挙動のまま — 完全後方互換)。判定失敗時は True にフォールバック
-    する (安全側は「キャッシュの有効期限を保ち続ける」— keep-alive を止める側には寄せない)。
+    現在時刻が、その日に宣言されたライフ区間のいずれかの中にあるときだけ True。
+    谷 (ライフとライフの間・就寝後) と、lives が宣言されていない日 / ペルソナは
+    False = keep-alive を止める (life.md §10 不変条件 2「設定なき有効期限延長なし」)。
+    2026-11-29 までは、lives 未宣言を True (後方互換) にしていた。そのため、自律 ON
+    (新規ペルソナの既定) でライフを設定していないペルソナでは、explicit キャッシュの
+    モデルで会話したあと keep-alive の連鎖が止まらなかった
+    (docs/issues/keepalive_runs_without_declared_life.md)。
+    lives を読めなかったとき (:func:`resolve_business_day` が None を返す) と、判定の
+    途中で例外が出たときだけは True にフォールバックする (宣言済みのライフの最中に、
+    読み取りの失敗でキャッシュ維持を止めないため)。
 
     ``sea.runtime.SEARuntime.run_cache_keepalive`` が唯一の呼び出し元
     (keep-alive 連鎖の判定を 1 箇所に集約する設計、life.md Phase3)。
@@ -1362,8 +1368,11 @@ def is_keepalive_allowed(manager: Any, persona_id: str) -> bool:
     """
     try:
         basis = resolve_business_day(manager, persona_id)
-        if basis is None or not basis.lives:
+        if basis is None:
+            # lives を読めなかった (未宣言とは別)。読める次の発火まで許可側に倒す。
             return True
+        if not basis.lives:
+            return False
         hhmm = clock.now().strftime("%H:%M")
         return get_life_for_time(basis.lives, hhmm) is not None
     except Exception:

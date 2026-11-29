@@ -1039,24 +1039,45 @@ def get_messages_by_ids(
 
 
 @router.post("/{persona_id}/arasuji/{entry_id}/regenerate", tags=["Chronicle"])
-async def regenerate_arasuji_entry(
+def regenerate_arasuji_entry(
     persona_id: str,
     entry_id: str,
     manager = Depends(get_manager)
 ):
     """Regenerate a specific Chronicle entry while preserving parent relationship.
-    
+
     This endpoint delegates to the storage layer which handles:
     1. Saving parent relationship
     2. Deleting and updating parent
     3. Regenerating with LLM
     4. Restoring parent relationship
+
+    同期の ``def`` にしてある — FastAPI がスレッドプールで走らせるので、LLM 呼び出しの
+    間もイベントループはほかのリクエストに返事できる (削除・編集のエンドポイントと同じ)。
+    DB 接続はこの関数の中で開くので、開くスレッドと使うスレッドは同じになる。
+
+    モデルは Chronicle を生成するほかの経路と同じく
+    ``saiverse.memory_weave_llm.resolve_memory_weave_config`` で決める (ペルソナの
+    記憶整理用モデル → 全体の設定 → 組み込みの既定)。決めたモデル名を
+    ``regenerate_entry`` へ渡すので、``build_arasuji_core`` の環境変数だけの既定には
+    落ちない。
     """
     from sai_memory.arasuji.storage import regenerate_entry
+    from saiverse.memory_weave_llm import resolve_memory_weave_config
 
     conn = _get_arasuji_db(persona_id)
+    if not conn:
+        raise HTTPException(status_code=404, detail=f"Memory database not found for {persona_id}")
 
     try:
+        persona = manager.personas.get(persona_id) if manager else None
+        try:
+            model_name, _model_config, _source = resolve_memory_weave_config(
+                persona, purpose="chronicle_regenerate",
+            )
+        except LookupError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
         # Beat ロックで修復ジョブ / Metabolism / 削除・編集と排他制御（直列実行） (Codex
         # 七巡 K3 と同系統の修正 — 再生成は generate-then-swap の書き込み)。LLM を
         # ロックの内側で待つのは修復ジョブ (run_coverage_repair) と同じ性質。
@@ -1064,21 +1085,25 @@ async def regenerate_arasuji_entry(
         with hold_beat(
             manager, persona_id, purpose="arasuji_regenerate", check_gate=False,
         ):
-            new_entry = regenerate_entry(conn, entry_id, persona_id=persona_id)
-        
+            new_entry = regenerate_entry(
+                conn, entry_id, model_name=model_name, persona_id=persona_id,
+            )
+
         if not new_entry:
             raise HTTPException(
                 status_code=500,
                 detail="Failed to regenerate entry"
             )
-        
+
         return {
             "success": True,
             "old_entry_id": entry_id,
             "new_entry_id": new_entry.id,
             "content": new_entry.content
         }
-    
+
+    except HTTPException:
+        raise
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:

@@ -788,5 +788,206 @@ class GeneratorCoverageCharsTest(unittest.TestCase):
         self.assertLess(expected, raw_total)
 
 
+# ---------------------------------------------------------------------------
+# POST /{persona_id}/arasuji/{entry_id}/regenerate (API の層)
+#
+# - モデル: ペルソナの memory_weave_model → 全体の設定 の順で決め、
+#   regenerate_entry へ渡す (環境変数だけで決まる以前の動きに戻ったら落ちる)
+# - スレッド: 再生成はイベントループのスレッドとは別のスレッドで走る
+# - DB の無いペルソナ: 同じファイルのほかのエンドポイントと同じ 404
+# ---------------------------------------------------------------------------
+
+import threading  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+
+import pytest  # noqa: E402
+
+API_PERSONA_ID = "regen-api-tester"
+
+
+@pytest.fixture
+def api_env(tmp_path, monkeypatch):
+    """隔離した SAIVERSE_HOME に memory.db と一次あらすじ 1 件を用意する。"""
+    monkeypatch.setenv("SAIVERSE_HOME", str(tmp_path))
+    monkeypatch.setenv("SAIMEMORY_MEMORY", "1")
+    monkeypatch.delenv("MEMORY_WEAVE_MODEL", raising=False)
+
+    with patch("saiverse_memory.adapter.Embedder", DummyEmbedder):
+        from saiverse_memory import SAIMemoryAdapter
+        persona_path = tmp_path / "personas" / API_PERSONA_ID
+        persona_path.mkdir(parents=True)
+        adapter = SAIMemoryAdapter(
+            API_PERSONA_ID, persona_dir=persona_path, resource_id=API_PERSONA_ID,
+        )
+        try:
+            message_ids = []
+            for i in range(2):
+                mid = adapter.append_persona_message({
+                    "role": "user" if i % 2 == 0 else "assistant",
+                    "content": f"メッセージ {i}",
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                })
+                message_ids.append(mid)
+            from sai_memory.arasuji.storage import create_entry, init_arasuji_tables
+            init_arasuji_tables(adapter.conn)
+            old_entry = create_entry(
+                adapter.conn, level=1, content="旧あらすじ",
+                source_ids=list(message_ids),
+                start_time=1, end_time=2,
+                source_count=len(message_ids),
+                message_count=len(message_ids),
+            )
+        finally:
+            adapter.close()
+
+    yield SimpleNamespace(home=tmp_path, old_entry_id=old_entry.id)
+
+
+def _make_client(manager):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from api.deps import get_manager
+    from api.routes.people.arasuji import router
+
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_manager] = lambda: manager
+
+    loop_threads = []
+
+    @app.get("/_loop_thread")
+    async def _loop_thread():
+        loop_threads.append(threading.current_thread())
+        return {}
+
+    return TestClient(app), loop_threads
+
+
+def _make_manager(memory_weave_model):
+    from sea.beat_gate import BeatGate
+
+    persona = SimpleNamespace(
+        persona_id=API_PERSONA_ID, memory_weave_model=memory_weave_model,
+    )
+    manager = SimpleNamespace(personas={API_PERSONA_ID: persona})
+    manager.beat_gate = BeatGate(manager)
+    return manager
+
+
+def _fake_generation(record, manager):
+    """LLM の代わりに新しい一次あらすじを作り、呼ばれた条件を記録する。"""
+    from sai_memory.arasuji.storage import create_entry
+
+    def _fake(conn, messages, model_name, persona_id=None, extra_items=None):
+        record["model_name"] = model_name
+        record["thread"] = threading.current_thread()
+        record["beat_depth"] = manager.beat_gate.held_depth(API_PERSONA_ID)
+        try:
+            import asyncio
+            asyncio.get_running_loop()
+            record["loop_running_here"] = True
+        except RuntimeError:
+            record["loop_running_here"] = False
+        return create_entry(
+            conn, level=1, content="新あらすじ",
+            source_ids=[m.id for m in messages],
+            start_time=1, end_time=2,
+            source_count=len(messages), message_count=len(messages),
+        )
+
+    return _fake
+
+
+def _fake_find_model_config(query):
+    return query, {"provider": "fake", "context_length": 1000}
+
+
+def _post_regenerate(client, entry_id):
+    return client.post(f"/{API_PERSONA_ID}/arasuji/{entry_id}/regenerate")
+
+
+def test_regenerate_uses_persona_memory_weave_model(api_env, monkeypatch):
+    """ペルソナに記憶整理用モデルがあれば、環境変数より優先してそれで再生成する。"""
+    monkeypatch.setenv("MEMORY_WEAVE_MODEL", "env-weave-model")
+    manager = _make_manager("persona-weave-model")
+    record = {}
+    client, _ = _make_client(manager)
+    with patch(
+        "scripts.arasuji.build_arasuji_core.regenerate_entry_from_messages",
+        side_effect=_fake_generation(record, manager),
+    ), patch(
+        "saiverse.model_configs.find_model_config",
+        side_effect=_fake_find_model_config,
+    ):
+        resp = _post_regenerate(client, api_env.old_entry_id)
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["success"] is True
+    assert record["model_name"] == "persona-weave-model"
+
+
+def test_regenerate_falls_back_to_global_setting(api_env, monkeypatch):
+    """ペルソナに設定が無ければ、全体の設定 (MEMORY_WEAVE_MODEL) で再生成する。"""
+    monkeypatch.setenv("MEMORY_WEAVE_MODEL", "env-weave-model")
+    manager = _make_manager(None)
+    record = {}
+    client, _ = _make_client(manager)
+    with patch(
+        "scripts.arasuji.build_arasuji_core.regenerate_entry_from_messages",
+        side_effect=_fake_generation(record, manager),
+    ), patch(
+        "saiverse.model_configs.find_model_config",
+        side_effect=_fake_find_model_config,
+    ):
+        resp = _post_regenerate(client, api_env.old_entry_id)
+
+    assert resp.status_code == 200, resp.text
+    # None ではなく解決済みの名前が渡る (build_arasuji_core の既定に落ちていない)
+    assert record["model_name"] == "env-weave-model"
+
+
+def test_regenerate_runs_off_the_event_loop_thread(api_env, monkeypatch):
+    """再生成はイベントループのスレッドとは別のスレッドで、Beat ロックの内側で走る。"""
+    manager = _make_manager("persona-weave-model")
+    record = {}
+    client, loop_threads = _make_client(manager)
+    with patch(
+        "scripts.arasuji.build_arasuji_core.regenerate_entry_from_messages",
+        side_effect=_fake_generation(record, manager),
+    ), patch(
+        "saiverse.model_configs.find_model_config",
+        side_effect=_fake_find_model_config,
+    ):
+        assert client.get("/_loop_thread").status_code == 200
+        resp = _post_regenerate(client, api_env.old_entry_id)
+
+    assert resp.status_code == 200, resp.text
+    assert record["loop_running_here"] is False
+    assert record["thread"] is not loop_threads[0]
+    # hold_beat はロックを取ったスレッドで再生成を包んでいる
+    assert record["beat_depth"] == 1
+    # 抜けた後はロックが解放されている (別スレッドから取れる)
+    lock = manager.beat_gate._get_lock(API_PERSONA_ID)
+    acquired = lock.acquire(blocking=False)
+    assert acquired
+    lock.release()
+
+
+def test_regenerate_without_memory_db_returns_404(tmp_path, monkeypatch):
+    """記憶の DB が無いペルソナは、ほかの Chronicle エンドポイントと同じ 404。"""
+    monkeypatch.setenv("SAIVERSE_HOME", str(tmp_path))
+    manager = _make_manager("persona-weave-model")
+    client, _ = _make_client(manager)
+    with patch(
+        "scripts.arasuji.build_arasuji_core.regenerate_entry_from_messages",
+    ) as fake:
+        resp = _post_regenerate(client, "no-such-entry")
+
+    assert resp.status_code == 404, resp.text
+    assert "Memory database not found" in resp.json()["detail"]
+    fake.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
