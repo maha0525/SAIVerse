@@ -1616,4 +1616,27 @@ HANDLERS: List[UpgradeHandler] = [
         run=_no_op_ai_upgrade,
         description="Empty release edge 0.3.35 -> 0.3.36 (no schema or world-data changes).",
     ),
+    # ---- v0.3.37 ----
+    # media の URI と保存済みのパスが、決められたフォルダの外のファイルを指せないようにする修正、
+    # バックエンドの起動の高速化、効いていなかったペルソナ別の要約モデル設定の削除、
+    # キャッシュタイマーの残り時間の表示の修正、使われていないコードの削除。
+    # 保存済みのデータが変わる所は一つで、saiverse.db の AI 表から、効いていなかった要約モデルの列が
+    # 四つ消える。この鎖の外の、起動時の軽量な移行 (database/migrate.py の KNOWN_COLUMN_DROPS) が
+    # 消すので、このバージョンのエッジは空。
+    UpgradeHandler(
+        name="city_noop_v0_3_37",
+        scope="city",
+        from_version="0.3.36",
+        to_version="0.3.37",
+        run=_no_op_city_upgrade,
+        description="Empty release edge 0.3.36 -> 0.3.37 (no world-data changes in the chain).",
+    ),
+    UpgradeHandler(
+        name="ai_noop_v0_3_37",
+        scope="ai",
+        from_version="0.3.36",
+        to_version="0.3.37",
+        run=_no_op_ai_upgrade,
+        description="Empty release edge 0.3.36 -> 0.3.37 (no world-data changes in the chain).",
+    ),
 ]
