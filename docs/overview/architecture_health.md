@@ -591,3 +591,8 @@ CLAUDE.md の Continuous Refactoring 節に書かれている「Pre-work health 
   - この監査で見つけた、media の URI がフォルダの外のファイルを指せる件は、v0.3.37 として直して発行した (`docs/overview/release_history.md`)。
 - 2026-11-29 (リリース): 上の、pytest の収集の修正と Chronicle の再生成の修正は PR #540 で develop に入り、v0.3.38 のリリース用のブランチに載せた。PR の Codex の自動レビューで、再生成の呼び方の変更に合わせていなかった既存のテスト (`tests/test_arasuji_absorption.py` の `test_patch_and_regenerate_routes_hold_the_beat_lock`) を指摘されて直した。それまでの台帳の行は「ブランチ fix/audit-first-fixes にあり、develop 向けの PR に載っている」だった。
 - 2026-11-29 (発行): 上の修正は v0.3.38 として発行した。台帳の、再生成の修正の行は「実機で再生成ボタンを押して確かめる」を残している (それまでの行は「リリース用のブランチ release/v0.3.38 に載っている。次 = まはーが main 向けの PR を確認してマージ」だった)。
+- 2026-11-29 (本文の誤りの記録。まはーへの説明の途中で、実物と突き合わせて見つけた。本文は直していないので、ここを正とする):
+  - §8.1 の 2 の「Blueprint の画面…設定しても何も変わらない」は誤り。何も変わらないのは、建物のツールの欄 (`Tool` と `BuildingToolLink`) だけである。Blueprint は、ペルソナのひな形を登録して、そこからペルソナを作る機能で、API (`api/routes/world.py` の `/blueprints` と `/blueprints/{id}/spawn`) と画面 (`WorldEditor.tsx`) が動いている。§3.16 の表の「作成と削除の API と画面が動いている」が正しい。
+  - §3.14 と §3.7 (b) の「ツール 19 個が、リポジトリの中のどこからも参照されない」は、報告のみの所見で、当たっていないものが多い。`git grep` で確かめると、コードからの参照が 0 件なのは `invoke_phenomenon` と `update_working_memory` の 2 個だけだった。`memory_recall` は 18 のファイルから参照され、`calculate_expression` と `switch_active_thread` は、別の名前のファイル (`calculator.py`、`thread_switch.py`) の中の関数である。残りは、ツールどうしの説明文とテストからの参照があり、ペルソナから届くかどうかは一つずつ調べ直す必要がある。
+  - §1 の 2 の「少なくとも 27 種類…そのうち 10 種類以上で」は、§3.9 の表の数と合っていない。表は 39 行で、「食い違い: ある」は 29 行である (M2 は同じ日に直したので、残りは 28 行)。
+  - §8.1 の 4 (凍結した multi-city のコード): まはーは「いったん残して」と判断した。理由と、決める時期は `docs/overview/ideas.md` の「チュートリアル専用の City」の項にある。
