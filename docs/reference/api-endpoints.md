@@ -154,7 +154,7 @@ API 全エンドポイントの一覧（自動生成）。すべて `/api` 配�
 | POST | `/api/config/max-image-embeds` | Set session override for max image embeds. |
 | GET | `/api/config/media-recall` | Get whether attached media (image/audio/video) summaries feed the auto-recall query. |
 | POST | `/api/config/media-recall` | Toggle attached-media auto-recall and persist to .env. |
-| GET | `/api/config/metabolism-defaults` | 記憶の整理の水位の全体既定 — 設定値 (null = 未設定) / 実効値 / 組み込み既定 + プリセット。 |
+| GET | `/api/config/metabolism-defaults` | 記憶の整理の閾値の全体既定 — 設定値 (null = 未設定) / 実効値 / 組み込み既定 + プリセット。 |
 | PUT | `/api/config/metabolism-defaults` | 全体既定を保存する。 |
 | POST | `/api/config/model` | Set the global model override and return updated config. |
 | GET | `/api/config/models` | List available LLM models. |
@@ -204,7 +204,7 @@ API 全エンドポイントの一覧（自動生成）。すべて `/api` 配�
 | GET | `/api/feeds/items` | フィード施設の取得済み記事一覧 (新しい順)。 |
 | GET | `/api/feeds/presets` | フィードプリセット (購読束 + 施設の見た目) の一覧。 |
 | POST | `/api/feeds/subscriptions` | 購読を追加する。 |
-| DELETE | `/api/feeds/subscriptions/{subscription_id}` | 購読を削除する (記事・既読カーソルも道連れ — feed_manager 側の仕様)。 |
+| DELETE | `/api/feeds/subscriptions/{subscription_id}` | 購読を削除する (記事・既読カーソルも連動削除 — feed_manager 側の仕様)。 |
 
 ## info
 
@@ -263,7 +263,7 @@ API 全エンドポイントの一覧（自動生成）。すべて `/api` 配�
 | POST | `/api/observer/fixture` | Fixture を作成 (upsert) する。 |
 | GET | `/api/observer/fixture/{fixture_id}` | Fixture の情報を取得する。 |
 | PATCH | `/api/observer/fixture/{fixture_id}` | 設置物の名前・説明文を更新する (送った欄だけ)。 |
-| DELETE | `/api/observer/fixture/{fixture_id}` | 設置物を削除する (属する行もすべて道連れ)。 |
+| DELETE | `/api/observer/fixture/{fixture_id}` | 設置物を削除する (属する行もすべて連動削除)。 |
 | GET | `/api/observer/{observer_id}/history/{metric_name}` | Observer の指定メトリクスの履歴を取得する。 |
 | GET | `/api/observer/{observer_id}/latest` | Observer の最新メトリクス (STATE_JSON キャッシュ) を取得する。 |
 | POST | `/api/observer/{observer_id}/push` | 外部アプリから Observer にメトリクスを push する。 |
@@ -305,21 +305,21 @@ API 全エンドポイントの一覧（自動生成）。すべて `/api` 配�
 | GET | `/api/people/{persona_id}/clips` | メッセージ群に付いた観測点 (点クリップ) をバッチで返す (画面 C: ハイライト)。 |
 | GET | `/api/people/{persona_id}/config` | Get persona configuration. |
 | PATCH | `/api/people/{persona_id}/config` | Update persona configuration. |
-| GET | `/api/people/{persona_id}/context-status` | 指定ペルソナの提示コンテキスト状態 (水位 + 現在文字数) を read-only で返す。 |
+| GET | `/api/people/{persona_id}/context-status` | 指定ペルソナの提示コンテキスト状態 (閾値 + 現在文字数) を read-only で返す。 |
 | GET | `/api/people/{persona_id}/core-memory` | 生存中のコア記憶を一覧する (未確認フラグ付き)。訂正・確認・削除は各変更系 API で。 |
-| POST | `/api/people/{persona_id}/core-memory/scene` | アンカー周辺の会話を scene としてコア記憶に刻む。 |
+| POST | `/api/people/{persona_id}/core-memory/scene` | アンカー周辺の会話を scene としてコア記憶に保存する。 |
 | GET | `/api/people/{persona_id}/core-memory/trash` | ごみ箱 (soft-delete 済み) のコア記憶を削除の新しい順に一覧する。 |
 | PUT | `/api/people/{persona_id}/core-memory/{memory_id}` | コア記憶の本文をユーザーが訂正する。訂正した時点で確認済み (confirmed=1) になる。 |
 | DELETE | `/api/people/{persona_id}/core-memory/{memory_id}` | コア記憶を soft-delete する (ごみ箱へ)。物理削除はせず復元可能に残す。 |
-| POST | `/api/people/{persona_id}/core-memory/{memory_id}/confirm` | 未確認 (自動採取) のコア記憶をユーザーが「確認済み」にする。 |
+| POST | `/api/people/{persona_id}/core-memory/{memory_id}/confirm` | 未確認 (自動抽出) のコア記憶をユーザーが「確認済み」にする。 |
 | POST | `/api/people/{persona_id}/core-memory/{memory_id}/restore` | ごみ箱からコア記憶を復元する。 |
 | POST | `/api/people/{persona_id}/debug/generate-embeddings` | Chronicle / Memopedia page / Fragment の未生成 embedding をバッチ生成. |
-| POST | `/api/people/{persona_id}/debug/memopedia-conversion/apply` | 変換を実行する。逐語の検算に落ちたら何も書かずに 409 を返す。 |
+| POST | `/api/people/{persona_id}/debug/memopedia-conversion/apply` | 変換を実行する。逐語の検証に失敗したら何も書かずに 409 を返す。 |
 | GET | `/api/people/{persona_id}/debug/memopedia-conversion/preview` | 下見: 変換したら何がどうなるかを、ページと Fragment を変えずに返す。 |
 | POST | `/api/people/{persona_id}/debug/memopedia-conversion/preview` | 判断を織り込んだ下見。 |
 | POST | `/api/people/{persona_id}/debug/memopedia-conversion/revert` | 変換を丸ごと取り消す。 |
 | GET | `/api/people/{persona_id}/debug/memopedia-conversion/runs` | 取り消せる変換の一覧 (新しい順)。 |
-| GET | `/api/people/{persona_id}/experience-ledger` | 台帳の索引 — カテゴリごとにグループ化した棚の一覧 (統計付き)。 |
+| GET | `/api/people/{persona_id}/experience-ledger` | 経験記録 (experience_ledger) の索引 — カテゴリごとにグループ化した棚の一覧 (統計付き)。 |
 | GET | `/api/people/{persona_id}/experience-ledger/{page_id}` | ページを開く = 動的合成 (fragment / 関与あらすじの履歴 / 共起ページ)。 |
 | POST | `/api/people/{persona_id}/import/claude` | プレビュー済み Claude エクスポートから選択した会話を背景で取り込む。 |
 | POST | `/api/people/{persona_id}/import/claude/memories` | memories カテゴリの選択アイテムを転記する (同期)。 |
@@ -373,7 +373,7 @@ API 全エンドポイントの一覧（自動生成）。すべて `/api` 配�
 | DELETE | `/api/people/{persona_id}/persona-pack/compare/{token}` | 見比べの ZIP と一覧を消す (画面のキャンセル)。既に無ければ何もしない。 |
 | GET | `/api/people/{persona_id}/persona-pack/compare/{token}/items` | 見比べの一覧の offset 件目から limit 件を返す。full でなければ長い本文は切って返す。 |
 | POST | `/api/people/{persona_id}/persona-pack/import` | パックを既存のペルソナへ合流させる (intent §5)。結果の内訳を返す。 |
-| GET | `/api/people/{persona_id}/pocketbook` | 手帳を読む — アクティビティごとにメモをできごとの日の降順で束ねて返す。 |
+| GET | `/api/people/{persona_id}/pocketbook` | 手帳を読む — アクティビティごとにメモをできごとの日の降順でまとめて返す。 |
 | GET | `/api/people/{persona_id}/pulse-logs` | List pulse_id summaries with pagination (newest first). |
 | GET | `/api/people/{persona_id}/pulse-logs/{pulse_id}` | Get all log entries for a specific pulse. |
 | GET | `/api/people/{persona_id}/pulse-timeline` | messages を pulse_id でグルーピングした Pulse サマリ一覧 (新しい順)。 |
@@ -391,11 +391,11 @@ API 全エンドポイントの一覧（自動生成）。すべて `/api` 配�
 | PUT | `/api/people/{persona_id}/schedules/{schedule_id}` | Update an existing schedule. |
 | DELETE | `/api/people/{persona_id}/schedules/{schedule_id}` | Delete a schedule. |
 | POST | `/api/people/{persona_id}/schedules/{schedule_id}/toggle` | Toggle schedule enabled status. |
-| GET | `/api/people/{persona_id}/sluice/candidate-memos` | 機構が拾った手帳のメモ候補の一覧 (読み口 — 第一段は読むだけ)。 |
-| POST | `/api/people/{persona_id}/sluice/capture` | 後から通す採取を開始する (``dry=True`` なら見積もりだけを返す)。 |
-| GET | `/api/people/{persona_id}/sluice/capture/{job_id}` | 採取ジョブの進み具合・完了/失敗を返す (ポーリング用)。 |
-| POST | `/api/people/{persona_id}/sluice/capture/{job_id}/cancel` | 走行中の採取ジョブに中止を要求する (チャンクの切れ目で止まる)。 |
-| GET | `/api/people/{persona_id}/sluice/skipped-spans` | スルースを通っていない範囲の記録一覧 (範囲・件数・日時)。 |
+| GET | `/api/people/{persona_id}/sluice/candidate-memos` | 機構が拾った手帳のメモ候補の一覧 (取得 API — 第一段は読むだけ)。 |
+| POST | `/api/people/{persona_id}/sluice/capture` | 後から通す Sluice (記憶抽出) を開始する (``dry=True`` なら見積もりだけを返す)。 |
+| GET | `/api/people/{persona_id}/sluice/capture/{job_id}` | Sluice 抽出ジョブの進み具合・完了/失敗を返す (ポーリング用)。 |
+| POST | `/api/people/{persona_id}/sluice/capture/{job_id}/cancel` | 走行中の Sluice 抽出ジョブに中止を要求する (チャンクの切れ目で止まる)。 |
+| GET | `/api/people/{persona_id}/sluice/skipped-spans` | Sluice (記憶抽出) を通っていない範囲の記録一覧 (範囲・件数・日時)。 |
 | GET | `/api/people/{persona_id}/storage-layers` | Return a unified view of the 7-layer storage for one persona. |
 | GET | `/api/people/{persona_id}/task-book` | タスク帳の open な一件を作成順に返す (読み取り専用)。 |
 | GET | `/api/people/{persona_id}/threads` | List all conversation threads for a persona. |
