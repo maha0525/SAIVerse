@@ -755,12 +755,12 @@ class MetabolismEntryPointsTest(unittest.TestCase):
                 ), \
                 mock.patch.object(
                     lifecycle, "reduce_presentation",
-                    lambda p, mk=None, require_pending=True: calls.append(
-                        (mk, require_pending),
+                    lambda p, mk=None, require_pending=True, before_reply=False: calls.append(
+                        (mk, require_pending, before_reply),
                     ),
                 ):
             lifecycle.maybe_run_metabolism(persona, "room", model_key="model-a")
-        self.assertEqual(calls, [("model-a", True)])
+        self.assertEqual(calls, [("model-a", True, False)])
 
     def test_emergency_cooldown_still_reaches_the_reduction(self):
         lifecycle = self._lifecycle()
@@ -775,15 +775,15 @@ class MetabolismEntryPointsTest(unittest.TestCase):
                 ), \
                 mock.patch.object(
                     lifecycle, "reduce_presentation",
-                    lambda p, mk=None, require_pending=True: calls.append(
-                        (mk, require_pending),
+                    lambda p, mk=None, require_pending=True, before_reply=False: calls.append(
+                        (mk, require_pending, before_reply),
                     ),
                 ):
             status = lifecycle.maybe_run_emergency_precompaction(
                 persona, "room", model_key="model-a",
             )
         self.assertEqual(status, "skip")
-        self.assertEqual(calls, [("model-a", True)])
+        self.assertEqual(calls, [("model-a", True, True)])
 
 
 class ReductionTimingTest(PresentedReductionTestBase):

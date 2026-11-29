@@ -624,3 +624,374 @@ class TestCoverageMarksDoNotClaimAnything:
         assert entry2["anchor_id"] == "gap2"
         assert "ttl_seconds" not in entry2
         assert not _is_hot(lc)
+
+
+# ---------------------------------------------------------------------------
+# 5. reduce_presentation 単発実行時のキャッシュ状態更新
+# ---------------------------------------------------------------------------
+
+
+def _memory_conn_with_perceptions(tmp_path):
+    """messages + arasuji_entries + perception_buffer/batches を持つ記憶 DB。"""
+    from sai_memory.perception_buffer import init_perception_buffer_table
+
+    conn = _memory_conn(tmp_path)
+    init_perception_buffer_table(conn)
+    return conn
+
+
+def _flush_perceptions(conn, consumed_at: int):
+    from sai_memory.perception_buffer import (
+        create_consumption_batch,
+        format_perception_message,
+        list_pending,
+        reduce_perceptions,
+    )
+    from sai_memory.room_state import (
+        collect_batch_room_states,
+        reclaim_pending_perceptions,
+        render_pending_room_states,
+    )
+
+    items = list_pending(conn)
+    if not items:
+        return None
+    reduced = reclaim_pending_perceptions(reduce_perceptions(items))
+    reduced = render_pending_room_states(conn, reduced)
+    text = format_perception_message(reduced)
+    room_state_json = collect_batch_room_states(reduced, text)
+    return create_consumption_batch(
+        conn,
+        [it.id for it in items],
+        consumed_at=consumed_at,
+        rendered_text=text,
+        room_state_json=room_state_json,
+    )
+
+
+def _push_droppable_notice(conn, body: str = "コア記憶を書き換えました"):
+    import json
+    from sai_memory.perception_buffer import push_perception
+
+    return push_perception(
+        conn,
+        "head_mutation",
+        body,
+        reduce_key="head_mutation:core_memory",
+        metadata=json.dumps({"section": "core_memory"}, ensure_ascii=False),
+    )
+
+
+def _push_room_snapshot(conn, building_id: str, building_name: str):
+    from sai_memory.perception_buffer import push_perception
+    from sai_memory.room_state import ROOM_STATE_KIND, build_room_state_push
+
+    bundle = {
+        "building_id": building_id,
+        "building_name": building_name,
+        "packages": [{
+            "key": f"item:{building_id}",
+            "family": "item",
+            "label": f"[item:{building_id}] [Document] ノート",
+            "lines": [f"[item:{building_id}] [Document] ノート", f"{building_name} のメモ"],
+            "media": [],
+            "state": "open",
+        }],
+    }
+    payload = build_room_state_push(building_id, bundle)
+    return push_perception(
+        conn,
+        ROOM_STATE_KIND,
+        payload["content"],
+        media=payload["media"],
+        metadata=payload["metadata"],
+    )
+
+
+class TestReducePresentationCacheState:
+    """reduce_presentation が実際に提示内容を変えた回だけ SessionAnchor のキャッシュ状態を更新する。"""
+
+    def test_standalone_reduction_with_head_rebuild_marks_row_expired(
+        self, session_factory, tmp_path,
+    ):
+        """返答外 (before_reply=False) で操作通知除外 + head 再生成が起きたら失効扱いにする。"""
+        from sea.session_window import deserialize_folds
+
+        lc = _make_lifecycle(session_factory)
+        conn = _memory_conn_with_perceptions(tmp_path)
+        _push_droppable_notice(conn)
+        _flush_perceptions(conn, consumed_at=1010)
+        persona = _persona_with_memory(conn, "m1")
+        persona.current_building_id = "b2"
+
+        _row(lc, anchor_id="m0", ttl_seconds=3600)
+        lc.save_folded_ranges(PERSONA_ID, MODEL, [
+            FoldedRange(message_ids=["m0"], chronicle_entry_ids=["e1"]),
+        ])
+        _row(lc, anchor_id="m0", ttl_seconds=3600)
+        assert _is_hot(lc)
+
+        with patch("saiverse.dynamic_state.DynamicStateManager.on_metabolism", return_value=True), \
+                patch("saiverse.dynamic_state.head_pipeline_ready", return_value=True), \
+                patch("saiverse.dynamic_state.head_sections_not_freshly_captured",
+                      return_value=frozenset()):
+            changed = lc.reduce_presentation(persona, MODEL)
+
+        assert changed is True
+        entry = _entry(lc)
+        assert entry["anchor_id"] == "m0"                       # アンカーには触らない
+        assert len(deserialize_folds(entry.get("folded_ranges"))) == 1  # 圧縮区間にも触らない
+        assert "ttl_seconds" not in entry
+        assert not _is_hot(lc)
+        conn.close()
+
+    def test_standalone_room_shrink_without_head_pipeline_marks_row_expired(
+        self, session_factory, tmp_path,
+    ):
+        """head_pipeline 未準備でも不在の部屋が短縮されれば提示内容が変わるため失効扱いにする。"""
+        lc = _make_lifecycle(session_factory)
+        conn = _memory_conn_with_perceptions(tmp_path)
+        _push_room_snapshot(conn, "b1", "工房")
+        _flush_perceptions(conn, consumed_at=1010)
+        _push_room_snapshot(conn, "b2", "書斎")
+        _flush_perceptions(conn, consumed_at=1020)
+        persona = _persona_with_memory(conn, "m1")
+        persona.current_building_id = "b2"
+
+        _row(lc, anchor_id="m0", ttl_seconds=3600)
+        assert _is_hot(lc)
+
+        with patch("saiverse.dynamic_state.DynamicStateManager.on_metabolism", return_value=True), \
+                patch("saiverse.dynamic_state.head_pipeline_ready", return_value=False):
+            changed = lc.reduce_presentation(persona, MODEL)
+
+        assert changed is True
+        entry = _entry(lc)
+        assert "ttl_seconds" not in entry
+        assert not _is_hot(lc)
+        conn.close()
+
+    def test_noop_reductions_leave_active_cache_untouched(
+        self, session_factory, tmp_path,
+    ):
+        """何も変わらなかった回 (対象なし / head 未再生成かつ部屋短縮 0 件 / DB 失敗) は行を触らない。"""
+        lc = _make_lifecycle(session_factory)
+        conn = _memory_conn_with_perceptions(tmp_path)
+        persona = _persona_with_memory(conn, "m1")
+        persona.current_building_id = "b2"
+
+        # (1) 短縮・除外対象が何もない回
+        _row(lc, anchor_id="m0", age_seconds=30, ttl_seconds=3600)
+        before = _entry(lc)
+        assert lc.reduce_presentation(persona, MODEL) is False
+        assert _entry(lc) == before
+        assert _is_hot(lc)
+
+        # (2) 通知だけあるが head_pipeline 未準備で通知除外されず、部屋短縮も 0 件
+        _push_droppable_notice(conn)
+        _flush_perceptions(conn, consumed_at=1010)
+        before = _entry(lc)
+        with patch("saiverse.dynamic_state.DynamicStateManager.on_metabolism", return_value=True), \
+                patch("saiverse.dynamic_state.head_pipeline_ready", return_value=False):
+            changed = lc.reduce_presentation(persona, MODEL)
+        assert changed is False
+        assert _entry(lc) == before
+        assert _is_hot(lc)
+
+        # (3) head 再生成失敗 + DB 書き込み失敗 (部屋短縮も記録できず)
+        _push_room_snapshot(conn, "b1", "工房")
+        _flush_perceptions(conn, consumed_at=1020)
+        _push_room_snapshot(conn, "b2", "書斎")
+        _flush_perceptions(conn, consumed_at=1030)
+        before = _entry(lc)
+        with patch("saiverse.dynamic_state.DynamicStateManager.on_metabolism", return_value=False), \
+                patch("sai_memory.presented_reduction.mark_presentation_reductions",
+                      side_effect=RuntimeError("db write failed")):
+            changed = lc.reduce_presentation(persona, MODEL)
+        assert changed is False
+        assert _entry(lc) == before
+        assert _is_hot(lc)
+        conn.close()
+
+    def test_pre_reply_reduction_preserves_active_refilled_window_and_blocks_frontier_advance(
+        self, session_factory, tmp_path,
+    ):
+        """返答直前 (before_reply=True) は有効な窓を現行 TTL で維持し、同じ Pulse の自動前進を防ぐ。
+
+        1 時間キャッシュ (10 分経過) で現行設定を 5 分 (300 秒) に下げた直後に返答前
+        reduce_presentation が走っても、TTL_SECONDS=300・UPDATED_AT=now で維持されるため、
+        直後の resolve_metabolism_anchor が未要約の先頭位置まで自動前進して復元済みの窓を
+        閉じてしまう事故が起きない。
+        """
+        from sea.session_window import deserialize_folds
+
+        lc = _make_lifecycle(session_factory)
+        lc.get_anchor_validity_seconds = lambda mk, pid=None: 300
+        conn = _memory_conn_with_perceptions(tmp_path)
+        for i in range(1, 7):
+            _add_message(conn, f"m{i}", 1000 + i)
+        _add_l1_entry(conn, ["m1", "m2", "m3", "m4", "m5"])  # 未要約の先頭位置 = m6
+        _push_droppable_notice(conn)
+        _flush_perceptions(conn, consumed_at=1010)
+        persona = _persona_with_memory(conn, "m6")
+        persona.current_building_id = "b2"
+
+        _row(lc, anchor_id="m1", age_seconds=600, ttl_seconds=3600)
+        lc.save_folded_ranges(PERSONA_ID, MODEL, [
+            FoldedRange(
+                message_ids=["m1", "m2", "m3", "m4", "m5"],
+                chronicle_entry_ids=["e1"],
+                presented_raw=True,
+            ),
+        ])
+        _row(lc, anchor_id="m1", age_seconds=600, ttl_seconds=3600)
+        assert _is_hot(lc)
+
+        with patch("saiverse.dynamic_state.DynamicStateManager.on_metabolism", return_value=True), \
+                patch("saiverse.dynamic_state.head_pipeline_ready", return_value=True), \
+                patch("saiverse.dynamic_state.head_sections_not_freshly_captured",
+                      return_value=frozenset()):
+            changed = lc.reduce_presentation(persona, MODEL, before_reply=True)
+
+        assert changed is True
+        entry = _entry(lc)
+        assert entry["ttl_seconds"] == 300
+        assert _is_hot(lc)
+        # 同じ Pulse 内の resolve でも未要約の先頭位置 (m6) へ自動前進せず、復元した m1 を保つ
+        assert lc.resolve_metabolism_anchor(persona) == ("m1", "self")
+        saved = deserialize_folds(_entry(lc).get("folded_ranges"))
+        assert len(saved) == 1
+        assert saved[0].presented_raw is True
+        conn.close()
+
+    def test_pre_reply_reduction_never_resurrects_expired_row(
+        self, session_factory, tmp_path,
+    ):
+        """返答直前 (before_reply=True) でも既に期限切れの行は失効扱いのままにする。"""
+        lc = _make_lifecycle(session_factory)
+        lc.get_anchor_validity_seconds = lambda mk, pid=None: 3600
+        conn = _memory_conn_with_perceptions(tmp_path)
+        _push_droppable_notice(conn)
+        _flush_perceptions(conn, consumed_at=1010)
+        persona = _persona_with_memory(conn, "m1")
+        persona.current_building_id = "b2"
+
+        # 5 分キャッシュで 10 分経過 (期限切れ) + 現行設定は 1 時間へ拡大済み
+        _row(lc, anchor_id="m0", age_seconds=600, ttl_seconds=300)
+        assert not _is_hot(lc)
+
+        with patch("saiverse.dynamic_state.DynamicStateManager.on_metabolism", return_value=True), \
+                patch("saiverse.dynamic_state.head_pipeline_ready", return_value=True), \
+                patch("saiverse.dynamic_state.head_sections_not_freshly_captured",
+                      return_value=frozenset()):
+            changed = lc.reduce_presentation(persona, MODEL, before_reply=True)
+
+        assert changed is True
+        entry = _entry(lc)
+        assert "ttl_seconds" not in entry
+        assert not _is_hot(lc)
+        conn.close()
+
+    def test_require_pending_false_does_not_overwrite_cache_state(
+        self, session_factory, tmp_path,
+    ):
+        """eviction / refold 後の require_pending=False は直前の save_folded_ranges の結果を上書きしない。"""
+        lc = _make_lifecycle(session_factory)
+        conn = _memory_conn_with_perceptions(tmp_path)
+        _push_droppable_notice(conn)
+        _flush_perceptions(conn, consumed_at=1010)
+        persona = _persona_with_memory(conn, "m1")
+        persona.current_building_id = "b2"
+
+        _row(lc, anchor_id="m0", age_seconds=10, ttl_seconds=300)
+        before = _entry(lc)
+
+        with patch("saiverse.dynamic_state.DynamicStateManager.on_metabolism", return_value=True), \
+                patch("saiverse.dynamic_state.head_pipeline_ready", return_value=True), \
+                patch("saiverse.dynamic_state.head_sections_not_freshly_captured",
+                      return_value=frozenset()):
+            changed = lc.reduce_presentation(persona, MODEL, require_pending=False)
+
+        assert changed is True
+        assert _entry(lc) == before
+        conn.close()
+
+    def test_handle_perception_over_budget_propagates_before_reply(
+        self, session_factory, tmp_path,
+    ):
+        """_handle_perception_over_budget の before_reply がそのまま reduce_presentation に伝わる。"""
+        lc = _make_lifecycle(session_factory)
+        lc.get_anchor_validity_seconds = lambda mk, pid=None: 300
+        conn = _memory_conn_with_perceptions(tmp_path)
+        persona = _persona_with_memory(conn, "m1")
+        persona.current_building_id = "b2"
+        watermarks = Watermarks(target=2_000, high=4_000)
+
+        # (1) 返答直前 (before_reply=True): 有効な 1 時間行を現行 5 分 TTL で維持
+        _push_droppable_notice(conn, "1回目")
+        _flush_perceptions(conn, consumed_at=1010)
+        _row(lc, anchor_id="m0", age_seconds=600, ttl_seconds=3600)
+        with patch("saiverse.dynamic_state.DynamicStateManager.on_metabolism", return_value=True), \
+                patch("saiverse.dynamic_state.head_pipeline_ready", return_value=True), \
+                patch("saiverse.dynamic_state.head_sections_not_freshly_captured",
+                      return_value=frozenset()):
+            assert lc._handle_perception_over_budget(
+                persona, 1_000, 9_000, watermarks, MODEL, before_reply=True,
+            ) is True
+        assert _entry(lc)["ttl_seconds"] == 300
+        assert _is_hot(lc)
+
+        # (2) 返答外 (before_reply=False): 有効な行を失効扱いにする
+        _push_droppable_notice(conn, "2回目")
+        _flush_perceptions(conn, consumed_at=1020)
+        _row(lc, anchor_id="m0", age_seconds=10, ttl_seconds=3600)
+        with patch("saiverse.dynamic_state.DynamicStateManager.on_metabolism", return_value=True), \
+                patch("saiverse.dynamic_state.head_pipeline_ready", return_value=True), \
+                patch("saiverse.dynamic_state.head_sections_not_freshly_captured",
+                      return_value=frozenset()):
+            assert lc._handle_perception_over_budget(
+                persona, 1_000, 9_000, watermarks, MODEL, before_reply=False,
+            ) is True
+        assert "ttl_seconds" not in _entry(lc)
+        assert not _is_hot(lc)
+        conn.close()
+
+    def test_cache_state_update_respects_cas_on_concurrent_anchor_change(
+        self, session_factory,
+    ):
+        """読み取り後に別経路がアンカーを動かしていた場合、CAS でスキップして上書きしない。"""
+        lc = _make_lifecycle(session_factory)
+        _row(lc, anchor_id="m0", age_seconds=10, ttl_seconds=3600)
+
+        original_stamp = lc.cache_broken_stamp
+
+        def _concurrent_move():
+            # 別経路がアンカーを m9 へ進めて新しいキャッシュ状態を書いた想定
+            _row(lc, anchor_id="m9", age_seconds=0, ttl_seconds=3600)
+            return original_stamp()
+
+        with patch.object(lc, "cache_broken_stamp", side_effect=_concurrent_move):
+            lc._update_cache_state_after_presentation_change(
+                PERSONA_ID, MODEL, preserve_active_window=False,
+            )
+
+        entry = _entry(lc)
+        assert entry["anchor_id"] == "m9"
+        assert entry["ttl_seconds"] == 3600
+        assert _is_hot(lc)
+
+    def test_cache_state_update_handles_null_ttl_row_with_cas(
+        self, session_factory,
+    ):
+        """TTL_SECONDS が NULL の既存行でも CAS の IS NULL 比較が通り、正しく失効扱いへ更新される。"""
+        lc = _make_lifecycle(session_factory)
+        _row(lc, anchor_id="m0", age_seconds=10, ttl_seconds=None)
+        assert "ttl_seconds" not in _entry(lc)
+        assert _is_hot(lc)  # UPDATED_AT が新しく現行 TTL へフォールバックして有効扱い
+
+        lc._update_cache_state_after_presentation_change(
+            PERSONA_ID, MODEL, preserve_active_window=False,
+        )
+
+        assert "ttl_seconds" not in _entry(lc)
+        assert not _is_hot(lc)
