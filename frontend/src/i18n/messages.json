@@ -5295,14 +5295,6 @@
     "ja": "知覚",
     "en": "Observations"
   },
-  "components.memory.MemoryRecall.text110": {
-    "ja": "ワーキングメモリに追加",
-    "en": "Add to working memory"
-  },
-  "components.memory.MemoryRecall.text111": {
-    "ja": "知覚バッチは URI を持たないため追加できません",
-    "en": "Observation batches have no URI and cannot be added"
-  },
   "components.memory.MemoryRecall.text112": {
     "ja": "Stelisスレッド救出",
     "en": "Recover Stelis thread"
@@ -5626,38 +5618,6 @@
   "components.memory.PulseTimelineViewer.text009": {
     "ja": "pulse_id 付きの messages がまだありません。",
     "en": "No messages with a pulse_id yet."
-  },
-  "components.memory.WorkingMemoryViewer.text001": {
-    "ja": "読み込み中...",
-    "en": "Loading..."
-  },
-  "components.memory.WorkingMemoryViewer.text002": {
-    "ja": "更新",
-    "en": "Update"
-  },
-  "components.memory.WorkingMemoryViewer.text003": {
-    "ja": "全クリア",
-    "en": "Clear all"
-  },
-  "components.memory.WorkingMemoryViewer.text004": {
-    "ja": "ワーキングメモリは空です",
-    "en": "Working memory is empty"
-  },
-  "components.memory.WorkingMemoryViewer.text005": {
-    "ja": "recall_entryツールの実行、またはデバッグタブのUnified Recall検索結果から追加できます",
-    "en": "Add entries with recall_entry or from unified recall results in the Debug tab"
-  },
-  "components.memory.WorkingMemoryViewer.text006": {
-    "ja": "削除",
-    "en": "Delete"
-  },
-  "components.memory.WorkingMemoryViewer.text007": {
-    "ja": "想起された記憶は次のパルス開始時にLLMコンテキストに展開されます。 古い順に上限",
-    "en": "Recalled memories are expanded into the LLM context at the start of the next Pulse. Entries are retained oldest-first up to "
-  },
-  "components.memory.WorkingMemoryViewer.text008": {
-    "ja": "件まで保持されます。",
-    "en": " items."
   },
   "components.MemoryModal.text001": {
     "ja": " のメモリー",
@@ -8122,54 +8082,6 @@
   "components.SettingsModal.text022": {
     "ja": "クロニクル・メモペディア生成に使用するモデル。",
     "en": "Model used to generate Chronicle and Memopedia."
-  },
-  "components.SettingsModal.text023": {
-    "ja": "画像要約モデル（任意）",
-    "en": "Image summary model (optional)"
-  },
-  "components.SettingsModal.text024": {
-    "ja": "グローバル設定を使用",
-    "en": "Use global settings"
-  },
-  "components.SettingsModal.text025": {
-    "ja": "⚠️ 不明: ",
-    "en": "⚠️ Unknown: "
-  },
-  "components.SettingsModal.text026": {
-    "ja": "画像・ドキュメントの要約生成に使用するモデル。",
-    "en": "Model used to summarize images and documents."
-  },
-  "components.SettingsModal.text027": {
-    "ja": "音声要約モデル（任意）",
-    "en": "Audio summary model (optional)"
-  },
-  "components.SettingsModal.text028": {
-    "ja": "グローバル設定を使用",
-    "en": "Use global settings"
-  },
-  "components.SettingsModal.text029": {
-    "ja": "⚠️ 不明: ",
-    "en": "⚠️ Unknown: "
-  },
-  "components.SettingsModal.text030": {
-    "ja": "音声ファイルの要約生成に使用するモデル（Gemini系推奨）。",
-    "en": "Model used to summarize audio files (Gemini recommended)."
-  },
-  "components.SettingsModal.text031": {
-    "ja": "動画要約モデル（任意）",
-    "en": "Video summary model (optional)"
-  },
-  "components.SettingsModal.text032": {
-    "ja": "グローバル設定を使用",
-    "en": "Use global settings"
-  },
-  "components.SettingsModal.text033": {
-    "ja": "⚠️ 不明: ",
-    "en": "⚠️ Unknown: "
-  },
-  "components.SettingsModal.text034": {
-    "ja": "動画ファイルの要約生成に使用するモデル（Gemini系推奨）。",
-    "en": "Model used to summarize video files (Gemini recommended)."
   },
   "components.SettingsModal.reflexJudgmentModelLabel": {
     "ja": "反射判断モデル（任意）",
@@ -11990,10 +11902,6 @@
   "components.memory.MemoryRecall.label013": {
     "ja": "Title / Content",
     "en": "Title / Content"
-  },
-  "components.memory.MemoryRecall.label014": {
-    "ja": "WM",
-    "en": "WM"
   },
   "components.memory.MemoryRecall.label015": {
     "ja": "Danger Zone",
