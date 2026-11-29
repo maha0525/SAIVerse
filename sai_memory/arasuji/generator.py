@@ -3,7 +3,7 @@
 W4 (体験の構造 工程(2)) で旧 20 件固定バッチ経路 (ArasujiGenerator /
 maybe_consolidate / gap-fill / dismantle) は撤去された — 生成経路の後継は
 sai_memory/arasuji/alignment.py (整列計画) + executor.py (チャンク実行) +
-bands.py (列のあふれ束ね)。
+bands.py (同レベル要約グループ (band) の上位統合)。
 
 本モジュールに残るのは:
 
@@ -61,16 +61,17 @@ def _record_llm_usage(client, persona_id: Optional[str], node_type: str) -> None
 
 
 # ---------------------------------------------------------------------------
-# 空応答の再試行 (2026-09-03 まはー裁定)
+# 空応答の再試行 (2026-09-03 まはーの設計決定)
 #
 # 推論モデル (reasoning_content を持つ llama.cpp / OpenAI 互換の端点) は、
 # 出力を全部 reasoning_content に書いて content を空のまま finish_reason=stop で
 # 閉じることが確率的にある。クライアントはこれを EmptyResponseError にする。
-# 純生成 (チャンク / 束ね / 吸収) の LLM 呼び出しは副作用を持たない (結果を得て
-# から書く) ので、空応答だけは同じ呼び出しをやり直してよい — 結果が「空」と
-# 分かっている呼び出しの再実行であって、「結果不明の LLM を自動で再実行しない」
-# 規則には触れない。他の LLMError (rate limit / timeout / auth) はここでは
-# 再試行しない — それぞれの再試行方針はクライアント側にある。
+# 純生成 (チャンク生成 / 上位要約への統合 (consolidation) / 短チャンクの統合
+# (absorption)) の LLM 呼び出しは副作用を持たない (結果を得てから書く) ので、
+# 空応答だけは同じ呼び出しをやり直してよい — 結果が「空」と分かっている呼び出しの
+# 再実行であって、「結果不明の LLM を自動で再実行しない」規則には触れない。
+# 他の LLMError (rate limit / timeout / auth) はここでは再試行しない —
+# それぞれの再試行方針はクライアント側にある。
 # ---------------------------------------------------------------------------
 
 #: 空応答の再試行を含めた総試行回数の既定値。
@@ -159,13 +160,13 @@ def _format_timestamp(ts: Optional[int]) -> str:
 
 
 # ---------------------------------------------------------------------------
-# 機構名義の行の長さ規則 (2026-08-29 まはー裁定)
+# 機構名義の行の長さ規則 (2026-08-29 まはーの設計決定)
 #
-# 本人の提示に立った行はすべて編纂の材料に入る。ただし機構名義の行
+# 本人の提示に立った行はすべて Chronicle 生成の材料に入る。ただし機構名義の行
 # (MECHANISM_TAGS = handy_tool / spell / event_message) と知覚バッチは、
-# 本文が閾値を超えたら**材料を組む時だけ**決定論の一行に縮む — DB の行
+# 本文が閾値を超えたら**材料を組む時だけ**決定論の一行に短縮される — DB の行
 # (保存) は全文のまま。出力 (digest 本文) への機械的な付記は行わない:
-# あらすじ本文は次のレベルの畳みで LLM の手本になるため、機構の定型ブロック
+# あらすじ本文は次のレベルの圧縮で LLM の手本になるため、機構の定型ブロック
 # を埋め込むと LLM がその形式を模倣して偽の機械記録を書き始める危険がある。
 # ---------------------------------------------------------------------------
 
@@ -181,7 +182,7 @@ _CONDENSE_NAME_RE = re.compile(r"^\[([^\[\]\n]{1,120})\]")
 
 
 def condense_mechanism_text(text: str) -> str:
-    """閾値超えの機構名義テキストを決定論の一行に縮める (LLM 不使用)。
+    """閾値超えの機構名義テキストを決定論の一行に短縮する (LLM 不使用)。
 
     名前は本文の ``[Spell Result: ◯◯]`` 形のプレフィックスから機械抽出し、
     取れなければ先頭行の冒頭 + 字数に落とす。字数は元の全文の長さ。
@@ -211,8 +212,8 @@ def is_mechanism_message(msg: Message) -> bool:
     判定はタグのみ。システム通知は role=system で保存される
     (docs/intent/system_notice_delivery.md) が、role で判定に切り替えると
     印 (event_message 等) の無い系統 — スケジュールの発火文・子ラインの報告・
-    TOOL の結果・作業のまとめなど — が機構名義に入り、材料の縮み (U の物差し)
-    と残す量の勘定の主語が変わる。切り替えは別途の裁定事項として、ここでは
+    TOOL の結果・作業のまとめなど — が機構名義に入り、材料の短縮 (U の基準)
+    と残す量の勘定の主語が変わる。切り替えは別途の設計決定事項として、ここでは
     変えていない。
     """
     return any(t in MECHANISM_TAGS for t in _message_tags(msg))
@@ -223,18 +224,19 @@ def material_text_for(
 ) -> str:
     """本文とタグ (と metadata) から材料テキストを決める、長さ規則の純テキスト形。
 
-    Message オブジェクトを持たない呼び出し側 (退場計画 sea/eviction_plan.py の
-    提示 payload) と :func:`material_text` が**同じ一枚の規則**を共有するための
-    一点 — 閾値や縮め方をここ以外に二重実装しない (2026-08-29 まはー裁定:
-    U 判定の物差しは材料字数)。
+    Message オブジェクトを持たない呼び出し側 (古い会話の圧縮計画
+    sea/eviction_plan.py の提示 payload) と :func:`material_text` が
+    **同じ一枚の規則**を共有するための一点 — 閾値や短縮方法をここ以外に
+    二重実装しない (2026-08-29 まはーの設計決定: U 判定の基準は材料字数)。
 
     書き手が決まっていない行 (確認待ちの印か、「そのままにする」で確定した行 —
     ``storage.is_author_unsettled``) は空の材料にする。role=user のまま
     保存されているが中身は機構の文でありうるので、``[user]`` の発話として
-    編纂に渡さない (docs/intent/system_notice_delivery.md 追補)。行は編纂の
-    対象 (``chronicle_eligibility_filter``) と被覆 (source_ids) には残る —
-    提示に立った行を被覆から外すと、所有者が後で確定したときに被覆の穴が
-    開き、退場の下限「退場したものは編纂されている」の勘定も変わるため。
+    Chronicle 生成に渡さない (docs/intent/system_notice_delivery.md 追補)。行は
+    Chronicle 生成の対象 (``chronicle_eligibility_filter``) と要約済み範囲
+    (source_ids) には残る — 提示に立った行を要約済み範囲から外すと、所有者が
+    後で確定したときに要約の欠損区間が生じ、eviction の下限条件
+    「eviction されたものは Chronicle 生成されている」の勘定も変わるため。
     材料の字数も 0 になるので、U の勘定と実際に渡す材料はずれない。
     """
     if is_author_unsettled(metadata):
@@ -297,9 +299,9 @@ def _message_kind_label(msg: Message) -> str:
       sea.work_session.DIGEST_TAG。sai_memory は sea に依存できないため
       リテラル) は「既に要約されたまとめ」であることを LLM に明示する —
       生の会話と同じ扱いで再展開されたり、発言として引用されたりしないため。
-    - 機構名義の行 (2026-08-29 裁定で編纂材料に入った): スペル・ツール結果は
-      【スペル結果】、システム通知は【通知】。本文が ``[想起:`` で始まる行は
-      過去の再提示なので【想起 (過去の再提示)】が優先。
+    - 機構名義の行 (2026-08-29 の設計決定で Chronicle 生成材料に入った): スペル・
+      ツール結果は【スペル結果】、システム通知は【通知】。本文が ``[想起:`` で始まる
+      行は過去の再提示なので【想起 (過去の再提示)】が優先。
     """
     tags = _message_tags(msg)
     if "session_digest" in tags:
@@ -660,7 +662,7 @@ def generate_level1_arasuji(
                     source_count=len(messages),
                     message_count=len(messages),
                     thread_id=thread_id,
-                    # 被覆字数 (材料としての字数 = 圧縮後) — executor 経路と同じ
+                    # 要約対象字数 (coverage_chars、材料としての字数 = 短縮後) — executor 経路と同じ
                     # 勘定。ここで刻まないと bands.backfill_coverage が生ログの
                     # 素の字数で埋め、長さ規則 (material_chars) と食い違う。
                     # 知覚バッチ (extra_items) は executor 経路の coverage_chars

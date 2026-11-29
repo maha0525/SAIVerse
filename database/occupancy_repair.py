@@ -1,7 +1,7 @@
 """active occupancy (EXIT_TIMESTAMP IS NULL) の重複修復と部分一意 index。
 
 分離監査 P1-2 (W7 柱5): 「AIID ごとに active 行は高々 1 行」を DB 制約として
-持たせ、既存の重複行は index 作成前に明示修復する。設計の正典は
+持たせ、既存の重複行は index 作成前に明示修復する。設計の基準仕様 (正) は
 docs/handoff/2026-07-21_w7_location_occupancy_handoff.md D1。
 
 利用箇所:

@@ -24,7 +24,7 @@ memory_read.py`` 等) から呼ばれる薄い変換層で、地図の実体に�
   読む (memory_read) と机から閉じる (memory_close) は通るが、**新規に机へ
   開くことはできない** — 2026-08-23 に目的の木が手帳へ後を譲って退役し、
   本人の文脈に常駐させる口を閉じたため
-  (docs/issues/purpose_tree_vs_pocketbook_succession.md 裁定 A・一段目)。
+  (docs/issues/purpose_tree_vs_pocketbook_succession.md 設計決定 A・一段目)。
   書く (memory_write) / 切り出して貼る (memory_clip) は元々未対応
 
 いずれも旧 prefix (``m:`` / ``c:`` / ``ch:`` / ``p:``) と ``saiverse://`` URI
@@ -60,10 +60,10 @@ memory_read clip:N で全文」。折り畳み状態のような新しい状態�
 に委譲する。コア記憶 (``core`` / ``c:N``) は常時開のシステム常設ピンなので
 机の対象外 — open は「既に開いている」、close は「閉じられない」を返す。
 ``task:N`` (目的ノード) は open からは断られる (2026-08-23 の退役)。既に机に
-ある行を下ろす close と、机の描画 (snapshot_desk) は残置 — こちらは main DB
+ある行を外す close と、机の描画 (snapshot_desk) は残置 — こちらは main DB
 在住のため ``manager`` を追加で受ける。完了/中止 (TERMINAL_TASK_STATUSES) の
 目的ノードは soft-delete された Memopedia ページと同じ「無い」扱いになり、
-机から自動で下ろされる。
+机から自動で外される。
 """
 from __future__ import annotations
 
@@ -651,8 +651,8 @@ def open_page(
         )
     if kind == "task":
         # 目的の木の退役 (2026-08-23、purpose_tree_vs_pocketbook_succession.md
-        # 裁定 A 一段目)。開く＝本人の文脈に常駐させることなので新規は断る。
-        # 既に机にあるものは close_page で下ろせる (実装は残置)。
+        # 設計決定 A 一段目)。開く＝本人の文脈に常駐させることなので新規は断る。
+        # 既に机にあるものは close_page で外せる (実装は残置)。
         return (
             "目的ノードは机に開けません（今は読むだけのページです）。"
             f"memory_read task:{key} でその場で読めます。"
@@ -793,7 +793,7 @@ def write_page(
     - ``ref`` の代わりに ``title`` (+ ``category``): Memopedia に**新規ページ作成**
       (P2c-0 決定3)。構造編集 (移動・統合・分割・summary/keywords 更新) は
       日常動詞にしない — 庭仕事モードの遅延開示 (別仕様・後回し) の領分。
-    - ``ch:N`` / ``p:N``: 書けない (Chronicle の編纂はシステム側 / クリップは参照)。
+    - ``ch:N`` / ``p:N``: 書けない (Chronicle の生成はシステム側 / クリップは参照)。
     - ``task:N``: purpose 動詞の領分 (P3c まで stub)。
 
     ``core_budget`` はコア記憶の容量目安 (per-persona 設定)。スペル層が解決して
@@ -874,9 +874,9 @@ def _write_core_update(
     mid = _parse_int(key)
     if mid is None:
         return f"コア記憶の参照が不正です: core:{key}"
-    # 場面の記憶 (実会話の写し) は本人には書き換えさせない — スルースの update と
-    # 同じ規則。ここを塞がないと、スルースで拒まれた書き換えが memory_write から
-    # そのまま通る (2026-08-22 Codex 横断走査の指摘、
+    # 場面の記憶 (実会話の写し) は本人には書き換えさせない — Sluice (記憶抽出) の
+    # update と同じ規則。ここを塞がないと、Sluice で拒まれた書き換えが memory_write
+    # からそのまま通る (2026-08-22 Codex 横断走査の指摘、
     # docs/issues/archive/sluice_truncated_scene_update.md)。
     if is_scene_core_memory(conn, mid):
         return (
@@ -988,7 +988,7 @@ def delete_page(
     - ``c:N``: コア記憶の soft-delete (``deleted_at`` 刻印。旧 core_memory_remove
       と同じ経路 — 復元可能)
     - ``m:N``: Memopedia の soft-delete (``is_deleted``。復元は後回しのごみ箱仕様)
-    - ``ch:N`` (編纂はシステム側) / ``p:N`` (クリップは歴史として残す §5.1) /
+    - ``ch:N`` (Chronicle 生成はシステム側) / ``p:N`` (クリップは歴史として残す §5.1) /
       ``core`` 全体 / ``task:N`` (退役した目的の木の読み取り専用の残置) は消せない
 
     削除したページが机に開いていたら desk からも即時クローズする (放置しても
@@ -1229,7 +1229,7 @@ def make_clip(
     if norm_paste:
         lines.append(f"{norm_paste} に貼りました。")
         # 貼り先が机に開かれていれば touch (コア記憶は常時開なので机の対象外)。
-        # prefix を手で切ると書式変更で静かに空振りするため必ず _parse_ref を通す。
+        # prefix を手で切ると書式変更で静かに処理対象なし (no-op) になるため必ず _parse_ref を通す。
         paste_kind, paste_key = _parse_ref(norm_paste)
         if paste_kind == "memopedia":
             _touch_if_open(adapter, paste_kind, paste_key)
@@ -1486,7 +1486,7 @@ def snapshot_desk(
             continue
         if _normalize_ref_for_desk(adapter, kind, key, manager=manager) is None:
             # 実体が消えている (ページ削除・完了/中止による目的ノード終了等)。
-            # 机から下ろす
+            # 机から外す
             with adapter._db_lock:
                 desk.close_item(conn, item.ref)
             dropped.append(item.ref)

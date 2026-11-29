@@ -8,8 +8,8 @@ scripts/arasuji/build_arasuji_core.py の --estimate (CLI 用) の両方が
 sai_memory/arasuji/bands.plan_band_overflow) を dry で呼び、**同じ計画**から
 LLM コール数を数える (一点管理)。
 
-数える LLM コールは実行が呼ぶもの全部: 一次あらすじ (通常チャンク・吸収・
-末尾の畳み)、束ね、上位の語り直し、そして一次あらすじが確定するたびに相乗り
+数える LLM コールは実行が呼ぶもの全部: 一次あらすじ (通常チャンク・短チャンクの統合 (absorption)・
+末尾の圧縮)、上位要約への統合 (consolidation)、上位の語り直し、そして一次あらすじが確定するたびに同時実行
 する Fragment 抽出 (entity_extractor の batch_callback — 1 回の確定につき
 LLM 1 回)。抽出を数え漏らすと、表示が実走のおよそ半分の回数を言う
 (2026-11-17 に隔離テストで確認: 見積もり 6 回に対し実走 12 回)。
@@ -37,13 +37,13 @@ class ChronicleCostEstimate:
     model_name: str
     is_free_tier: bool
     currency: str = "USD"
-    # 吸収に伴う上位あらすじ再生成の見込み (Codex レビュー 2026-08-31 採用 4)。
-    # consolidation_calls (band 束ね) と**混ぜない** — CLI 実行は
-    # consolidation_calls を run_band_overflow の max_folds (承認済み束ね回数の
-    # 上限) にそのまま渡すため、ここに再生成を混ぜると束ねの上限が膨らむ。
+    # 短チャンクの統合 (absorption) に伴う上位あらすじ再生成の見込み (Codex レビュー 2026-08-31 採用 4)。
+    # consolidation_calls (上位要約への統合 (consolidation)) と**混ぜない** — CLI 実行は
+    # consolidation_calls を run_band_overflow の max_folds (承認済み統合回数の
+    # 上限) にそのまま渡すため、ここに再生成を混ぜると統合の上限が膨らむ。
     upper_regen_calls: int = 0
-    # 一次あらすじの確定ごとに相乗りする Fragment 抽出 (entity_extractor)。
-    # 独立に数え、consolidation_calls (CLI の束ね上限に使う) へは混ぜない。
+    # 一次あらすじの確定ごとに同時実行する Fragment 抽出 (entity_extractor)。
+    # 独立に数え、consolidation_calls (CLI の上位要約への統合上限に使う) へは混ぜない。
     extraction_calls: int = 0
     # 抽出が送る会話の字数の合計 (内訳。費用には既に含まれている)。
     extraction_input_chars: int = 0
@@ -77,44 +77,44 @@ def estimate_chronicle_generation_cost(
         conn: persona の memory.db 接続
         model_name: 見積もり対象モデル名（pricing 有無で is_free_tier を判定）
         absorption_excluded_entry_ids: 圧縮区間として提示中の digest entry
-            id 集合 — **吸収の見積もり専用** (生成経路の吸収計画と同じ集合を
-            渡さないと吸収コールの見積もりが乖離する)。**None = 照会失敗
-            (fold の有無が不明)** — 生成経路が吸収を見送るのと同形に、吸収
+            id 集合 — **短チャンクの統合 (absorption) の見積もり専用** (生成経路の統合計画と同じ集合を
+            渡さないと統合コールの見積もりが乖離する)。**None = 照会失敗
+            (fold の有無が不明)** — 生成経路が統合をスキップするのと同形に、統合
             コールを 0 と見積もる。既定の空集合は「fold という概念ごと無い
-            環境」(CLI / テスト) 用。束ねの見積もりはこの集合を使わない —
+            環境」(CLI / テスト) 用。上位要約への統合 (consolidation) の見積もりはこの集合を使わない —
             実行 (run_band_overflow) と同じく除外なしで数える
             (chronicle_consolidation_veto_removal 機構 A、2026-09-27)
         db_lock: 同じ DB を書く adapter がいる場合、その ``_db_lock``。見積もり
             自体は読むだけだが、Memopedia の初期化はテーブル作成の書き込みを伴う
             (docs/issues/memopedia_writers_bypass_adapter_lock.md)
-        compile_before: 被覆補修の止め線 (arasuji_levels.md §16-2)。正典順序キー
+        compile_before: 要約漏れの修復 (coverage_repair) の上限位置 (arasuji_levels.md §16-2)。基準仕様 (正) 順序キー
             ``(created_at, rowid)`` で、これより新しいメッセージは計画に入れない
-            — 温かい提示窓の下は編纂しない。絞りは生成経路
+            — キャッシュ有効期限内の提示窓の下は Chronicle 生成しない。絞りは生成経路
             (sea/session_lifecycle.generate_chronicle) と同じ
             ``clip_messages_before_position`` を通す (表示と実走が違う数を
             言ってはならない)。None = 上端なし (全域。CLI / 修復スクリプト用)
-        tail_fold_estimator: 末尾の未被覆帯 (anchor 引き戻しの対象 —
-            arasuji_tiny_run_absorption 裁定 5 改訂) に伴う即時畳みの見込みを
+        tail_fold_estimator: 末尾の未要約区間 (アンカーの巻き戻し (run_tail_rewind) の対象 —
+            arasuji_tiny_run_absorption 設計決定 5 改訂) に伴う即時圧縮の見込みを
             返す callback ``(first_message_id, run_ids) -> (calls, material)``。
-            引き戻し自体は 0 LLM コールだが、戻した窓が上限を超えると補修
-            ジョブ内で畳みが走るため、その分を見積もりに含める。API 経路が
+            アンカーの巻き戻し (run_tail_rewind) 自体は 0 LLM コールだが、戻した窓が上限を超えると修復
+            ジョブ内で圧縮が走るため、その分を見積もりに含める。API 経路が
             sea/coverage_repair.estimate_tail_rewind_fold を包んで渡す
-            (実行と同じ判定関数)。3 つ目の値 (あれば) は、畳んだあらすじに
-            相乗りする Fragment 抽出が送る字数。無い (2 値) ときは材料字数で
+            (実行と同じ判定関数)。3 つ目の値 (あれば) は、圧縮したあらすじに
+            同時実行する Fragment 抽出が送る字数。無い (2 値) ときは材料字数で
             代用する。None = 数えない (CLI / オフライン —
-            スクリプトは引き戻しを実行しないので 0 が実態と一致する)
-        messages_override: 編纂候補列を呼び出し側の実物で差し替える (CLI の
+            スクリプトはアンカーの巻き戻しを実行しないので 0 が実態と一致する)
+        messages_override: Chronicle 生成候補列を呼び出し側の実物で差し替える (CLI の
             --thread 絞り込み等 — Codex 三巡 F4: 見積もりと実行が同じ入力から
             同じ計画を作る)。None = 従来どおりここで全量取得。
         truncate_limit: CLI の --limit (>0 で truncate_plan と同じ切り詰めを
             見積もり側でも適用する)。0 = 切り詰めなし。
-        skip_absorption: CLI の --limit>0 実行と同形 — 吸収を数えない (上位
+        skip_absorption: CLI の --limit>0 実行と同形 — 短チャンクの統合 (absorption) を数えない (上位
             再生成は前回の未完了の flush 分だけ数える)。
         with_extraction: 一次あらすじの確定ごとの Fragment 抽出を数えるか。
-            アプリの編纂 (generate_chronicle — repair・記憶の整理・自動の
-            Metabolism) は常に抽出を相乗りさせるので既定は True。CLI は
+            アプリの Chronicle 生成 (generate_chronicle — repair・記憶の整理・自動の
+            Metabolism) は常に抽出を同時実行させるので既定は True。CLI は
             ``--with-memopedia`` を付けたときだけ抽出するので、その値を渡す。
-        window_thread_id: 提示窓が読むスレッド (末尾の未被覆帯の判定に使う —
+        window_thread_id: 提示窓が読むスレッド (末尾の未要約区間の判定に使う —
             absorption.uncovered_tail_zone)。生成経路と同じ値を渡す
             (sea.coverage_repair.window_thread_id)。None = スレッドを区別
             しない (CLI)。
@@ -139,7 +139,7 @@ def estimate_chronicle_generation_cost(
         else get_messages_for_chronicle(conn)
     )
     if compile_before is not None:
-        # 止め線 (§16-2): 生成経路と同じ関数で同じ範囲に絞る。created_at は
+        # 上限位置 (§16-2): 生成経路と同じ関数で同じ範囲に絞る。created_at は
         # None (NULL = 全ての実時刻より前) がありうるので写像せずそのまま渡す。
         from sai_memory.memory.storage import clip_messages_before_position
         all_messages = clip_messages_before_position(
@@ -162,11 +162,11 @@ def estimate_chronicle_generation_cost(
         plan = truncate_plan(plan, truncate_limit)
     unprocessed = plan.total_unprocessed
 
-    # 極小 run の隣人吸収 (arasuji_tiny_run_absorption): 生成経路 (generate_
-    # chronicle の全量計画 / build_arasuji) と同じ分割・同じ吸収計画で数える —
-    # 表示と実走が違う数を言ってはならない (§16-2 と同じ裁定)。
-    # absorption_excluded_entry_ids=None (fold 不明) の回は生成側が吸収を見送るので、
-    # 見積もりも吸収 0 (前回の未完了の flush だけ数える) が同形。
+    # 極小 run の隣人への統合 (arasuji_tiny_run_absorption): 生成経路 (generate_
+    # chronicle の全量計画 / build_arasuji) と同じ分割・同じ統合 (absorption) 計画で数える —
+    # 表示と実走が違う数を言ってはならない (§16-2 と同じ設計決定)。
+    # absorption_excluded_entry_ids=None (fold 不明) の回は生成側が統合をスキップするので、
+    # 見積もりも統合 0 (前回の未完了の flush だけ数える) が同形。
     from sai_memory.arasuji.absorption import (
         list_stale_upper_ids,
         list_sweep_regen_ids,
@@ -178,8 +178,8 @@ def estimate_chronicle_generation_cost(
         plan, target_chars=chronicle_band_budget(),
     )
 
-    # 末尾の未被覆帯 = anchor 引き戻しの対象 (0 LLM コール)。ただし戻した窓が
-    # 上限を超えると補修ジョブ内で畳みが走る — その分を callback で数える。
+    # 末尾の未要約区間 = アンカーの巻き戻し (run_tail_rewind) の対象 (0 LLM コール)。ただし戻した窓が
+    # 上限を超えると修復ジョブ内で圧縮が走る — その分を callback で数える。
     tail_fold_calls = 0
     tail_fold_material = 0
     tail_fold_extraction = 0
@@ -188,7 +188,7 @@ def estimate_chronicle_generation_cost(
     )
     if zone_first_id is not None and tail_fold_estimator is not None:
         # 見込みの計算失敗は伝播 (Codex 四巡 G2 — 「表示 ≥ 実走」。0 で
-        # ごまかすと引き戻し後の即時畳みが表示なしで課金される)。
+        # ごまかすとアンカーの巻き戻し後の即時圧縮が表示なしで課金される)。
         fold_estimate = tuple(tail_fold_estimator(zone_first_id, zone_run_ids))
         tail_fold_calls, tail_fold_material = fold_estimate[0], fold_estimate[1]
         tail_fold_extraction = (
@@ -199,18 +199,18 @@ def estimate_chronicle_generation_cost(
     absorption_extraction_chars: list[int] = []
     counted_upper_ids: list = []
     if skip_absorption:
-        # CLI の --limit>0 実行と同形: 吸収は見送り。前回の未完了 (content_
+        # CLI の --limit>0 実行と同形: 短チャンクの統合 (absorption) はスキップ。前回の未完了 (content_
         # stale) の flush だけは実行側 (run_absorption) が無条件に行うので数える。
         counted_upper_ids = list(list_stale_upper_ids(conn))
     elif absorption_excluded_entry_ids is None or not tiny_chunks:
         counted_upper_ids = list(list_stale_upper_ids(conn))
     else:
         # 計画の例外は**伝播させる** (Codex 四巡 G1 — 「表示 ≥ 実走」)。実行側
-        # (generate_chronicle) は計画例外で吸収を見送る = 承認より少なく走る
+        # (generate_chronicle) は計画例外で短チャンクの統合 (absorption) をスキップする = 承認より少なく走る
         # 方向で無害だが、見積もり側が 0 でごまかすと「表示 < 実走」になりうる。
-        # cost-estimate エンドポイントはこの例外で 500 に止まる (止め線の
+        # cost-estimate エンドポイントはこの例外で 500 に止まる (上限位置の
         # CeilingResolutionError fail-closed と同じ前例)。テーブル不在だけは
-        # 従来の縮退 (吸収 0 + 未完了 flush の計上) を許す。
+        # 従来の縮退 (統合 0 + 未完了 flush の計上) を許容する。
         try:
             absorption_plan = plan_absorption(
                 conn, tiny_chunks, all_messages, processed_ids,
@@ -235,9 +235,9 @@ def estimate_chronicle_generation_cost(
                     for item in absorption_plan.items
                 ]
             counted_upper_ids = list(absorption_plan.stale_upper_ids)
-            # 吸収できない発話あり run (機構 E) は通常チャンクとして計画へ
+            # 統合 (absorption) できない発話あり run (機構 E) は通常チャンクとして計画へ
             # 合流する — 実行 (generate_chronicle) と同じ関数で合流させ、
-            # level1_calls / 材料字数 / 束ねの dry 判定に同じ数で載せる。
+            # level1_calls / 材料字数 / 上位要約への統合 (consolidation) の dry 判定に同じ数で載せる。
             from sai_memory.arasuji.absorption import merge_standalone_chunks
             plan = merge_standalone_chunks(plan, absorption_plan, all_messages)
 
@@ -246,7 +246,7 @@ def estimate_chronicle_generation_cost(
     # 無条件に回し、壊れた親と先祖へ content_stale を付ける — その全部が後段の
     # flush で語り直される = LLM コール。検知は読み取り専用のクエリなので、
     # 見積もりも**同じ関数** (list_sweep_regen_ids → list_broken_parent_ids) で
-    # 数える (検知クエリを二枚にしない)。既に stale / 吸収で汚れる分として
+    # 数える (検知クエリを二枚にしない)。既に stale / 短チャンク統合 (absorption) で汚れる分として
     # 数えた id は除く。照会の例外は伝播させる (G1・G2 と同じ「表示 ≥ 実走」。
     # 実行側も J4 で sweep の例外を握り潰さず failed にする)。
     _already_counted = set(counted_upper_ids)
@@ -257,10 +257,10 @@ def estimate_chronicle_generation_cost(
 
     level1_calls = plan.llm_calls + absorption_calls + tail_fold_calls
 
-    # 束ね (統合 LLM) の予測: 実行 (bands.run_band_overflow) と同じ計画の
+    # 上位要約への統合 (consolidation LLM) の予測: 実行 (bands.run_band_overflow) と同じ計画の
     # dry 実行 — 既存のレベル別の並び + 新規チャンク (レベル1 到着) で判定する。
     # 実行と同じく提示中の圧縮区間による除外は無い (機構 A) — fold 照会の
-    # 成否にも依存しない (照会失敗で見送るのは吸収だけ)。
+    # 成否にも依存しない (照会失敗でスキップするのは短チャンクの統合 (absorption) だけ)。
     from sai_memory.arasuji.bands import EST_PARENT_CHARS, plan_band_overflow_detail
     identity_extraction_chars: list[int] = []
     try:
@@ -280,11 +280,11 @@ def estimate_chronicle_generation_cost(
         consolidation_calls = 0
         identity_extraction_chars = []
 
-    # Fragment 抽出: 一次あらすじが確定するたびに 1 回 (executor / 吸収 /
-    # 末尾の畳み = 記憶の整理も同じ generate_chronicle を通る)、加えて束ねで
+    # Fragment 抽出: 一次あらすじが確定するたびに 1 回 (executor / 短チャンク統合 (absorption) /
+    # 末尾の圧縮 = 記憶の整理も同じ generate_chronicle を通る)、加えて上位要約への統合 (consolidation) で
     # 初めて要約に変わる旧設計の恒等圧縮の子 1 つにつき 1 回。入力字数は
     # 抽出が実際に送る会話の字数 (entity_extractor.extraction_input_chars) —
-    # あらすじの材料字数 (coverage_chars) は長い Spell 結果などを一行に縮めた
+    # あらすじの材料字数 (coverage_chars) は長い Spell 結果などを一行に短縮した
     # 後の字数なので、抽出の費用を大きく少なく見せる (Codex レビュー PR #492)。
     extraction_material: list[float] = []
     if with_extraction:
@@ -300,8 +300,8 @@ def estimate_chronicle_generation_cost(
         extraction_material.extend(identity_extraction_chars)
     extraction_calls = len(extraction_material)
 
-    # 上位あらすじの連鎖再生成 (吸収の裁定 3) は独立に数える —
-    # consolidation_calls へ混ぜると CLI の max_folds (束ねの上限) が膨らむ。
+    # 上位あらすじの連鎖再生成 (短チャンク統合 (absorption) の設計決定 3) は独立に数える —
+    # consolidation_calls へ混ぜると CLI の max_folds (上位要約への統合の上限) が膨らむ。
     total_calls = (
         level1_calls + consolidation_calls + upper_regen_calls + extraction_calls
     )

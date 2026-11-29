@@ -671,7 +671,7 @@ class SyncJudgmentDispatcher:
 
 @dataclass
 class ScenarioRunResult:
-    """シナリオ 1 本の実行結果 (観察用の帳簿)。"""
+    """シナリオ 1 本の実行結果 (観察用の記録)。"""
     scenario: DayScenario
     executed_events: int = 0
     judgments: List[Dict[str, Any]] = field(default_factory=list)
@@ -809,8 +809,8 @@ class ScenarioPlayer:
 
         NOTE: post_session 判断はコマの status が done になる前 (fired のまま)
         に走る — 判断が見る「残りの時間割」に当該コマは含まれない
-        (pending/deferred のみ表示されるため) が、予算台帳への積算は判断の後、
-        ハンドラ戻り値経由で行われる (既存 ``_fire_slot`` の帳簿順序を変えない)。
+        (pending/deferred のみ表示されるため) が、予算記録への積算は判断の後、
+        ハンドラ戻り値経由で行われる (既存 ``_fire_slot`` の記録順序を変えない)。
         """
 
         def _handler(
@@ -898,8 +898,8 @@ class ScenarioPlayer:
             if ue.type == USER_EVENT_MESSAGE:
                 self.user_event_driver.begin_conversation(manager, persona_id, ue.text)
             elif ue.type == USER_EVENT_LEAVE:
-                # 会話の終わりは機械の帳簿処理だけ (出来事を閉じる)。会話終了判断は
-                # 2026-08-16 の裁定で退役した (autonomous_behavior_v3.md §8/§13.3)。
+                # 会話の終わりはシステム側の記録処理だけ (出来事を閉じる)。会話終了判断は
+                # 2026-08-16 の設計決定で退役した (autonomous_behavior_v3.md §8/§13.3)。
                 self.user_event_driver.end_conversation(manager, persona_id)
         return _callback
 

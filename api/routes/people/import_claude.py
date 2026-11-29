@@ -112,7 +112,7 @@ def _notify_core_memory_import(adapter, added: list[tuple[int, str]]) -> None:
     """コア記憶を追加した事実を知覚バッファ経由でペルソナへ知らせる。
 
     reduce_key は付けない: 各通知はその回に追加した内容しか持たないので、
-    同じキーで畳むと、消費前に重なった先の回の追加がペルソナに届かない。
+    同じキーで集約 (reduce) すると、消費前に重なった先の回の追加がペルソナに届かない。
     """
     from .core_memory import _notify_persona_correction
 

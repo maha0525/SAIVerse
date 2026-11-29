@@ -112,7 +112,7 @@ class LLMClient:
 
         llama-server 管理下の OpenAIClient が override し、札が出ている間は
         idle 自動停止がそのサーバーを撃てなくなる。送信〜後処理 (slot save 等)
-        の全体をこの with で覆うこと。返却 (with 脱出) が完了時刻の申告を兼ねる。
+        の全体をこの with で覆うこと。返却 (with 脱出) が完了時刻の更新を兼ねる。
         """
         yield
 

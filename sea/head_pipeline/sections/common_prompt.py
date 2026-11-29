@@ -28,7 +28,7 @@ from sea.head_pipeline.types import (
 
 
 def _template_fingerprint() -> Optional[str]:
-    """現在の common.txt テンプレートの指紋 (読めなければ None)。
+    """現在の common.txt テンプレートの比較用ハッシュ (読めなければ None)。
 
     展開済みテキストではなく**テンプレートの正体**を指す — 展開結果は persona と
     Building に依存するので、テンプレートが変わったかどうかの判定には使えない。
@@ -49,7 +49,7 @@ def _template_fingerprint() -> Optional[str]:
 @dataclass(frozen=True)
 class CommonPromptSnapshot:
     text: str  # placeholder 展開済み
-    # 展開元テンプレートの指紋。既定 "" は指紋を持たない旧行 (= 一度だけ
+    # 展開元テンプレートの比較用ハッシュ。既定 "" はハッシュを持たない旧行 (= 一度だけ
     # 再 capture させる)。
     template_fingerprint: str = ""
 
@@ -136,7 +136,7 @@ class CommonPromptSection:
         if old is None or new is None:
             return []
         # 比べるのは**展開済みテキストだけ** (2026-09-14)。snapshot 全体で比べると
-        # テンプレート指紋の違いも差分になるので、common.txt のファイルは変わった
+        # テンプレートの比較用ハッシュの違いも差分になるので、common.txt のファイルは変わった
         # のに文章は同一バイト、というリリース (マーカー行の挿入がまさにそれ) で
         # 全ペルソナに「前提情報が更新されました」が飛ぶ
         # (docs/intent/spell_disabled_mode.md §4-6)。
@@ -158,17 +158,17 @@ class CommonPromptSection:
         autonomy_modes / self_image と目的は同じ「文言の正本はコード側」だが、
         **手段が違う**。あちらの snapshot は定数そのものなので deserialize で
         現在値を返せば済む。こちらが保存しているのは
-        ``{current_persona_name}`` 等を焼き込んだ**展開結果**で、それは
+        ``{current_persona_name}`` 等を埋め込んだ**展開結果**で、それは
         (persona, Building) の状態でもある — deserialize には ctx が渡らないので、
         ここで展開し直すことはできない。
 
-        そこで指紋だけを比べ、違えば :class:`SnapshotStaleError` を投げて枠組みに
+        そこで比較用ハッシュだけを比べ、違えば :class:`SnapshotStaleError` を投げて枠組みに
         再 capture させる (store 側が想定内の失効として静かに扱う)。これが無いと、
         common.txt を直しても既存ユーザーの head には次の再構築まで旧文言が
         残り続ける。
 
-        指紋を持たない旧行 (fingerprint="") は一度だけ再 capture に落ちる。
-        テンプレートを読めないときは指紋が None になるので**保存値をそのまま返す**
+        比較用ハッシュを持たない旧行 (fingerprint="") は一度だけ再 capture に落ちる。
+        テンプレートを読めないときは比較用ハッシュが None になるので**保存値をそのまま返す**
         — 読めない状況で毎回失効させると、head を組めない側へ倒れてしまう
         (stale-but-real の流儀)。
         """

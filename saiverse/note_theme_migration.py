@@ -25,7 +25,7 @@ memory.db 側へ移し、main DB からは移行できた行だけ DELETE する
 (note テーブルが空になった時点で発火) が別途担う。
 
 机へは自動で開かない (P3c①② 設計 v0.1 決定 (b))。track_open_note 行は
-ただ消える (開き直しは本人の memory_open に委ねる)。
+ただ消える (再オープンは本人の memory_open に委ねる)。
 """
 from __future__ import annotations
 

@@ -1,14 +1,14 @@
 """スレッドの前駆エッジ (thread_edges) — 記憶の連続性グラフの粗粒度の段。
 
-正典: docs/issues/memory_continuity_graph.md の「決着」節 (2026-08-19 まはー裁定)。
+基準仕様: docs/issues/memory_continuity_graph.md の「決着」節 (2026-08-19 まはーの設計決定)。
 
-- 子スレッドが「どのスレッドの続きか」を機械的に記帳する矢印。前駆は複数可
+- 子スレッドが「どのスレッドの続きか」を機械的に記録する矢印。前駆は複数可
   (DAG)。エッジが無ければ一列として読む縮退。
 - ``layer``: 'fact' = 生ログごと続いている / 'digest' = あらすじ・メモリ経由で
   知っているだけ。
 - ``anchor_message_id``: 分岐点の messages.id。NULL = 親スレッド丸ごと継承。
-- 記帳は LLM なしの機械操作。消費 (グラフをどう辿るか) は後続 wave の領分で、
-  本モジュールは器と記帳・列挙だけを持つ。
+- 記録は LLM なしの機械操作。消費 (グラフをどう辿るか) は後続 wave の領分で、
+  本モジュールは構造と記録・列挙だけを持つ。
 
 storage.py の流儀に合わせ、conn を第一引数に取る素朴な関数群で構成する。
 """
@@ -104,7 +104,7 @@ def add_thread_edge(
     created_at: Optional[int] = None,
     meta: Optional[Dict[str, Any]] = None,
 ) -> ThreadEdge:
-    """エッジを記帳する。(child, parent, layer) が既にあれば既存エッジを返す (冪等)。
+    """エッジを記録する。(child, parent, layer) が既にあれば既存エッジを返す (冪等)。
 
     DAG 保証: 辺の意味は「child が parent の続き」。自己辺と、parent の祖先に
     child が既にいる辺 (挿入すると循環になる) は ValueError で拒否する。
@@ -146,7 +146,7 @@ def add_thread_edge(
     # meta は dict | None、キーは str 限定。非 dict も json.dumps は通るが、
     # 読み手 (_row_to_edge) が dict 以外を黙って捨てるため「書けたのに読めない」
     # 行になる。int / bool のキーも json.dumps が "1" / "true" へ黙って
-    # 文字列化し、読み戻しが書いた姿と食い違う — どちらも入口で拒否する。
+    # 文字列化し、読み込み結果が書いた内容と食い違う — どちらも入口で拒否する。
     if meta is not None:
         if not isinstance(meta, dict):
             raise ValueError(f"meta must be a dict or None, got: {meta!r}")

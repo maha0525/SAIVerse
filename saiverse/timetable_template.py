@@ -2,7 +2,7 @@
 
 ペルソナの一日のコマ並びの**枠**。ユーザーとペルソナの合意で決まり、日々は
 固定 — 毎朝の起床判断 (day_open) の仕事は「組む」から「埋める」へ縮む:
-テンプレートの穴 (null / 欠落のフィールド) だけをペルソナが埋め、確定
+テンプレートの空欄 (null / 欠落のフィールド) だけをペルソナが埋め、確定
 フィールドは LLM 出力がどうであれテンプレート値に矯正される
 (:func:`compose_timetable_from_template`。呼び出し元は
 ``builtin_data/tools/judgment_finalize.py`` の day_open 適用)。
@@ -17,7 +17,7 @@
      "note": str | null, "budget_rounds": int | null,
      "ref": "task:N"|"desire:N"|"track:N"|"none" | null}
 
-null / 欠落 = **穴** (朝、起床判断でペルソナが埋める。intent §5.3)。
+null / 欠落 = **空欄** (朝、起床判断でペルソナが埋める。intent §5.3)。
 
 **不変条件 (intent §9-1): 習慣テンプレートは LLM 出力で直接変化しない。**
 このテーブルを書き換える唯一の経路は :func:`save_template` /
@@ -28,7 +28,7 @@ save_template を呼ぶ経路を**作らないこと** — ペルソナがテン
 場合は候補として積み、再会時に提案し、ユーザーが承認する相談ルートのみ
 (intent §5.1)。
 
-途中起動の合流 (intent §11-12 裁定): 起床判断が開始時刻より後に走った日
+途中起動の合流 (intent §11-12 の設計決定): 起床判断が開始時刻より後に走った日
 (サーバー未起動等) は、過ぎたテンプレートコマを現在時刻へ丸めず
 「流れた（サーバーが起動していなかったため）」(status=skipped,
 skip_reason=``missed_start``) と正直に記録し、今の時刻以降のコマから合流する。
@@ -45,18 +45,18 @@ from saiverse import clock, day_plan
 
 LOGGER = logging.getLogger(__name__)
 
-#: テンプレートコマが持てるフィールド (start 以外はすべて穴になれる)
+#: テンプレートコマが持てるフィールド (start 以外はすべて空欄にできる)
 TEMPLATE_SLOT_FIELDS = (
     "start", "kind", "title", "facility", "note", "budget_rounds", "ref",
 )
 
 #: 起床判断の遅発がこの分数以内なら「流れた」にせず既存の丸め (現在時刻への
 #: クランプ) に委ねる — §11-12「丸めは数分のズレ救済に限定」の閾値。
-#: 正典は day_plan 側 (再起動後の予約回復と同じ閾値を共有する — Codex 一巡目 #2)。
+#: 基準仕様 (正) は day_plan 側 (再起動後の予約回復と同じ閾値を共有する — Codex 一巡目 #2)。
 MISSED_GRACE_MINUTES = day_plan.MISSED_GRACE_MINUTES
 
-#: 穴のままのフィールドが LLM 出力でも埋まらなかったときの表示語 (流れたコマの
-#: 帳簿にのみ現れる。pending コマの kind の穴は既定種別で埋まる)。
+#: 空欄のままのフィールドが LLM 出力でも埋まらなかったときの表示語 (流れたコマの
+#: 記録済み区間 (ledger) にのみ現れる。pending コマの kind の空欄は既定種別で埋まる)。
 UNDECIDED_LABEL = "未定"
 
 
@@ -103,7 +103,7 @@ def validate_template_slots(
 
     検証項目 (intent §5.1/§5.3):
     - start は "HH:MM" 必須で、一日の流れ順 (起床起点) に厳密昇順
-    - kind の確定値はコマ種別カタログの語彙のみ (穴 = null / 欠落は合法)
+    - kind の確定値はコマ種別カタログの語彙のみ (空欄 = null / 欠落は合法)
     - budget_rounds の確定値は非負 int (bool 不可)
     - ref の確定値は "task:N" / "desire:N" / "track:N" / "none"
     - title / facility / note の確定値は文字列 (facility は非空)
@@ -416,9 +416,9 @@ def get_active_template(
 
 
 def _default_hole_kind() -> str:
-    """kind の穴が埋まらなかった pending コマに使う既定種別。
+    """kind の空欄が埋まらなかった pending コマに使う既定種別。
 
-    「自由時間」は intent §5.3 の「種別の穴の名前付き版」そのもの — 穴のまま
+    「自由時間」は intent §5.3 の「種別が空欄の名前付き版」そのもの — 空欄のまま
     走らせる意味論に最も近い。カタログから外されている環境では、作業セッション
     系でない最初の種別 (無ければ先頭) に退避する。
     """
@@ -462,10 +462,10 @@ def _forced_ref_problem(manager: Any, persona_id: str, ref: str) -> Optional[str
 
 
 def _materialize_missed_slot(tslot: Dict[str, Any]) -> Dict[str, Any]:
-    """過ぎたテンプレートコマを「流れた」帳簿コマにする (§11-12)。
+    """過ぎたテンプレートコマを「流れた」記録済みコマ (ledger) にする (§11-12)。
 
-    穴のフィールドは誰も埋めていない — 埋まったふりをせず、kind は
-    :data:`UNDECIDED_LABEL` (帳簿区間は kind 語彙検証を受けない)、他は空値で
+    空欄のフィールドは誰も埋めていない — 埋まったふりをせず、kind は
+    :data:`UNDECIDED_LABEL` (ledger 区間は kind 語彙検証を受けない)、他は空値で
     記録する。start はテンプレートの時刻のまま (現在時刻へ丸めない)。
     """
     ref = tslot.get("ref") or day_plan.REF_NONE
@@ -483,13 +483,13 @@ def _materialize_missed_slot(tslot: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _materialize_retired_kind_slot(tslot: Dict[str, Any]) -> Dict[str, Any]:
-    """現行カタログに無い確定 kind のテンプレートコマを帳簿コマにする。
+    """現行カタログに無い確定 kind のテンプレートコマを記録済みコマ (ledger) にする。
 
     カタログの変更 (アドオン無効化・語彙再編) でテンプレートに残った旧種別が
     pending 区間へ入ると、保存検証 (kind 語彙) が全体を拒否して日次編成ごと
-    止まる (Codex 三巡目)。帳簿区間は kind 語彙検証を受けないため、そこへ
+    止まる (Codex 三巡目)。ledger 区間は kind 語彙検証を受けないため、そこへ
     「この種別は現在使われていない」として正直に置き、日の残りは動かす。
-    自動で別種別へ読み替えない (発火時の kind_not_in_vocabulary と同じ裁定 —
+    自動で別種別へ読み替えない (発火時の kind_not_in_vocabulary と同じ設計決定 —
     読み替えは意図の捏造)。毎日の一日新聞に残り続けるので、ユーザーが
     テンプレートを直すまで可視の修復待ちになる。
     """
@@ -529,25 +529,25 @@ def compose_timetable_from_template(
     **「枠は LLM 出力で直接変わらない」を finalize の構造で保証する**中核:
     出力の時間割は常にテンプレートのコマ並びそのもので、テンプレートで確定して
     いるフィールドは LLM 出力と食い違ってもテンプレート値で上書きする
-    (却下でなく矯正)。穴 (null) のフィールドだけが LLM の自由。テンプレートに
+    (却下でなく矯正)。空欄 (null) のフィールドだけが LLM の自由。テンプレートに
     無いコマは追加されない。
 
     LLM 出力との対応付け: start の完全一致を優先し、残りは流れ順の位置で
     充てる (テンプレートを写して埋めるのが指示なので、通常は完全一致する)。
 
     途中起動 (§11-12): 現在時刻より :data:`MISSED_GRACE_MINUTES` 分を超えて
-    過去のテンプレートコマは「流れた」帳簿 (status=skipped,
+    過去のテンプレートコマは「流れた」記録済みコマ (status=skipped,
     skip_reason=missed_start) になる。閾値以内の過去コマは pending のまま残し、
     既存の丸め (現在時刻へのクランプ) に委ねる。
 
     Args:
         template_slots: :func:`get_active_template` の slots (保存時検証済み)。
-        llm_slots: ``sanitize_timetable`` 済みの LLM 出力コマ (穴の値の供給源)。
+        llm_slots: ``sanitize_timetable`` 済みの LLM 出力コマ (空欄の値の供給源)。
 
     Returns:
-        ``(ledger, pending, corrections)``。``ledger`` は「流れた」帳簿コマ
+        ``(ledger, pending, corrections)``。``ledger`` は「流れた」記録済みコマ
         (時間割の先頭に置き、``replace_day_plan(ledger_prefix=len(ledger))`` で
-        保存する)、``pending`` は確定枠 + 穴埋め済みの今日のコマ、
+        保存する)、``pending`` は確定枠 + 空欄を埋めた今日のコマ、
         ``corrections`` は矯正・除外の日常語メモ (monologue とは別に、適用
         サマリとログへ載せる)。
     """
@@ -572,7 +572,7 @@ def compose_timetable_from_template(
         fixed_kind = tslot.get("kind")
         if fixed_kind is not None and fixed_kind not in valid_kinds:
             # 現行カタログに無い確定種別 — pending に入れると保存検証が日次
-            # 編成ごと拒否する。帳簿区間へ正直に置き、日の残りは動かす。
+            # 編成ごと拒否する。記録済み区間 (ledger) へ正直に置き、日の残りは動かす。
             ledger.append(_materialize_retired_kind_slot(tslot))
             retired_count += 1
         elif now_order - order(tslot["start"]) > MISSED_GRACE_MINUTES:
@@ -612,7 +612,7 @@ def compose_timetable_from_template(
             "テンプレートを更新してください）"
         )
 
-    # --- 確定フィールドの矯正 + 穴の充填 ----------------------------------
+    # --- 確定フィールドの矯正 + 空欄の充填 --------------------------------
     try:
         from saiverse.judgment_points import collect_facility_ids
         facilities = set(collect_facility_ids(manager))
@@ -650,7 +650,7 @@ def compose_timetable_from_template(
             else:
                 slot[field] = filler.get(field)
 
-        # 穴が埋まらなかったフィールドの既定値 (LLM 出力が壊れていても枠は守る)
+        # 空欄が埋まらなかったフィールドの既定値 (LLM 出力が壊れていても枠は守る)
         if not slot.get("kind"):
             slot["kind"] = _default_hole_kind()
             corrections.append(
@@ -703,14 +703,14 @@ def compose_timetable_from_template(
 # 状況テキスト用の描画 (judgment_points.build_day_open_situation_text が使う)
 # ---------------------------------------------------------------------------
 
-#: 穴の表示語 (状況テキスト内)。「埋める」対象であることが読み取れる形にする。
+#: 空欄の表示語 (状況テキスト内)。「埋める」対象であることが読み取れる形にする。
 _HOLE_MARK = "＜空欄＞"
 
 
 def render_template_situation_lines(
     template_slots: List[Dict[str, Any]],
 ) -> List[str]:
-    """状況テキストの [今日の習慣テンプレート] 一覧行 (穴の位置を明示)。"""
+    """状況テキストの [今日の習慣テンプレート] 一覧行 (空欄の位置を明示)。"""
     lines: List[str] = []
     for slot in template_slots:
         parts = [f"- {slot['start']}"]

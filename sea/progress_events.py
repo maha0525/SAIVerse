@@ -1,6 +1,6 @@
 """チャット画面の「いま何をしているか」へ送る進み具合 (status イベントの ``phase``)。
 
-設計の正典: docs/intent/chat_progress_display.md
+設計の基準仕様: docs/intent/chat_progress_display.md
 
 画面の文言はフロント (frontend/src/lib/chatProgress.ts) だけが持つ。ここが送るのは
 段階の名前と、文言に差し込む固有名 (接続先の表示名・スペルの表示名) だけ。

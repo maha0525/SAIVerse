@@ -53,7 +53,7 @@ def _adapter_db_lock(manager, persona_id: str):
     書き手が同居しうる。錠前は DB ファイルに紐づく (``sai_memory.db_locks``)
     ので、**ペルソナがロード済みかどうかに関係なく同じものが返る** —— ジョブの
     実行中にペルソナがロードされても、後から現れた adapter と同じ錠前を共有する
-    (まはー裁定 2026-08-06、案A)。
+    (まはーの設計決定 2026-08-06、案A)。
     """
     from sai_memory.db_locks import lock_for_path
 
@@ -561,7 +561,7 @@ def _run_memopedia_generation(
     Args:
         db_lock: ペルソナがロード済みなら adapter の ``_db_lock``。接続は専用でも、
             ロックを共有すればロックを尊重する書き手 (adapter 経由の追記) と
-            直列化される (docs/issues/memopedia_writers_bypass_adapter_lock.md)。
+            排他制御 (直列実行) される (docs/issues/memopedia_writers_bypass_adapter_lock.md)。
     """
     from sai_memory.memory.storage import init_db
     from sai_memory.memopedia import init_memopedia_tables

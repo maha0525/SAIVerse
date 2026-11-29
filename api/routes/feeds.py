@@ -227,7 +227,7 @@ def create_feed_fixture(body: CreateFixtureRequest, manager=Depends(get_manager)
 
     Building の実在・City 所有の検証は feed_manager 側の INSERT と同一
     transaction の DB 条件が担う (LookupError → 404)。キャッシュ
-    (manager.buildings) による事前関所は置かない (_building_name の
+    (manager.buildings) による事前の検証処理は置かない (_building_name の
     docstring 参照)。
     """
     feed_manager = _get_feed_manager(manager)
@@ -479,7 +479,7 @@ def _create_subscription(
 
 @router.delete("/subscriptions/{subscription_id}")
 def remove_subscription(subscription_id: str, manager=Depends(get_manager)):
-    """購読を削除する (記事・既読カーソルも道連れ — feed_manager 側の仕様)。"""
+    """購読を削除する (記事・既読カーソルも連動削除 — feed_manager 側の仕様)。"""
     feed_manager = _get_feed_manager(manager)
 
     db = manager.SessionLocal()

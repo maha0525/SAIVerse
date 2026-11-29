@@ -1,25 +1,25 @@
 """出来事 (Episode) の**読み取り専用**モジュール — 旧データの残置を読む口。
 
 ⚠ **書き込み API は束 6c (2026-08-22) で全て退役した。**
-autonomous_behavior_v3.md §7 の裁定「エピソードという専用の記録行は持たない」で、
+autonomous_behavior_v3.md §7 の設計決定「エピソードという専用の記録行は持たない」で、
 v1.4 のエピソードが持っていた情報は全て別の持ち主へ返された:
 
 | 旧エピソードが持っていたもの | いまの持ち主 |
 |---|---|
 | どの件の実行か | メッセージへの記録 |
-| 始まり・終わりの実在イベント | **記録しない** (会話に区切りは保存しない = docs/intent/episode.md の不変条件。2026-08-23 裁定) |
-| 完了・成果物 | 台帳の一件の状態欄 |
+| 始まり・終わりの実在イベント | **記録しない** (会話に区切りは保存しない = docs/intent/episode.md の不変条件。2026-08-23 設計決定) |
+| 完了・成果物 | 記録テーブルの一件の状態欄 |
 | できごと UI の一行 | 表示時にログから導出 |
 | チャンクの切れ目の目印 | 導出 (発言の時刻と沈黙の幅から。刻印は持たない) |
 
 ``episodes`` テーブルと既存の行は **読み取り専用の残置** として残す (v3 §9-8 ①:
-「中身はログと台帳にほぼ重複しており、変換コードを書く価値がない。削除はいつでも
+「中身はログと記録テーブルにほぼ重複しており、変換コードを書く価値がない。削除はいつでも
 できる」)。本モジュールに残るのは、その旧データを読む口だけ。
 
 読み取り側の約束 (据え置き):
 
-- 行はペルソナ単位 (複数主観 §9)。同一の世界的出来事は ``occurrence_id`` で束ねる。
-- 参照は統一文法 (saiverse/references.py) の ``episode:N`` に相乗りする (§8.1)。
+- 行はペルソナ単位 (複数主観 §9)。同一の世界的出来事は ``occurrence_id`` でまとめる。
+- 参照は統一文法 (saiverse/references.py) の ``episode:N`` の仕組みを共用する (§8.1)。
 - DB access は ``manager.SessionLocal()`` → try/finally close の既存流儀。
 """
 from __future__ import annotations
@@ -58,7 +58,7 @@ EPISODE_KINDS = frozenset({
 
 #: 開いている出来事のペルソナ別キャッシュを守るロック (プロセス内)。
 #: キャッシュ本体は manager オブジェクトに持たせる (``_open_episode_cache``:
-#: persona_id → 直列化済み episode dict | None)。manager 単位に持つのは、
+#: persona_id → dict 化済み episode dict | None)。manager 単位に持つのは、
 #: テストが別々の in-memory DB を持つ複数 manager を同一プロセスで作るため
 #: (モジュールグローバルだと persona_id 衝突で漏れる)。
 _OPEN_CACHE_LOCK = threading.Lock()
@@ -74,7 +74,7 @@ class EpisodeNotFoundError(EpisodeError):
 
 
 def _to_dict(ep: Episode) -> Dict[str, Any]:
-    """detached な dict に直列化する (ORM オブジェクトを外に出さない)。"""
+    """detached な dict に変換する (ORM オブジェクトを外に出さない)。"""
     try:
         participants = json.loads(ep.PARTICIPANTS_JSON) if ep.PARTICIPANTS_JSON else []
     except (TypeError, ValueError):
@@ -304,7 +304,7 @@ def get_open_episode_by_origin(
 ) -> Optional[Dict[str, Any]]:
     """出自 (origin_ref) で開いている出来事を引く (無ければ None)。
 
-    コマ発火の回復 (day_plan の settle-close) が、台帳 payload の slot 座標から
+    コマ発火の回復 (day_plan の settle-close) が、execution_ledger payload の slot 座標から
     :func:`saiverse.day_plan._slot_origin_ref` で再構成した origin_ref で「その
     コマが開いた出来事」を逆引きするための口。同一 origin_ref に複数 open が
     ありうる異常系では最後に開いた 1 件 (SHORT_ID 最大) を返す。

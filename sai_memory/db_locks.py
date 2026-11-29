@@ -12,11 +12,11 @@
 6 箇所見つかった（`docs/issues/memopedia_writers_bypass_adapter_lock.md`）。
 
 個別に塞いでも「渡し忘れが起こせる」構造は残る。だから配り所を一つにして、
-**渡し忘れという事故をそもそも起こせなくした**（まはー裁定 2026-08-06、案A）。
+**渡し忘れという事故をそもそも起こせなくした**（まはーの設計決定 2026-08-06、案A）。
 
 ## 何を守り、何を守らないか
 
-守るのは **Python 側の直列化** —— 同じプロセスの複数スレッドが、同じ接続や同じ
+守るのは **Python 側の排他制御（直列実行）** —— 同じプロセスの複数スレッドが、同じ接続や同じ
 ファイルへ順番に書くこと。SQLite の ``BEGIN IMMEDIATE`` は DB の書き込みロックで、
 これは**別プロセス**との競合を止めるが、同一接続を共有する別スレッドの
 ``commit()`` は止められない。両方要る。
@@ -77,7 +77,7 @@ def immediate_transaction(
     書き込めない。中で例外が出れば rollback し、出なければ commit する。
 
     接続が既にトランザクションの中 (``conn.in_transaction``) なら、BEGIN も
-    commit も発行せず呼び手のトランザクションに相乗りする (二重 BEGIN を避ける。
+    commit も発行せず呼び手のトランザクションに便乗する (二重 BEGIN を避ける。
     確定は呼び手が持つ)。中で使う書き込み関数は commit しない形で呼ぶこと —
     途中で commit すると書き込みロックがそこで外れる。
     """
@@ -91,7 +91,7 @@ def immediate_transaction(
             yield
             # commit の失敗も巻き戻しの対象 — try の外に置くと、失敗した
             # トランザクションが開いたまま残り、次の immediate_transaction が
-            # 「呼び手のトランザクションへの相乗り」と誤認して commit を
+            # 「呼び手のトランザクションへの便乗」と誤認して commit を
             # 発行しなくなる (保存成功の通知と永続化が食い違う)。
             conn.commit()
         except BaseException:
@@ -122,7 +122,7 @@ def _db_key(conn: sqlite3.Connection) -> str:
         path = row[2] if row and len(row) >= 3 else ""
     except sqlite3.Error:
         # 接続が壊れている等。鍵を作れないので接続そのものを鍵にする
-        # （少なくとも、その接続を共有する書き手同士は直列化される）
+        # （少なくとも、その接続を共有する書き手同士は排他制御（直列実行）される）
         path = ""
     if path:
         return _normalize(path)

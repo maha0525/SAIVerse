@@ -386,8 +386,8 @@ def semantic_recall(
                 preview=(m.content[:160] + "…" if len(m.content) > 160 else m.content),
             )
 
-    # 当たりごとの束を正典順 (created_at, rowid) で並べ直す — created_at だけで
-    # 並べると、別の束に入った同じ秒の行が点数の順のまま残る。
+    # ヒットごとのグループを基準順 (created_at, rowid) で並べ直す — created_at だけで
+    # 並べると、別のグループに入った同じ秒の行が点数の順のまま残る。
     keys = canonical_position_keys(conn, (m.id for m in expanded))
     expanded.sort(key=lambda m: keys.get(m.id, ((1, m.created_at), 0)))
     return expanded
@@ -431,7 +431,7 @@ def semantic_recall_groups(
 
     groups: List[Tuple[Message, List[Message], float]] = []
     for seed, score, chunk_index in picked:
-        # 前と後を別々に取って当たりを挟む (正典順のまま。created_at で並べ直さない)
+        # 前と後を別々に取得してヒット行を挟む (基準順のまま。created_at で並べ直さない)
         bundle = get_window_with_anchor(
             conn, seed, range_before, range_after, settled_only=True,
         )

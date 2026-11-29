@@ -137,7 +137,7 @@ class LineHeadSnapshotStore:
                 "SECTIONS_JSON": sections_json,
                 "LAST_NOTIFIED_JSON": notified_json,
                 "SNAPSHOT_VERSION": snapshot.snapshot_version,
-                # システム通知の合言葉 (snapshot と同じ寿命。空は NULL で保存し、
+                # システム通知の合言葉 (snapshot と同じ有効期間。空は NULL で保存し、
                 # 読み込み後に ensure_snapshot が head を作り直す)
                 "PASSPHRASE": snapshot.passphrase or None,
                 "CAPTURED_AT": now,

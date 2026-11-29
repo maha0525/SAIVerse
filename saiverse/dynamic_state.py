@@ -142,9 +142,9 @@ class DynamicStateManager:
         # 既に同じ Building にいる他ペルソナにも「この入室」を検知させる。
         # 入室は客観時間のイベントなので、居合わせる全員の知覚バッファへ push して
         # おく (消費は各自の次 Pulse)。これが無いと、既存者は自分が次に Pulse を
-        # 打つまで新入りに気づけず、プレビューにも出ない (実運用で顕在化した穴、
-        # 2026-07-09)。inject_diff_notifications は検知器 (push のみ、flush しない)
-        # なので、居合わせる側を起こさずバッファに積むだけ。詳細: perception_buffer.md
+        # 打つまで新入りに気づけず、プレビューにも出ない (実運用で顕在化した仕様の
+        # 抜け漏れ、2026-07-09)。inject_diff_notifications は検知器 (push のみ、
+        # flush しない) なので、居合わせる側を起こさずバッファに積むだけ。詳細: perception_buffer.md
         try:
             from sea.head_pipeline import inject_diff_notifications
             newcomer_id = getattr(persona, "persona_id", None)
@@ -175,23 +175,23 @@ class DynamicStateManager:
         # 積むのは全文とは限らない: 同じ部屋の前回のエントリがまだ提示に見えて
         # いれば差分だけになる (sai_memory/room_state.py — 判定は配達時)。
         # 行き来のたびに 1 万字級の全文が積み上がるのを止めるため (2026-09-04
-        # まはー裁定)。入室は「体験として新しく見た回」なので末尾 (出来事) —
-        # 機構の置き直し (全文を提示の最古端へ) は検知の自己回復と付記・境界
-        # 前進の相乗りが担う (docs/intent/room_state_packages.md §6)。
+        # まはーの設計決定)。入室は「体験として新しく見た回」なので末尾 (出来事) —
+        # 機構の置き直し (全文を提示の最古端へ) は検知の自己回復と、付記や境界前進への
+        # 既存処理への便乗が担う (docs/intent/room_state_packages.md §6)。
         #
-        # 配送は台帳の outbox (target='perception.room_state'、§11-3-1) — 上の
+        # 配送は execution_ledger の outbox (target='perception.room_state'、§11-3-1) — 上の
         # diff 通知 (perception.push) と同じ FIFO に乗せることで、到着順が
         # 構造的に決まる。読み順は「出来事は到着順・様子は組成の末尾」
         # (§11-3 改訂 — 様子は回収 §11-2 が末尾へ寄せる)。束は queue 時に凍結。
-        # 台帳は SAIVerseManager が無条件に構築するので、台帳なしの直接 push
-        # 経路は持たない (2026-09-28 監査で撤去)。SAIMemory 未 ready の扱いは
-        # 配送ハンドラ側 (例外で pending に残す) が持つ。
+        # execution_ledger は SAIVerseManager が無条件に構築するので、execution_ledger を
+        # 経由しない直接 push 経路は持たない (2026-09-28 監査で撤去)。SAIMemory 未 ready の
+        # 扱いは配送ハンドラ側 (例外で pending に残す) が持つ。
         #
         # ここは滞在中の検知 (_detect_room_state_changes) と違い、組成中に本人が
         # さらに移動していても「配送の荷物の行き先 (building_id)」へ積むのが
         # 現行契約 — 遅延配送が古い部屋を積みうる性質は
         # docs/issues/entry_delivery_retry_duplicates_room_perception.md
-        # (遅延の混入) として起票済みで、現在地の再確認はそこの裁定に合流する。
+        # (遅延の混入) として起票済みで、現在地の再確認はそちらの設計決定に合流する。
         try:
             from builtin_data.tools.get_visual_context import build_room_bundle
             from tools.context import persona_context
@@ -234,10 +234,10 @@ class DynamicStateManager:
             ok = False
 
         # 入室配送: 移動先にフィード施設があれば、その未読記事を本人の知覚
-        # バッファへ積む (「移動先の様子」への相乗り —
+        # バッファへ積む (「移動先の様子」への同時配送 —
         # issue feed_arrival_pulse_cannot_see_articles)。読まれるのは次の Beat 頭:
         # 出かけるコマなら到着直後のコマ Pulse、スペル移動なら同じラウンドの
-        # 次の Beat。既読カーソルが台帳なので定期サイクル配送と重複しない。
+        # 次の Beat。既読カーソルが DB 記録なので定期サイクル配送と重複しない。
         # 失敗しても入室処理は止めない (fail-open — deliver_unread_on_entry 内で
         # WARN 済み)。
         feed_mgr = getattr(manager, "feed_manager", None)
@@ -254,7 +254,7 @@ class DynamicStateManager:
 
         Phase 3-e: METABOLISM イベントを head_pipeline に dispatch。
         全 Section の snapshot を再構築する。last_notified (通知の既読基準) には
-        触らない — 配送だけが進める (2026-08-17 まはー裁定。旧挙動の「A に
+        触らない — 配送だけが進める (2026-08-17 まはーの設計決定。旧挙動の「A に
         リセット」は、発火タイミング次第で未通知の差分を握り潰していた)。
 
         ``model_key``: 可視化は model の節目 (beat_execution_context.md §3.2) —
@@ -263,9 +263,9 @@ class DynamicStateManager:
         リセット経路など、節目の主が特定 model でない呼び出し)。
 
         Returns:
-            再 capture の dispatch が成立したか (§15 読み戻しが再試行判定に
-            使う。persona/building 不明での no-op は False)。従来の呼び出し元は
-            戻り値を無視してよい。
+            再 capture の dispatch が成立したか (§15 の履歴の復元 (window_refill) が
+            再試行判定に使う。persona/building 不明での no-op は False)。従来の
+            呼び出し元は戻り値を無視してよい。
         """
         building_id = getattr(persona, "current_building_id", None)
         if not getattr(persona, "persona_id", None) or not building_id:
@@ -307,16 +307,16 @@ class DynamicStateManager:
         return _dispatch_head_event(persona, manager, building_id, "spell_toggled")
 
 
-#: 提示から下ろす操作通知を出す head の Section。
+#: 提示から除外する操作通知を出す head の Section。
 #:
 #: 発生源は三つ: ``head_mutation`` の通知 (sea/head_pipeline/notify.py — コア記憶・
 #: 机・Memopedia 目次の操作) と、スペル一覧の増減ラベルと、アドオンからの案内の
-#: 増減・変化ラベル。どちらを下ろすかは
+#: 増減・変化ラベル。どちらを除外するかは
 #: :data:`sai_memory.presented_reduction.NOTICE_KINDS` /
 #: :data:`~sai_memory.presented_reduction.NOTICE_LABEL_KINDS` が決めていて、この
-#: 集合はその「発生源の Section」側の名前。通知を提示から下ろしてよいのは、
-#: **その通知を出した Section が今の状態で描き直されている**ときだけなので、
-#: 縮み (sea/session_lifecycle の reduce_presentation) が前提条件に使う。
+#: 集合はその「発生源の Section」側の名前。通知を提示から除外してよいのは、
+#: **その通知を出した Section が今の状態で再生成されている**ときだけなので、
+#: 提示の短縮・除外処理 (sea/session_lifecycle の reduce_presentation) が前提条件に使う。
 NOTICE_SOURCE_SECTIONS = frozenset({
     "core_memory", "desk", "memopedia_index", "spell_list",
     # 2026-10-12: アドオンからの案内の増減・変化 (addon_guidance_* ラベル)。
@@ -328,19 +328,20 @@ def head_sections_not_freshly_captured(
     persona: Any, model_key: Optional[str] = None,
     names: frozenset = NOTICE_SOURCE_SECTIONS,
 ) -> frozenset:
-    """``names`` のうち、直近の再構築で撮り直せなかった Section の名前。
+    """``names`` のうち、直近の再構築で再取得できなかった Section の名前。
 
-    :meth:`DynamicStateManager.on_metabolism` の戻り値 (bool) は §15 の読み戻しの
-    再試行判定のもので、「対象外 = True」の意味論を持つ — 変えられない。head の
-    capture は Section ごとに失敗を飲み込む (古い値の据え置き / 欠損) ので、
-    「全部描き直せたか」はそことは別の口で聞く必要がある。それがこの関数で、
-    答えは (persona, model) ごとの pipeline の state から引く
+    :meth:`DynamicStateManager.on_metabolism` の戻り値 (bool) は §15 の履歴の復元
+    (window_refill) における再試行判定のもので、「対象外 = True」の意味論を持つ —
+    変えられない。head の capture は Section ごとに失敗を内部で処理する
+    (古い値の据え置き / 欠損) ので、「全部再生成できたか」はそことは別の口で
+    聞く必要がある。それがこの関数で、答えは (persona, model) ごとの pipeline の
+    state から引く
     (:meth:`sea.head_pipeline.pipeline.HeadPipeline.sections_not_freshly_captured`)
     — プロセス共有のグローバルには積まない。
 
     **判定できない回は fail-closed** (``names`` をそのまま返す = 一つも fresh で
-    ない扱い)。ここで空集合を返すと、pipeline を引けない環境で「全部描き直せた」
-    と読まれて通知が下りる。
+    ない扱い)。ここで空集合を返すと、pipeline を引けない環境で「全部再生成できた」
+    と判定されて通知が除外されてしまう。
     """
     persona_id = getattr(persona, "persona_id", None)
     if not persona_id:
@@ -367,11 +368,11 @@ def head_pipeline_ready() -> bool:
 
     :func:`_dispatch_head_event` は未導入・未初期化・未知イベントを「対象外 =
     True」で返す (入室の outbox 再試行判定の意味論なので変えられない)。だが提示の
-    縮み (sea/session_lifecycle の reduce_presentation) にとっての「描き直せた」は
-    「head が今の状態を見せている」の意味でなければならない — 未初期化の True を
-    成功と読むと、head が一度も描かれていない環境で操作通知だけが提示から下りる
-    (2026-09-10 Codex 三巡目の指摘)。縮み側はこの検査と dispatch の戻り値の両方が
-    真のときだけ通知を下ろす。
+    短縮・除外処理 (sea/session_lifecycle の reduce_presentation) にとっての
+    「再生成できた」は「head が今の状態を見せている」の意味でなければならない —
+    未初期化の True を成功と読むと、head が一度も生成されていない環境で操作通知だけが
+    提示から除外される (2026-09-10 Codex 三巡目の指摘)。reduce_presentation 側は
+    この検査と dispatch の戻り値の両方が真のときだけ通知を除外する。
     """
     try:
         from sea.head_pipeline import get_default_pipeline
@@ -384,21 +385,21 @@ def head_pipeline_ready() -> bool:
 
 
 def _chronicle_enabled(persona: Any, manager: Any) -> bool:
-    """このペルソナが Chronicle 編纂を有効にしているか (判定不能なら有効側)。
+    """このペルソナが Chronicle 生成を有効にしているか (判定不能なら有効側)。
 
-    「部屋の様子」を差分に縮めてよいかの門。Chronicle 無効のペルソナは提示窓
-    (anchor) でバッチを忘れる — 付記が起きないので、差分の土台になった全文が
+    「部屋の様子」を差分に短縮してよいかの事前チェック。Chronicle 無効のペルソナは
+    提示窓 (anchor) でバッチを忘れる — 付記が起きないので、差分の土台になった全文が
     移管を経ずに提示から消えうる。そのため無効なら毎回全文を積む
     (sai_memory/room_state.py の「既知の境界」)。判定不能なときに有効側へ倒す
-    のは、提示側の同じ門 (sea/runtime_context._chronicle_enabled_for) と揃える
-    ため — 二つが食い違うと、窓で忘れる側なのに差分を積む組み合わせができる。
+    のは、提示側の同じ事前チェック (sea/runtime_context._chronicle_enabled_for) と
+    揃えるため — 二つが食い違うと、窓で忘れる側なのに差分を積む組み合わせができる。
     """
     try:
         # runtime のたどり方は兄弟 (sea/head_pipeline/integration.py /
         # sections/memory_weave.py / saiverse/day_plan.py) と同じ直接参照。
         # 旧来の第二候補 ``manager.runtime`` (RuntimeService) は
-        # session_lifecycle を持たず、第一候補が欠ける世界では必ず空振りする
-        # 死んだ保険だった (2026-09-26 監査で撤去)。
+        # session_lifecycle を持たず、第一候補が欠ける状態では必ず対象なし (no-op) に
+        # なる死んだ保険だった (2026-09-26 監査で撤去)。
         runtime = manager.sea_runtime
         lifecycle = getattr(runtime, "session_lifecycle", None)
         if lifecycle is None:

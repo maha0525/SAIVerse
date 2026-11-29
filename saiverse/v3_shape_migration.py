@@ -1,6 +1,6 @@
 """v0.3「形の層」への機械写し — 旧データを新しい器へ、解釈なしで移す。
 
-autonomous_behavior_v3.md §9-8 の裁定の実装。芯は一行:
+autonomous_behavior_v3.md §9-8 の設計決定の実装。芯は一行:
 
     **意味の解釈が要る移行はやらない。機械的に写せるものだけ写す。**
 
@@ -27,7 +27,7 @@ Blueprint spawn の全経路が通る統一フック (``note_theme_migration`` �
 **冪等の設計は二段**:
 
 - **一回きりのマーカー** (``memory.db`` の ``embed_metadata`` KV、キーは
-  :data:`MARKER_KEY`)。スルースの旧パンマーカー移行 (``sea/sluice.py``) と同じ
+  :data:`MARKER_KEY`)。Sluice (記憶抽出) の旧処理済み位置マーカー移行 (``sea/sluice.py``) と同じ
   置き場・同じ「新キーが無いときだけ走る」判定。書き込み先と同じ DB に置くので、
   memory.db を差し替え・復元しても「写したか」と「写した中身」がずれない。
 - **個々の書き込み自身の冪等**。アクティビティは名前で get-or-create
@@ -66,7 +66,7 @@ MARKER_KEY = "v3_shape_migration_done"
 #: 手帳の ``origin`` 語彙のうち、本移行が使うもの (pocketbook.ACTIVITY_ORIGINS)。
 ORIGIN_MIGRATION = "migration"
 
-#: コア記憶の冪等キーの前置き (後ろに persona_id が付く)。
+#: コア記憶の冪等キーの接頭辞 (後ろに persona_id が付く)。
 #: ``add_core_memory`` の ``metadata`` へ刻み、二周目は照会して書かない。
 CORE_IDEM_KEY_PREFIX = "migration:life_purpose:"
 
@@ -140,8 +140,8 @@ def _existing_columns(db: Any, table: str) -> set:
 
     途中バージョンからの移行では、参照したい列がまだ / もう無いことがある。
     これは「正常にデータなし」であって読み取り失敗ではない — だが判別は
-    **例外の丸呑みではなく明示の列検査**で行う。例外で判別すると、ロックや
-    破損のような直すべき失敗まで「列が無いだけ」として飲み込んでしまう。
+    **例外を一括で握り潰すのではなく明示の列検査**で行う。例外で判別すると、ロックや
+    破損のような直すべき失敗まで「列が無いだけ」として握り潰してしまう。
     """
     rows = db.execute(text(f"PRAGMA table_info({table})")).fetchall()
     return {str(r[1]).lower() for r in rows}
@@ -352,7 +352,7 @@ def migrate_persona_to_v3_shape(manager: Any, persona_id: str) -> Dict[str, int]
                 #    メモは activity_id 必須 (§13.6 に「どこにも属さない」メモの
                 #    席は無い) なので、一件ごとに同名のアクティビティを立てて
                 #    そこへ吊る。粒度が細かすぎるものが混ざる実害は一覧の一行で、
-                #    掃除は本人かユーザー (§9-8 ② の明示裁定)。
+                #    掃除は本人かユーザー (§9-8 ② の明示的な設計決定)。
                 #    受け皿を 1 本にまとめる案は採らない — 「どのアクティビティに
                 #    属するか」を機械が決めるのは意味の解釈で、§9-8 の芯に反する。
                 for desire in sources["desires"]:

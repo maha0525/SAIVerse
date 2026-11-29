@@ -92,7 +92,7 @@ def migrate_vivid_pages_to_desk(conn: sqlite3.Connection) -> int:
         added += 1
 
     # 一回きり性の担保: 処理済みページの vivid の印を落とす (カラムは死置きだが
-    # 印を残すと、本人が後で机から閉じたページを次の起動で再度開き直してしまう —
+    # 印を残すと、本人が後で机から閉じたページを次の起動で再度開いてしまう —
     # 「閉じる」という本人の行為を移行が上書きしないための必須ステップ)
     if migrated_ids:
         placeholders = ",".join("?" for _ in migrated_ids)

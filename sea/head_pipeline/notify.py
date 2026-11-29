@@ -5,7 +5,7 @@ issue: docs/issues/head_mutation_notification_gap.md — head の元データ
 窓に入らない場合 (別 line / 別 model の Session)、読み手の LLM は変更を知る
 手段が無かった。
 
-解 (§3.3 の確定裁定):
+解決策 (§3.3 の確定した設計決定):
 
 - **操作起点 push 型**: 操作したツール (memory_write / memory_open 等) が
   成功時に自分で通知を発行する。snapshot 差分検出
@@ -51,7 +51,7 @@ from sea.head_pipeline.pipeline import HeadPipeline, get_default_pipeline
 
 LOGGER = logging.getLogger(__name__)
 
-#: 実行台帳に刻む実行種別。
+#: execution_ledger (記録テーブル) に記録する実行種別。
 MUTATION_NOTIFY_KIND = "head.mutation_notify"
 
 #: 知覚バッファ上の kind。
@@ -75,11 +75,11 @@ def notify_head_mutation(
     場合は通知しない — head に無いものの変化は通知対象外。
 
     配送は ``manager.execution_ledger`` の outbox (target='perception.push')。
-    台帳は SAIVerseManager が無条件に構築するので、台帳なしの直接 push 経路は
+    execution_ledger は SAIVerseManager が無条件に構築するので、execution_ledger なしの直接 push 経路は
     持たない (2026-09-28 監査で撤去)。積んだ後、B (last_notified) を該当
     section だけ全 Session 行で前進させる。Memopedia は ``page_ids`` の項目だけを
     撮影・描画し、別ページの未通知変更を残して既読基準へ合成する。撮影から B 前進まではペルソナの
-    通知ロックの内側、台帳の即時配送はロックの外 (モジュール docstring)。
+    通知ロックの内側、execution_ledger の即時配送はロックの外 (モジュール docstring)。
 
     本関数は決して raise しない (通知の失敗はツール本体の成功を壊さない)。
     """
@@ -125,7 +125,7 @@ def _notify_head_mutation_inner(
     # 同じ古い B から同じ変化を見て、ツール側の知らせと変化の知らせの両方が
     # 届く (docs/issues/head_diff_notification_duplicate_delivery.md ケース 1)。
     # 撮影もロックの内側 — 外で撮ると、古い撮影で B を進める余地が残る。
-    # 台帳の即時配送はロックを離してから (下) — ロックの中で配ると、配送ロックを
+    # execution_ledger の即時配送はロックを離してから (下) — ロックの中で配ると、配送ロックを
     # 握った入室処理とデッドロックする (HeadPipeline.notify_lock_for)。
     try:
         with pipeline.notify_lock_for(persona_id):
@@ -135,13 +135,13 @@ def _notify_head_mutation_inner(
                 page_ids=page_ids,
             )
     except Exception:
-        # 台帳に積んだ後の B 前進で落ちた回も、積んだ分は即時配送してから
+        # execution_ledger に積んだ後の B 前進で落ちた回も、積んだ分は即時配送してから
         # 例外を返す (旧実装は B 前進より先に配っていた — integration と同じ扱い)。
         _deliver_queued_notifications(ledger, persona_id)
         raise
 
     if queued:
-        # 適用は commit 済み。配送の失敗は pending に残って関所 / 回復 tick が
+        # 適用は commit 済み。配送の失敗は pending に残って検証処理 / 回復 tick が
         # 引き継ぐ (ExecutionLedger.mark_applied の deliver=True と同じ扱い)。
         _deliver_queued_notifications(ledger, persona_id)
 
@@ -156,10 +156,10 @@ def _capture_and_queue_locked(
     operation_label: str,
     page_ids: tuple[str, ...],
 ) -> bool:
-    """通知ロックの内側で「撮影 → 積む (台帳は配送しない) → B 前進」を行う。
+    """通知ロックの内側で「撮影 → 積む (execution_ledger は配送しない) → B 前進」を行う。
 
     Returns:
-        台帳の outbox に積んだら True (呼び出し側がロックの外で即時配送する)。
+        execution_ledger の outbox に積んだら True (呼び出し側がロックの外で即時配送する)。
         何も積まなかった回 (render が空) は False。
     """
     if section_name == "memopedia_index":

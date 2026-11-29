@@ -428,7 +428,7 @@ class UriResolver:
             blocks = []
             for msg in hits:
                 if window > 0:
-                    # 当たりを前後で挟む (前と後を別々に取る正典順。周辺は書き手が
+                    # 当たりを前後で挟む (前と後を別々に取る基準順 (正)。周辺は書き手が
                     # 決まっていない行を外す)
                     with adapter._db_lock:
                         surrounding = get_window_with_anchor(
@@ -469,7 +469,7 @@ class UriResolver:
                 return self._error(parsed.raw, f"Message not found: {message_id}")
 
             if window > 0:
-                # 前と後を別々に取って anchor を挟む (正典順 created_at, rowid のまま —
+                # 前と後を別々に取って anchor を挟む (基準順 (正) created_at, rowid のまま —
                 # created_at の比較で挿し込むと、同じ秒の後ろの行が anchor の前に並ぶ)
                 with adapter._db_lock:
                     all_msgs = get_window_with_anchor(adapter.conn, msg, window, window)
@@ -715,11 +715,11 @@ class UriResolver:
             adapter = self._get_adapter(parsed.persona_id)
 
             # 「直近のあらすじ」は、いま見えているあらすじ (head のあらすじ枠と、
-            # 提示ウィンドウで digest として見えている畳んだ範囲) に**出ていない**
+            # 提示ウィンドウで digest として見えている圧縮された範囲) に**出ていない**
             # 一番細かいあらすじ (Lv1) を新しい順に返す。head の枠は全履歴を
             # 予算内で覆っているので、見えているものをそのまま返しても想起に
-            # ならない (2026-11-07 まはー指摘)。粗く束ねられて中身が隠れている
-            # 範囲の、畳まれる前の細かいあらすじだけが「見えていない直近」。
+            # ならない (2026-11-07 まはー指摘)。粗く上位要約へ統合されて中身が隠れている
+            # 範囲の、圧縮される前の細かいあらすじだけが「見えていない直近」。
             presented = self._presented_chronicle_entry_ids(
                 parsed.persona_id, adapter, conn,
             )
@@ -1044,12 +1044,12 @@ class UriResolver:
         全モデルの fold を DB から集約すると、別モデルの窓でしか見えていない
         entry まで除外してしまう (PR #456 Codex P2)。供給源は二つ:
 
-        1. 畳んだ範囲の digest 置き換えメッセージ (sea/session_window._placeholder、
+        1. 圧縮した範囲の digest 置き換えメッセージ (sea/session_window._placeholder、
            metadata の ``chronicle_entry_ids``) — その entry の本文が digest として
            この列に見えている。
         2. head のあらすじ枠 — 列に weave のメッセージ
            (metadata ``__memory_weave_context__``) が居るときだけ、head と同じ選定
-           (get_episode_context、ペルソナの文字数予算、fold の除外名簿) をいまの
+           (get_episode_context、ペルソナの文字数予算、fold の除外リスト) をいまの
            記録で回して再現する。head の実物は Metabolism 時点の凍結スナップ
            ショットなので厳密には一致しないことがあるが、ズレるのは「凍結後に
            増えた最新 entry」で、その期間の中身は窓の生ログとして見えている。

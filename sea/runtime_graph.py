@@ -125,7 +125,7 @@ def compile_with_langgraph(
                     # 契約上は欠落エラーだが、既存 playbook の 52/94 パラメータが
                     # 「required かつ default なしで、呼び出しは値を渡さない」形に
                     # 依存しているため、ここでの強制は warn-only に留める (2026-08-16
-                    # W10 裁定 — 完全強制は playbook データの required 棚卸しが前提)。
+                    # W10 設計決定 — 完全強制は playbook データの required 棚卸しが前提)。
                     LOGGER.warning(
                         "[sea][LangGraph] Playbook '%s' required input '%s' missing; "
                         "falling back to empty string (contract violation, warn-only)",

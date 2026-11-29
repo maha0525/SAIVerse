@@ -14,7 +14,7 @@ concept_consolidation.md「開閉制御 — 机の物理」の実装。Memory At
 - **コア記憶は机の予算外**のシステム常設ピン — 本ストアの対象外 (Atlas
   ファサード側が core / core:N を desk に一切触れさせない)。
 
-保存先は memory.db 相乗り (Memopedia / Chronicle / クリップと同じ conn)。
+保存先は memory.db を共用 (Memopedia / Chronicle / クリップと同じ conn)。
 ``ref`` は Memory Atlas の参照書式 (``m:N`` / ``ch:N`` 等) をそのまま主キーに
 使う。時刻は必ず ``saiverse.clock.now()`` 経由で刻む (仮想クロック尊重、
 autonomous_behavior_v2.md §12)。
@@ -64,7 +64,7 @@ def resolve_desk_budget_chars() -> int:
 
 
 def _backfill_canonical_refs(conn: sqlite3.Connection) -> int:
-    """旧 prefix の ref を正典形へ寄せる (冪等)。2026-07-15 の統一グラマー吸収の移行。
+    """旧 prefix の ref を基準形 (正規形) へ寄せる (冪等)。2026-07-15 の統一グラマー統合の移行。
 
     机の ``ref`` は主キーで、開く側は正規形 (``memopedia:2``) を渡すようになった。
     旧表記 (``m:2``) の行を残すと**同じページが二枚の紙として机に並ぶ**ため、

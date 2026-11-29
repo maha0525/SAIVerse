@@ -746,7 +746,7 @@ def _keyword_excerpt(content: str, keywords: List[str]) -> str:
 # - chronicle: medium-length summaries, moderate count → decent allocation
 # - memopedia: few pages, broader summaries → minimal to avoid irrelevant fills
 # - message: variable length, already covered by Chronicle → minimal
-# - perception: 消費バッチの確定文面 (W14 §10.5 の読み口)。退場付記で digest 側は
+# - perception: 消費バッチの確定文面 (W14 §10.5 の読み口)。古い会話の圧縮 (eviction) 時の付記で digest 側は
 #   集約に落ちても、ここから全文へ到達できる → minimal
 SOURCE_ALLOCATIONS = {
     "chronicle": 3,
@@ -1120,11 +1120,11 @@ def unified_recall(
 
     if search_perceptions:
         # 消費バッチの確定文面 (W14 §10.5 の読み口)。キーワード検索のみ —
-        # バッチは埋め込みを持たない (低頻度・短文の通知が主で、退場付記後の
-        # 全文到達手段を保証するのが目的)。未消費 (perception_buffer の pending)
-        # は含めない — まだペルソナが知覚していないものを想起で先に見せない。
-        # 付記済みバッチも含める: 付記は digest への転写 (集約されうる) で、
-        # ここが全文への到達路になる。
+        # バッチは埋め込みを持たない (低頻度・短文の通知が主で、古い会話の圧縮
+        # (eviction) による付記後の全文到達手段を保証するのが目的)。未消費
+        # (perception_buffer の pending) は含めない — まだペルソナが知覚していない
+        # ものを想起で先に見せない。付記済みバッチも含める: 付記は digest への
+        # 転写 (集約されうる) で、ここが全文への到達路になる。
         # ソース id は "perception:{id}" に接頭辞化する (バッチ id は小さい整数
         # で、素のままだと参照として紛らわしい)。map キーの衝突自体は
         # (source_type, source_id) の名前空間化が防ぐ。
@@ -1134,8 +1134,8 @@ def unified_recall(
         # (docs/intent/persist_realtime_and_recall.md §4.3)。
         kw_id_sets = []
         try:
-            # 旧 DB (kind 列なし) をここで読むと「台帳なし」と同じ顔で検索が
-            # 空になる — 列の移行の一枚を先に通す。
+            # 旧 DB (kind 列なし) をここで読むと「記録テーブルなし」と同じ扱いで検索が
+            # 空になる — 列の移行処理を先に通す。
             from sai_memory.perception_buffer import ensure_perception_batch_columns
             ensure_perception_batch_columns(conn)
             for pattern in like_patterns:

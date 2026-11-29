@@ -243,7 +243,7 @@ class OllamaClient(LLMClient):
         画像そのものは送らない (``images`` 欄へ埋め込まない)。Ollama のクライアントは
         通常のユーザーの発言の画像も送っておらず、通知の画像も送らずに説明の文だけで
         届ける — 通知だけ埋め込むと、送り先の形式 (/v1 は ``images`` 欄を読まない)・
-        共通の枚数とバイトの上限・スルースの見積もりとずれる (Codex 6 巡目の裁定)。
+        共通の枚数とバイトの上限・Sluice (記憶抽出) の見積もりとずれる (Codex 6 巡目の設計決定)。
         """
         metadata = msg.get("metadata")
         notes = system_notice_media_notes(metadata, ("image",), passphrase=passphrase)

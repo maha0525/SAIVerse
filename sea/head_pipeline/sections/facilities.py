@@ -1,7 +1,7 @@
 """FacilitiesSection — 「行ける場所」の一覧を head に常駐させる。
 
 判断プロンプト (起床判断) が毎朝 tail に貼り直していた [施設一覧] の移設先
-(docs/issues/judgment_static_lists_to_head.md、まはー裁定 2026-07-29)。世界に
+(docs/issues/judgment_static_lists_to_head.md、まはーの設計決定 2026-07-29)。世界に
 どんな場所があるかは判断のたびに変わるものではないので、head に一度置いて
 凍結し、**増減・改名だけを差分通知で届ける**。
 

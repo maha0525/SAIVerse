@@ -106,7 +106,7 @@ class CoreMemorySection:
 
         # 読み取り例外はここで握らない (W6 fail-closed): DB 読み失敗を空 snapshot
         # に化けさせると「コア記憶ゼロの本人」を捏造した head で LLM が走る。
-        # 例外は pipeline.capture_all が失敗として記帳し、既存値があれば据え置き
+        # 例外は pipeline.capture_all が失敗として記録し、既存値があれば据え置き
         # (stale-but-real)、無ければ required 欠損として LLM 実行を止める。
         from sai_memory.core_memory import list_core_memories
         if db_lock is not None:

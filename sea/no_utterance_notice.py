@@ -20,7 +20,7 @@
 実行が始まった後の確認は ``sea/pulse_controller.py`` の ``_execute_unlocked`` に
 一つだけ置く。例外を出さずに終わる二つの失敗 (再試行しても応答が空だった /
 指定された Playbook が見つからなかった) は ``runtime_outcome`` を変えず
-(schedule の台帳の分類を動かさないため)、:func:`note_no_utterance_cause` で
+(schedule の記録テーブルの分類を動かさないため)、:func:`note_no_utterance_cause` で
 その実行の取り消しの札 (``CancellationToken``) に結びつけて記録する。札は
 request ごとに一枚で、Playbook の state (``_cancellation_token``) を通って LLM
 ノードまで届くので、実行を取り違えない。

@@ -168,8 +168,8 @@ def reload_models():
     """
     from saiverse.model_configs import reload_configs
 
-    # 冷えたウィンドウの見張りの指紋を捨てるのは reload_configs() の側 (モデル
-    # 定義の書き換えの入口が全部そこを通るため)。ここで重ねて呼ばない。
+    # 期限切れウィンドウの定期監視ワーカー (cold_sweep) の比較用ハッシュを捨てるのは
+    # reload_configs() の側 (モデル定義の書き換えの入口が全部そこを通るため)。ここで重ねて呼ばない。
     reapplied = reload_configs()
     choices = get_model_choices_with_display_names()
     return {
@@ -191,7 +191,7 @@ class SlotKindInfo(BaseModel):
 def get_slot_kinds():
     """コマ種別カタログの一覧 (timetable_redesign.md §5.5)。
 
-    3 層 (user_data > expansion > builtin) を畳んだ有効なカタログを、
+    3 層 (user_data > expansion > builtin) を統合した有効なカタログを、
     カタログ順 (= 時間割 enum の提示順) で返す。習慣テンプレート編集 UI の
     kind セレクトが選択肢として読む。
     """
@@ -422,7 +422,7 @@ def get_current_config(manager = Depends(get_manager)):
         "max_image_embeds_model_default": img_embeds_model_default,
     }
 
-#: モデル変更の直列化 + 世代ガード。FastAPI の同期 handler はスレッドプールで
+#: モデル変更の排他制御 (直列実行) + 世代ガード。FastAPI の同期 handler はスレッドプールで
 #: 並行実行されるため、ロック無しだと二つの set_model (全 persona の順次更新) が
 #: 交錯して manager と各 persona のモデルがばらける。世代 (client_id ごとの seq) は
 #: 同一クライアント内の選択順を保存する — abort された古い要求が遅れて到着しても
@@ -430,7 +430,7 @@ def get_current_config(manager = Depends(get_manager)):
 _MODEL_CHANGE_LOCK = threading.Lock()
 #: client_id → (最終 seq, 最終利用時刻 monotonic 秒)。
 _model_change_seqs: Dict[str, tuple[int, float]] = {}
-#: client_id 台帳の目安上限 (リロードごとに id が変わるため無限に増えないよう刈る)
+#: client_id 記録テーブルの目安上限 (リロードごとに id が変わるため無限に増えないよう刈る)
 _MODEL_CHANGE_SEQS_MAX = 64
 #: 刈ってよいのは最終利用からこの秒数を過ぎた項目だけ。遅着しうるのは abort
 #: (10 秒期限) 直後の要求だけなので 10 分は桁で余裕がある — 全消しにすると
@@ -444,7 +444,7 @@ def set_model(req: UpdateModelRequest, manager = Depends(get_manager)):
 
     ``client_id`` + ``seq`` 付きの要求は世代ガードを通す — 同じクライアントで
     既に新しい世代が適用済みなら 409 (呼び出し側は現在状態を取り直す)。省略時は
-    従来どおり無条件適用 (他の呼び出し元との互換)。適用自体はロックで直列化する。
+    従来どおり無条件適用 (他の呼び出し元との互換)。適用自体はロックで排他制御 (直列実行) する。
 
     その役割に使えないモデルの名前 (設定ファイルが無い名前と、反射判断専用の宛先) は
     400 で断り、理由を返す
@@ -919,7 +919,7 @@ def set_reflex_timeout_setting(req: ReflexTimeoutRequest):
     読む側 (``sea/auto_recall.py`` の ``get_reflex_timeout``) は呼び出しのたびに
     env を読むので、保存した次のターンから効く (再起動は要らない)。モデルごとの
     設定は置かない — これは「どのくらい待ったらフォールバックを発動させるか」の
-    パラメータで、モデル依存の需要はほぼ無い (2026-09-21 まはー裁定)。
+    パラメータで、モデル依存の需要はほぼ無い (2026-09-21 まはーの設計決定)。
 
     範囲外・数値として成り立たない値は範囲に丸めてから保存する。断らずに丸めるのは、
     ここで弾いても利用者にできることが無いため (直し方は「範囲の中の値を入れる」
@@ -1029,7 +1029,7 @@ def set_gemini_auto_cache(req: GeminiAutoCacheRequest):
 
     ``continuous`` は継続キャッシュ (高速応答モード、docs/intent/cache_lifecycle_control.md
     §3.5)。自動キャッシュが ON のときだけ効き、ユーザーの発言への返事の呼び出しで
-    キャッシュを使い回す。``continuous_ttl_seconds`` はその寿命 (120〜1200 秒に丸める)。
+    キャッシュを使い回す。``continuous_ttl_seconds`` はその有効期限 (TTL、120〜1200 秒に丸める)。
 
     後方互換: ``continuous`` / ``continuous_ttl_seconds`` を送らない古いクライアント
     (enabled / keep_seconds だけ) は、継続キャッシュの設定を**変更しない** (勝手に
@@ -1520,7 +1520,7 @@ def get_model_file(key: str):
 # 2026-09-09 に知覚の二水位を廃止した (docs/intent/
 # presented_context_reduction.md 設計 3) ので、二族をまたぐ余裕の検査
 # (整理を始める量 − 残す量 > 知覚の上限 + 余裕) は機構ごと消えた — 「会話を
-# 畳んでも減らせない大物」は Metabolism の瞬間の縮み
+# 圧縮しても減らせない大物」は Metabolism の瞬間の知覚データの短縮
 # (sai_memory/presented_reduction.py) が減らす側に回った。
 
 #: 画面に出す水位の呼び名 (エラー文用)。実装名は出さない。
@@ -1644,7 +1644,7 @@ _WATERMARK_SETTING_COLUMNS = {
     "metabolism_high_chars": "METABOLISM_HIGH_CHARS",
 }
 
-#: PUT を直列化する。読み (DB 行) → 検証 → 書き → 公開 (モジュール変数へ写す) を
+#: PUT を排他制御 (直列実行) する。読み (DB 行) → 検証 → 書き → 公開 (モジュール変数へ写す) を
 #: 一つの区間にしないと、二つの PUT が同じ土台から別々の一項目を書き、後勝ちで
 #: 片方が消える (Codex 指摘 2026-09-03)。
 _watermark_defaults_lock = threading.Lock()

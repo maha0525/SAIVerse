@@ -7,7 +7,7 @@ Playbook 起動) を持つが、**自動起動の配線は持たない** (中間
 - :func:`fire_judgment_point` — 本番共通の起動ゲート。AUTONOMY_ENABLED の
   ペルソナのみ発火し (既存の自律ゲートの流儀)、判断点 Playbook が DB に無ければ
   エラーでなく WARNING + スキップ。MetaLayer の per-persona Lock で他のメタ判断
-  (alert 即応等) と直列化する。day_open/day_close ではここでライフ (活動区間)
+  (alert 即応等) と排他制御（直列実行）する。day_open/day_close ではここでライフ (活動区間)
   の確定・終了処理も行う (life.md v0.5 §4/§6.2 — ライフはユーザー設定から
   システムが確定し、ペルソナは宣言しない)
 - :func:`handle_scheduled_judgment` — PersonaSchedule (META_PLAYBOOK=
@@ -16,9 +16,9 @@ Playbook 起動) を持つが、**自動起動の配線は持たない** (中間
   PersonaSchedule 行そのもの — **スケジュール未設定のペルソナは day_open を
   発火しない** (AI テーブルに起床・就寝カラムは存在しないため)
 - :func:`handle_conversation_end` — 会話終了 (沈黙タイマーの発火)。会話の
-  出来事を閉じる (機械の帳簿処理のみ。会話終了判断は
+  出来事を閉じる (システム側の記録処理のみ。会話終了判断は
   autonomous_behavior_v3.md §8/§13.3 で退役し、本人の声の捕獲は Metabolism の
-  スルースへ一本化された)。発火の入口は
+  Sluice (記憶抽出) へ一本化された)。発火の入口は
   ``saiverse.user_conversation.handle_conversation_timeout``
 - :func:`handle_user_utterance_conflict` — 別の活動中に届いたユーザー発話の
   仲裁 (track_retirement.md §7.4 の直結化)。on_event 判断点を流用し、
@@ -30,13 +30,13 @@ Playbook 起動) を持つが、**自動起動の配線は持たない** (中間
 - :func:`watchdog_tick` — AutonomyManager の定期 tick の縮退先 (v2 §4.2)。
   正常時は何もしない。「自律 ON・起床時間帯・今日の day_plan が無い (行が無い、
   または行はあってもコマが 0 件) or コマ予約が途絶」のときだけ day_open の
-  火入れ直し / コマ予約の再 push を行う保守的な見張り
+  再発火 / コマ予約の再 push を行う保守的な定期監視ワーカー (watchdog)
 
 時刻はすべて ``saiverse.clock.now()`` を読む (v2 §12 の不変条件)。
 
 ⚠️ **v0.3 では上記の駆動は出荷していない** — :data:`AUTONOMOUS_DRIVING_SHIPPED`
 (この下の止め具) が False の間、:func:`is_autonomy_on` は常に False を返す。
-正典は ``docs/intent/autonomous_behavior_v3.md`` §11。
+基準仕様 (正) は ``docs/intent/autonomous_behavior_v3.md`` §11。
 """
 from __future__ import annotations
 
@@ -66,13 +66,13 @@ from saiverse.judgment_points import (
 LOGGER = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# v0.3 の止め具 (2026-08-23 まはー裁定)
+# v0.3 の止め具 (2026-08-23 まはー設計決定)
 # ---------------------------------------------------------------------------
 
 #: **自律の駆動を出荷したかどうか。v0.3 では False。**
 #:
 #: v0.3 のリリース範囲は「形の層」— データと記憶の形だけで、運転 (時間割 +
-#: 判断点) は v0.4 の管轄 (正典: ``docs/intent/autonomous_behavior_v3.md`` §11)。
+#: 判断点) は v0.4 の管轄 (基準仕様 (正): ``docs/intent/autonomous_behavior_v3.md`` §11)。
 #: ところが自律の ON/OFF はペルソナごとの ``AI.AUTONOMY_ENABLED`` (既定 True)
 #: しか無く、v0.3 ではその切り替え UI を隠したので、新しいユーザーの世界は
 #: 「既定で自律 ON、OFF にする手段が無い」状態になる。「v0.3 に判断点は一つも
@@ -80,7 +80,7 @@ LOGGER = logging.getLogger(__name__)
 #:
 #: この定数が False の間、:func:`is_autonomy_on` は常に False を返し、判断点・
 #: watchdog・起動時のコマ再予約・実イベントの判断経由が発火しない。**止めない
-#: もの**: 会話、Metabolism のスルース、手帳、沈黙タイマー、実イベントと仲裁の
+#: もの**: 会話、Metabolism の Sluice (記憶抽出)、手帳、沈黙タイマー、実イベントと仲裁の
 #: 直接応答 (v0.2 と同じ経路)。ペルソナごとの ``AUTONOMY_ENABLED`` の値は DB に
 #: 残る (書き換えない)。
 #:
@@ -95,7 +95,7 @@ AUTONOMOUS_DRIVING_SHIPPED = False
 _SHIPPING_GATE_LOGGED = False
 
 #: manager に execution_ledger が無い環境 (旧テストスタブ等) への WARN を
-#: persona ごとに一度だけ出すための既知セット (台帳なし degrade は許すが黙らせない)。
+#: persona ごとに一度だけ出すための既知セット (execution_ledger (記録テーブル) なしでの degrade は許すが黙らせない)。
 _LEDGER_MISSING_WARNED: set = set()
 
 # ---------------------------------------------------------------------------
@@ -177,7 +177,7 @@ ROUTE_DIRECT_IN_CONVERSATION = "direct:in_conversation"
 ROUTE_DIRECT_JUDGMENT_UNAVAILABLE = "direct:judgment_unavailable"
 ROUTE_JUDGED_ENGAGE_NOW = "judged:engage_now"
 ROUTE_JUDGED_UNKNOWN = "judged:unknown_reaction"
-#: 判断は起動できなかったが、実行台帳の席を放棄できなかった (= 回復 tick に
+#: 判断は起動できなかったが、execution_ledger (記録テーブル) の席を放棄できなかった (= 回復 tick に
 #: 再発火されうる / 別の claimant が走らせている)。**代替経路を走らせない** —
 #: 二重応対の方が害が大きい (下の unknown_reaction と同じ判断)。
 ROUTE_NONE_INDETERMINATE = "none:judgment_indeterminate"
@@ -275,17 +275,17 @@ def playbook_available(manager: Any, playbook_name: str) -> bool:
 
 
 def _judgment_lock(manager: Any, persona_id: str):
-    """MetaLayer の per-persona Lock。判断 Pulse の直列化を共有する。
+    """MetaLayer の per-persona Lock。判断 Pulse の排他制御（直列実行）を共有する。
 
     Lock が取れない世界で無 Lock (nullcontext) に倒すと、同一ペルソナの判断
-    Pulse の直列化が黙って外れる。``manager.meta_layer`` は SAIVerseManager が
+    Pulse の排他制御（直列実行）が黙って外れる。``manager.meta_layer`` は SAIVerseManager が
     無条件に持つので、壊れていれば例外で止まる方が正しい (fail-closed)。
     """
     return manager.meta_layer._get_lock(persona_id)
 
 
 # ---------------------------------------------------------------------------
-# 実行台帳との結線 (W1 Chunk A: A2 の重複抑止 + A7 の durable queue)
+# execution_ledger (記録テーブル) との連携 (W1 Chunk A: A2 の重複抑止 + A7 の durable queue)
 # ---------------------------------------------------------------------------
 
 
@@ -339,7 +339,7 @@ def _judgment_idempotency_key(
 def _serialize_judgment_context(
     context: Optional[Dict[str, Any]],
 ) -> Optional[Dict[str, Any]]:
-    """context を JSON 化可能な形に正規化して台帳 payload に凍結する (D3)。
+    """context を JSON 化可能な形に正規化して execution_ledger (記録テーブル) の payload に保存する (D3)。
 
     dataclass (WorkSessionResult 等) は asdict、シリアライズ不能値は str() に
     落とす。回復 refire はこの dict をそのまま context として復元する
@@ -369,7 +369,7 @@ def _release_claimed_seat(
 
     放棄は prepared 限定 CAS (:func:`saiverse.judgment_points._abandon_seat`) で
     行う — 無条件 ``mark_failed`` だと、二重 claim で同じ execution_id を共有した
-    別の claimant が既に running へ進めた勝者の台帳まで failed に壊す
+    別の claimant が既に running へ進めた勝者の記録テーブル (execution_ledger) の行まで failed に壊す
     (``run_judgment_point`` 側の離脱と同じ規律。
     docs/issues/judgment_seat_contention_and_event_loss.md ②)。
 
@@ -377,7 +377,7 @@ def _release_claimed_seat(
         :data:`~saiverse.judgment_points.OUTCOME_ABORTED` = 席は残っていない
         (呼び出し側は代替経路・backoff 再試行へ進んでよい)。
         :data:`~saiverse.judgment_points.OUTCOME_INDETERMINATE` = 放棄できな
-        かった (勝者の所有 / 台帳が応答しない) — 代替経路を走らせてはいけない。
+        かった (勝者の所有 / execution_ledger が応答しない) — 代替経路を走らせてはいけない。
     """
     released = _abandon_seat(ledger, execution_id, reason)
     return OUTCOME_ABORTED if released else OUTCOME_INDETERMINATE
@@ -400,18 +400,18 @@ def fire_judgment_point(
     2. 判断点 Playbook が DB に無ければ WARNING + スキップ (エラーにしない。
        import は運用手順: ``python scripts/import_playbook.py --file
        builtin_data/playbooks/public/judgment_*.json``)
-    3. MetaLayer の per-persona Lock で直列化 (alert 即応メタ判断と同じ列)
-    4. **実行台帳の claim** (W1 Chunk A / A2): Lock 内・precondition と境界
+    3. MetaLayer の per-persona Lock で排他制御（直列実行） (alert 即応メタ判断と同じ列)
+    4. **execution_ledger (記録テーブル) の claim** (W1 Chunk A / A2): Lock 内・precondition と境界
        副作用より前に ``(judgment.{kind}, 冪等キー)`` の席を取る。既存
        running/applied/completed/unknown なら ``duplicate:<status>`` で即
        return — 境界副作用 (ライフ確定/終了) も走らない。``force=True`` は
        キーを None に落とす (debug 明示発火の口)。``resume_execution_id`` は
-       回復 refire 用 — claim せず既存 prepared 行を使う。台帳の無い manager
+       回復 refire 用 — claim せず既存 prepared 行を使う。execution_ledger (記録テーブル) の無い manager
        (旧テストスタブ) は WARN 一回で従来挙動に degrade
     5. ``precondition`` (あれば) を **Lock 取得後に** 再評価 — watchdog の
        day_open 再発火が、待っている間に済んだ本物の day_open と二重にならない。
        失敗時は claim 済みの席を放棄する (prepared 限定 CAS — 別 claimant が
-       既に走らせている running 台帳は壊さない。放棄できなければ結果の
+       既に走らせている running の記録行は壊さない。放棄できなければ結果の
        ``outcome`` が indeterminate になり、呼び出し側は代替経路を走らせない)
 
     v0.5 (life.md §3/§4/§6.2): ``kind`` が day_open / day_close のときは、
@@ -424,8 +424,8 @@ def fire_judgment_point(
       ユーザー設定 (PersonaSchedule の起床・就寝 + ``context`` 経由の
       ``daily_budget_pulses``) から今日のライフを確定する (冪等 — 既に
       確定済みなら何もしない)。節目処理は
-      :func:`saiverse.day_plan.apply_life_boundary` (start) が実行台帳の下で
-      決着させる (TTL override・tail 通知。lives[0] の ``started`` マーカーで
+      :func:`saiverse.day_plan.apply_life_boundary` (start) が execution_ledger (記録テーブル) の下で
+      確定させる (TTL override・tail 通知。lives[0] の ``started`` マーカーで
       一度きり)
     - **day_close**: その日の確定済みライフがあれば
       :func:`saiverse.day_plan.apply_life_boundary` (end) を呼ぶ (keep-alive
@@ -443,7 +443,7 @@ def fire_judgment_point(
     # 呼び出し側の契約検査は**席を取る前**に済ませる。claim の後で ValueError を
     # 出すと、その席は誰にも放棄されずに prepared のまま残り、回復 tick が
     # 同じ不正な payload で再発火しては同じ例外を繰り返す (2026-07-30 Codex
-    # 五巡目)。配線ミスは台帳に触れる前に落とす。
+    # 五巡目)。配線ミスは execution_ledger (記録テーブル) に触れる前に落とす。
     validate_judgment_context(kind, context)
 
     if not is_autonomy_on(manager, persona_id):
@@ -466,16 +466,16 @@ def fire_judgment_point(
                 "outcome": OUTCOME_ABORTED}
 
     with _judgment_lock(manager, persona_id):
-        # 排他の層構造 (2026-07-31 席競合案件・九巡目裁定): 判断の直列化は
+        # 排他の層構造 (2026-07-31 席競合案件・九巡目設計決定): 判断の排他制御（直列実行）は
         # ①この per-persona Lock (本番の判断起動は全てここを通る — 同一
         # ペルソナの claim〜境界〜実行が interleave しない) と ②runtime_marker
-        # (同一 DB の他プロセスを起動時に排除) が担う。台帳の CAS
+        # (同一 DB の他プロセスを起動時に排除) が担う。execution_ledger (記録テーブル) の CAS
         # (try_mark_running / abandon_prepared) はその下の**契約レベルの砦**
         # (直接呼び出し・将来のマルチプロセスへの防御) であって、Lock の
         # 代替ではない。ライフ境界処理が CAS より前にあるのはこの層構造の
-        # 帰結 — 境界は Lock が直列化し、かつ confirm_life_for_today の冪等
+        # 帰結 — 境界は Lock が排他制御（直列実行）し、かつ confirm_life_for_today の冪等
         # (先勝ち) と節目の永続マーカーで多重実行にも耐える。
-        # --- 実行台帳の claim (precondition・境界副作用より前、A2/D3) ---
+        # --- execution_ledger (記録テーブル) の claim (precondition・境界副作用より前、A2/D3) ---
         ledger = getattr(manager, "execution_ledger", None)
         execution_id: Optional[str] = None
         if ledger is None:
@@ -527,7 +527,7 @@ def fire_judgment_point(
                     payload=_serialize_judgment_context(context),
                 )
             except Exception:
-                # 台帳の claim が例外 (DB ロック競合・接続断等)。裸で上げると
+                # execution_ledger (記録テーブル) の claim が例外 (DB ロック競合・接続断等)。裸で上げると
                 # 呼び出し側は結末を受け取れず、代替経路の可否を判定できないまま
                 # 例外処理へ落ちる (2026-08-14 Codex 指摘)。**行が作られたかは
                 # 分からない** — 作られていれば回復 tick が prepared を拾って
@@ -605,7 +605,7 @@ def fire_judgment_point(
         elif kind == KIND_DAY_CLOSE:
             if not _apply_life_end_at_day_close(manager, persona_id):
                 # ライフ終了の節目が決着していない (Codex W3 第五陣 P2)。
-                # ここで判断を走らせて成功すると schedule と判断台帳が
+                # ここで判断を走らせて成功すると schedule と判断の記録テーブル (execution_ledger) が
                 # completed になり、同一営業日の再試行が二度と来ない —
                 # 失敗を発火結果へ伝播し、schedule 側 backoff に再試行させる。
                 # 判断行は放棄 (prepared 限定 CAS → failed、副作用ゼロ) し、
@@ -628,11 +628,11 @@ def fire_judgment_point(
             manager, persona_id, kind, context, execution_id=execution_id,
         )
 
-    # 判断点の発火回数を「別枠」で記帳する (life.md v0.5 §5.3/§8.2)。予算
+    # 判断点の発火回数を「別枠」で DB に書き込む (life.md v0.5 §5.3/§8.2)。予算
     # (used_pulses) には触れない — 判断点はペルソナが編成でコントロールできない
     # 発火 (会話がいつ終わるかはペルソナ次第ではない) であり、同じ財布に
     # 入れると構造矛盾が生じる (実機初日の教訓)。lives の無い日は no-op。
-    # ロックの外で行ってよい (メタ判断の直列化とは無関係な帳簿処理)。
+    # ロックの外で行ってよい (メタ判断の排他制御（直列実行）とは無関係な記録処理)。
     if result.get("submitted"):
         try:
             from saiverse import day_plan
@@ -699,9 +699,9 @@ def _confirm_life_at_day_open(
             persona_id, plan_date,
         )
         return True
-    # W5: 節目の適用は day_plan.apply_life_boundary が実行台帳の下で決着させる
+    # W5: 節目の適用は day_plan.apply_life_boundary が execution_ledger (記録テーブル) の下で確定させる
     # — マーカーと「（活動開始）」通知 outbox が world DB の単一 commit になり、
-    # 旧「マーク失敗の無条件 True + 即時リトライ」暫定 (W3 第六陣裁定) は撤去。
+    # 旧「マーク失敗の無条件 True + 即時リトライ」暫定 (W3 第六陣設計決定) は撤去。
     try:
         return day_plan.apply_life_boundary(
             manager, persona_id, plan_date, life, boundary="start",
@@ -726,7 +726,7 @@ def _apply_life_end_at_day_close(manager: Any, persona_id: str) -> bool:
     非冪等 (keep-alive cancel + TTL 同期 + 「（活動終了）」通知) なので、
     lives[0] の永続マーカー ``ended`` で **(persona, 営業日) につき一度**を
     保証する。W5 以降、適用の実体は
-    :func:`~saiverse.day_plan.apply_life_boundary` — 実行台帳の claim の下で
+    :func:`~saiverse.day_plan.apply_life_boundary` — execution_ledger (記録テーブル) の claim の下で
     マーカーと通知 outbox を world DB の単一 commit で確定し (旧「適用〜
     マーク間 crash の at-least-once 窓」の解消)、配送は outbox_id 冪等。
     fast-path ガードをこの関数に置くのは、schedule 再試行・watchdog・手動
@@ -737,7 +737,7 @@ def _apply_life_end_at_day_close(manager: Any, persona_id: str) -> bool:
         適用済みマーカーあり / lives の無い日)。False = 今回の適用が失敗 —
         呼び出し元 (:func:`fire_judgment_point` の day_close 分岐) は**判断を
         走らせずに** ``submitted=False`` で戻ること。判断が成功してしまうと
-        schedule と判断台帳が completed になり同一営業日の再試行が二度と来ず、
+        schedule と判断の記録テーブル (execution_ledger) が completed になり同一営業日の再試行が二度と来ず、
         失敗した節目 (活動終了通知等) が永久に欠落する — 「再試行が回復する」
         は、失敗をここで発火結果まで伝播させて初めて成立する。
     """
@@ -754,7 +754,7 @@ def _apply_life_end_at_day_close(manager: Any, persona_id: str) -> bool:
             persona_id, plan_date,
         )
         return True
-    # W5: 節目の適用は day_plan.apply_life_boundary が実行台帳の下で決着させる
+    # W5: 節目の適用は day_plan.apply_life_boundary が execution_ledger (記録テーブル) の下で確定させる
     # — マーカーと「（活動終了）」通知 outbox が world DB の単一 commit になり、
     # W3 第六陣 P2 の恒久解 (at-least-once 窓とマーク失敗の無条件 True の撤去)。
     # False は従来どおり呼び出し元 (day_close 分岐) が判断を打ち切って
@@ -838,7 +838,7 @@ def handle_scheduled_judgment(
 
 
 # ---------------------------------------------------------------------------
-# 会話終了 (沈黙タイマーの発火) の帳簿処理
+# 会話終了 (沈黙タイマーの発火) の記録処理
 # 発火の入口は saiverse.user_conversation.handle_conversation_timeout。
 # ---------------------------------------------------------------------------
 
@@ -847,23 +847,23 @@ def handle_conversation_end(
     manager: Any, persona_id: str,
     *, expected_conversation_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """対ユーザー会話の終了処理: 会話状態を落とす (機械の帳簿処理のみ)。
+    """対ユーザー会話の終了処理: 会話状態を落とす (システム側の記録処理のみ)。
 
-    会話終了判断 (post_conversation) は 2026-08-16 の裁定で退役した
+    会話終了判断 (post_conversation) は 2026-08-16 の設計決定で退役した
     (autonomous_behavior_v3.md §8 / §13.3)。会話に切れ目は定義できず、
     「30 分沈黙 = 会話の終わり」という恣意的な仮定の上に立つ席だったため。
-    本人の声の捕獲 (約束・やりたいこと・コア記憶) は Metabolism のスルースの
-    一手へ一本化され、ここに残るのは待ちを閉じる帳簿処理だけになった。
+    本人の声の捕獲 (約束・やりたいこと・コア記憶) は Metabolism の Sluice (記憶抽出) の
+    一手へ一本化され、ここに残るのは待ちを閉じる記録処理だけになった。
 
     器は 2026-08-22 (束 6c) に「出来事の行を閉じる」から「メモリ内の会話状態を
     落とす」へ変わった (v3 §7)。条件付き解除の意味論はそのまま持ち越している。
-    終わりを記録に残さないのは 2026-08-23 の裁定 (会話に区切りは保存しない =
+    終わりを記録に残さないのは 2026-08-23 の設計決定 (会話に区切りは保存しない =
     episode.md の不変条件)。
 
     **全体を会話ロック (``user_conversation.conversation_lock``) の中で行う**
     (2026-08-22 指摘 1)。二手 (状態を落とす → 予約の解除) の途中で新しい会話が
     開くと、後片付けがその会話の予約を消す並びが残るため、
-    会話の開始と同じロックで直列化する。ロックが会話開始側の Pulse を含まない
+    会話の開始と同じロックで排他制御（直列実行）する。ロックが会話開始側の Pulse を含まない
     のは意図的で、詳細は ``user_conversation`` の「会話の開始と終了の排他」節。
 
     Args:
@@ -939,10 +939,10 @@ def _extract_reaction(result: Dict[str, Any]) -> Optional[str]:
 
 
 def _reaction_from_ledger(manager: Any, execution_id: Optional[str]) -> Optional[str]:
-    """callback で reaction が読めなかったときのフォールバック: 台帳 RESULT_JSON。
+    """callback で reaction が読めなかったときのフォールバック: execution_ledger (記録テーブル) の RESULT_JSON。
 
     D6 の RESULT_JSON 標準 (on_event は ``reaction`` を含む) を読む口。
-    NOTE: finalize の台帳化 (W1 Chunk B) までは RESULT_JSON は常に None なので、
+    NOTE: finalize の DB 記録化 (W1 Chunk B) までは RESULT_JSON は常に None なので、
     実際に値が返るのは Chunk B 以降 — ここは分岐だけ先に用意しておく。
     """
     if not execution_id:
@@ -993,7 +993,7 @@ def handle_external_event(
       選んだときだけ従来の応対 Pulse を起動する。insert_slot / note_only /
       ignore は finalize が適用済みなので応対は起動しない
     - 判断が LLM へ渡る前に止まった / 副作用ゼロ確定で失敗した (Playbook
-      未 import・関所閉鎖・LLM エラー等) 場合はイベントを落とさないよう従来経路へ
+      未 import・チェックポイント (gate) 閉鎖・LLM エラー等) 場合はイベントを落とさないよう従来経路へ
       フォールバックする。判定は :func:`~saiverse.judgment_points.
       direct_fallback_allowed` (結末の無い結果は拒否側に倒す)
     - 判断が走った後、成功の証跡なく戻った場合は応対を起動しない — finalize が
@@ -1025,9 +1025,9 @@ def handle_external_event(
     context: Dict[str, Any] = {"event_text": event_text, "is_alert": is_alert}
     if dispatch_envelope:
         # 応対の材料 (user_input / meta_playbook / args / event_type) を判断の
-        # 台帳 payload に凍結する。LLM に渡る judgment_context には入らない
+        # execution_ledger (DB 記録) の payload に凍結する。LLM に渡る judgment_context には入らない
         # (build_judgment_args の on_event は選別したキーだけ組む) — 回復 tick の
-        # 回収が engage_now の応対を初回と同じ入力で再構成するためだけの同乗
+        # 回収処理で engage_now の応対を初回と同じ入力で再構成するためだけに同梱する
         context["dispatch_envelope"] = dispatch_envelope
     result = fire_judgment_point(manager, persona_id, KIND_ON_EVENT, context)
     if not result.get("submitted"):
@@ -1061,7 +1061,7 @@ def handle_external_event(
 
     reaction = _extract_reaction(result)
     if reaction is None:
-        # callback 消失時のフォールバック (D6): 台帳 RESULT_JSON から読む
+        # callback 消失時のフォールバック (D6): execution_ledger (DB 記録) の RESULT_JSON から読む
         reaction = _reaction_from_ledger(manager, result.get("execution_id"))
     if reaction == "engage_now":
         LOGGER.info(
@@ -1104,7 +1104,7 @@ def handle_user_utterance_conflict(
 
     - **自律 OFF のペルソナ**: 判断を経ず直接 ``engage()`` (常に応答)
     - **判断が LLM へ渡る前に止まった / 副作用ゼロ確定で失敗した**
-      (Playbook 未 import・関所閉鎖・LLM エラー等): 直接 ``engage()``。
+      (Playbook 未 import・チェックポイント (gate) 閉鎖・LLM エラー等): 直接 ``engage()``。
       ユーザーの呼びかけを機構の不備で黙殺する方が害が大きい
     - **判断は走ったが成功の証跡なく戻った** (ran): 応答しない。finalize が
       note_only 等を適用済みかもしれず、応答すると決定を上書きする
@@ -1120,11 +1120,11 @@ def handle_user_utterance_conflict(
         engage: 会話を開始する closure
             (``saiverse.user_conversation.start_conversation``)。
         user_id: 応対先のユーザー。``engage`` が閉じ込んでいるのと同じ相手を
-            **台帳 payload にも凍結する** — 判断が席を残したまま落ちて回復 tick が
+            **execution_ledger (DB 記録) の payload にも凍結する** — 判断が席を残したまま落ちて回復 tick が
             後から engage_now を出したとき、回収側はこのユーザー相手の会話を
             開いて応対する。凍結が無いと回収側は応対先を知らず、ユーザーの発話を
             「外部イベント通知」の形で流し込むしかない (会話の出来事も開かない =
-            帳簿の乖離。2026-08-14 Codex 指摘 F4)。
+            DB 記録の乖離。2026-08-14 Codex 指摘 F4)。
 
     Returns:
         経路ラベル (``direct:*`` / ``judged:*`` / ``none:*``)。ログ・テスト用。
@@ -1138,8 +1138,8 @@ def handle_user_utterance_conflict(
         "is_alert": False,
         # 回収側が「これは外部イベントではなくユーザー発話の仲裁」と判るための
         # 種別と応対先。LLM へ渡る judgment_context には入らない
-        # (build_judgment_args の on_event は選別したキーだけ組む) — 台帳 payload
-        # に凍結して回復経路が読むためだけの同乗。
+        # (build_judgment_args の on_event は選別したキーだけ組む) — execution_ledger (DB 記録) の
+        # payload に凍結して回復経路で読むためだけに同梱する。
         "utterance_conflict": True,
         "conversation_user_id": user_id,
     }
@@ -1195,7 +1195,7 @@ def handle_user_utterance_conflict(
 
 #: 回収応対の結末。再試行してよいのは SAFE_FAILURE (副作用ゼロ確定) だけ —
 #: UNKNOWN (LLM が動いたか不明) を再試行すると、発話・記憶更新まで進んだ応対を
-#: もう一度走らせて二重応対になる (Codex 六巡目 high1。台帳の unknown =
+#: もう一度走らせて二重応対になる (Codex 六巡目 high1。execution_ledger (DB 記録) の unknown =
 #: 自動再実行禁止と同じ規律)。UNROUTABLE は応対先が決まらない状態で、待っても
 #: 直らない (再試行しても同じ) — ERROR で残して打ち切る。
 RECOVERED_DISPATCH_OK = "dispatched"
@@ -1253,8 +1253,8 @@ def _engage_recovered_user_conversation(
 
     応対は初回と同じ入口 —— :func:`saiverse.user_conversation.start_conversation`
     が会話の出来事を開き、main_line Pulse を起動し、沈黙タイマーを張る。初回発火
-    (``handle_user_utterance_conflict`` の ``engage`` callback) と同じ手を通すので
-    帳簿が一致する。
+    (``handle_user_utterance_conflict`` の ``engage`` callback) と同じ経路を通すので
+    DB 記録が一致する。
 
     外部イベント用の再構成 (:func:`_dispatch_recovered_event_response`) をここで
     使ってはいけない —— ユーザーの発話が ``[外部イベント通知]`` のシステム通知として
@@ -1301,11 +1301,11 @@ def _dispatch_recovered_response(
     context: Dict[str, Any],
     failure: Optional[Dict[str, Any]] = None,
 ) -> str:
-    """回収経路の応対 —— 台帳 payload に凍結された**種別**で入口を選ぶ。
+    """回収経路の応対 —— execution_ledger (DB 記録) の payload に凍結された**種別**で入口を選ぶ。
 
     ユーザー発話の仲裁は会話の開始、それ以外の外部イベントは応対 Pulse の
     再構成。初回発火と同じ入口を通すのが原則で、種別を落として一律に外部
-    イベント形へ流すと帳簿が食い違う (F4)。
+    イベント形へ流すと DB 記録が食い違う (F4)。
 
     ``failure``: 外部イベントの応対が副作用ゼロで起動できなかったとき、その理由を
     書き込む器 (:func:`_dispatch_recovered_event_response`)。やり直しが尽きたときの
@@ -1327,7 +1327,7 @@ def _dispatch_recovered_event_response(
     """回収経路で engage_now と判断されたイベントの応対 Pulse を再構成して起動する。
 
     初回発火の応対経路 (inject_persona_event の ``_dispatch_direct`` closure) は
-    回収側に存在しない。台帳 payload に凍結された ``dispatch_envelope``
+    回収側に存在しない。execution_ledger (DB 記録) の payload に凍結された ``dispatch_envelope``
     (組み立て済みの user_input / meta_playbook / args / event_type) をそのまま
     再送する — 初回とまったく同じ入力で応対が走る。envelope の無い古い payload
     (この機構の導入前の行) だけ、``event_text`` から同じ形の
@@ -1341,12 +1341,12 @@ def _dispatch_recovered_event_response(
         :data:`RECOVERED_DISPATCH_OK` = 応対が完走した / queue に受付されて
         消えない。:data:`RECOVERED_DISPATCH_SAFE_FAILURE` = 副作用ゼロ確定で
         起動できなかった (dispatcher / persona / 現在地 / pulse_controller の
-        不在、Beat 関所閉鎖、受付前の例外) — 再試行してよい。
+        不在、Beat チェックポイント (gate) 閉鎖、受付前の例外) — 再試行してよい。
         :data:`RECOVERED_DISPATCH_UNKNOWN` = 実行中の例外で LLM が動いたか
         不明 — 再試行してはいけない。
 
     副作用ゼロの失敗のうち、やり直しが尽きたら知らせるもの (ペルソナが居ない・
-    現在地が無い・関所閉鎖・最終防衛ライン未達) は、理由を ``failure`` に書く
+    現在地が無い・チェックポイント (gate) 閉鎖・最終防衛ライン未達) は、理由を ``failure`` に書く
     (``{"cause": ..., "building_id": ...}`` — 毎回上書き。最後の失敗が残る)。
     """
     from saiverse.schedule_manager import (
@@ -1426,7 +1426,7 @@ def _dispatch_recovered_event_response(
 
 
 #: 回収応対 (engage_now) の submit が明示失敗したときの in-process 再試行。
-#: 判断台帳は既に終端しているため prepared 回収では拾えない — 凍結 envelope を
+#: 判断の execution_ledger (DB 記録) は既に終端しているため prepared 回収では拾えない — 凍結 envelope を
 #: 抱えた揮発予約で再試行する (crash を跨ぐ永続化は C 案スコープの既知の限界)。
 RECOVERED_RESPONSE_RETRY_BACKOFF_SECONDS = 120.0
 RECOVERED_RESPONSE_MAX_ATTEMPTS = 3
@@ -1450,7 +1450,7 @@ def _report_recovered_response_given_up(
     docs/intent/no_utterance_error_notice.md の問い 1・問い 3 (スケジュールの
     ``ScheduleManager._report_given_up`` と同じ分け方):
 
-    - 関所閉鎖 / 最終防衛ライン未達 — 最後に試した部屋の記録へ
+    - チェックポイント (Beat gate) 閉鎖 / 最終防衛ライン未達 — 最後に試した部屋の記録へ
       「(エラーにより、…は発言できませんでした)」を一行置く。
     - ペルソナが居ない / 現在地が無い — 画面右下の閉じるまで残る知らせ。
 
@@ -1544,9 +1544,9 @@ def _schedule_recovered_response_retry(
     attempt: int,
     failure: Optional[Dict[str, Any]] = None,
 ) -> None:
-    """回収応対の明示失敗 (dispatcher 不在 / 関所閉鎖 / submit 例外) を再試行する。
+    """回収応対の明示失敗 (dispatcher 不在 / チェックポイント (Beat gate) 閉鎖 / submit 例外) を再試行する。
 
-    判断は completed 済みで台帳側の再試行装置が無いので、EventScheduler の揮発
+    判断は completed 済みで execution_ledger (DB 記録) 側の再試行装置が無いので、EventScheduler の揮発
     予約で bounded backoff を回す。上限で ERROR (イベント応対の消失を黙らせない)
     と、最後の失敗の理由に応じた知らせ (:func:`_report_recovered_response_given_up`)。
 
@@ -1616,7 +1616,7 @@ def _dispatch_recovered_response_with_retry(
 ) -> str:
     """回収の応対を 1 回起動し、副作用ゼロ確定の失敗だけ bounded backoff へ回す。
 
-    判断台帳は既に終端しているため prepared 回収では拾えない — 揮発予約の
+    判断の execution_ledger (DB 記録) は既に終端しているため prepared 回収では拾えない — 揮発予約の
     再試行がこの応対の唯一の救済路 (Codex 五巡目 high3)。unknown (実行中の例外)
     と unroutable (応対先が決まらない) は再試行しない。
     """
@@ -1651,7 +1651,7 @@ def refire_judgment_from_recovery(
     (engage_now しか選べない) では「回収成功に見えて通知への応答が必ず欠落する」
     (docs/issues/judgment_seat_contention_and_event_loss.md ③、Codex 三巡目)。
     reaction が読めなかった場合は応対を起動しない (handle_external_event の
-    unknown_reaction と同じ裁定 — 二重応対の方が害が大きい)。
+    unknown_reaction と同じ設計決定 — 二重応対の方が害が大きい)。
 
     応対の入口は payload に凍結された種別で選ぶ (:func:`_dispatch_recovered_response`)
     — ユーザー発話の仲裁は会話 Track の activate、外部イベントは応対 Pulse の
@@ -1667,7 +1667,7 @@ def refire_judgment_from_recovery(
         # 通常入口 (handle_external_event / handle_user_utterance_conflict) は
         # 「LLM へ渡る前に止まった / 副作用ゼロ確定で失敗した」を代替応対へ落とす。
         # 回収入口だけ無条件に return すると、同じ失敗でイベントが消える —
-        # しかも runtime exception で台帳が終端した行は prepared 回収にも戻らない
+        # しかも runtime exception で execution_ledger (DB 記録) が終端した行は prepared 回収にも戻らない
         # ので、そこで永久に失われる (2026-08-14 Codex 指摘)。判定は通常入口と
         # 同じ direct_fallback_allowed を使う (結末の無い結果は拒否側)。
         if direct_fallback_allowed(result):

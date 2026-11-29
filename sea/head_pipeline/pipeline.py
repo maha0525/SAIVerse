@@ -85,24 +85,24 @@ class HeadPipeline:
         self._store = store  # None なら永続化なし (Phase 1 テスト / startup 前用)
         self._states: dict[tuple[str, str], _LineState] = {}
         self._lock = threading.RLock()
-        # (persona, model) ごとの store 保存の直列化ロック。B (last_notified) を
+        # (persona, model) ごとの store 保存の排他制御（直列実行）ロック。B (last_notified) を
         # 含む保存は必ずこのロック内で「保存時点の最新 in-memory B」を読み直して
         # から書く — 古い B のコピーを抱えた保存が遅れて着地して、並行配送が
         # 進めた durable B を巻き戻すのを封鎖する (Codex 2026-08-17 medium)。
         # ロック順序は 保存ロック → self._lock の一方向のみ (逆順で取らない)。
         self._persist_locks: dict[tuple[str, str], threading.Lock] = {}
         # ペルソナごとの通知ロック (:meth:`notify_lock_for`)。「差分を検出 →
-        # 台帳 (outbox) に積む → B を進める」を一続きにし、同じ古い B から
+        # execution_ledger (outbox) に積む → B を進める」を一続きにし、同じ古い B から
         # 二つの処理が同じ変化を見つけて二回積むのを防ぐ
         # (docs/issues/head_diff_notification_duplicate_delivery.md ケース 1)。
         # 単位がモデルでなくペルソナなのは、advance_last_notified がそのペルソナ
         # の全モデル行の B を進めるため。
-        # 全体のロック順序は 台帳の配送ロック (ExecutionLedger._delivery_lock)
+        # 全体のロック順序は execution_ledger の配送ロック (ExecutionLedger._delivery_lock)
         # → 通知ロック → 保存ロック → self._lock の一方向のみ。通知ロックを
         # 握ったまま配送ロックを取ってはならない (配送はロックを離してから)。
         # load_from_store も通知ロックを取る (B を進める途中で古い組が DB から
         # 読み込まれるのを防ぐ — 同 issue ケース 4)。capture_all も撮影から
-        # 保存までを通知ロックの内側で行う (撮り直しと B の前進を並べる +
+        # 保存までを通知ロックの内側で行う (head の再取得と B の前進を順序付ける +
         # メモリに組が無いときの DB からの読み込み — 同 issue ケース 5)。
         # 通知ロックを握ったまま load_from_store / capture_all を呼ぶのは同じ
         # スレッドの再入 (RLock) なので可。pipeline のロック (self._lock) や
@@ -128,9 +128,9 @@ class HeadPipeline:
 
         Metabolism 発火時 / anchor TTL 切れ / 初回 / snapshot 不在時に呼ぶ。
 
-        不変条件 (2026-08-17 まはー裁定): **B (last_notified) は配送
+        不変条件 (2026-08-17 まはーの設計決定): **B (last_notified) は配送
         (flush_diffs の前進 / advance_last_notified) だけが進める。** capture_all
-        は A (snapshot) を作り直すだけで、既存の B には触らない。撮り直しの
+        は A (snapshot) を作り直すだけで、既存の B には触らない。再取得の
         ついでに B を「今の状態」へ揃えると、前回の配送以降に起きた変化
         (入退室等) が通知されないまま既読化される — TTL 切れ経由でエリスの
         入退室通知が 1 ヶ月間全滅していた実バグの根。例外は「B が無い Section」
@@ -138,15 +138,15 @@ class HeadPipeline:
         「増えた」と通知するスパムの防止。capture_for_event / recapture_missing
         の復帰時規約と同じ)。
 
-        **部分失敗は例外にならない** — 撮り直せなかった Section は古い値の据え置き
-        か欠損になり、戻り値の snapshot だけからは「全部描き直せた」と区別が
-        つかない。撮り直せなかった名前は state に記帳して
-        :meth:`sections_not_freshly_captured` から読めるようにする (提示の縮みが
-        「その Section の通知を下ろしてよいか」の判定に使う)。
+        **部分失敗は例外にならない** — 再取得できなかった Section は古い値の据え置き
+        か欠損になり、戻り値の snapshot だけからは「すべて head を再生成できた」と区別が
+        つかない。再取得できなかった名前は state に記録して
+        :meth:`sections_not_freshly_captured` から読めるようにする (通知の除外判定
+        reduce_presentation で「その Section の通知を除外してよいか」の判定に使う)。
 
         **メモリに組が無いときは、撮る前に DB の行を読み込む**
         (:meth:`load_from_store`、docs/issues/head_diff_notification_duplicate_delivery.md
-        ケース 5)。再起動後、ensure_snapshot の読み込みより先に撮り直しが来る
+        ケース 5)。再起動後、ensure_snapshot の読み込みより先に head の再取得が走る
         経路 (dispatch_event のスペル切り替え・Metabolism・入室) がある。読まずに
         「B の無い初回」として B = 新 A で初期化すると、DB に残っていた未配送の
         変化の B を撮ったばかりの値で上書きし、その変化は以後の差分検知で
@@ -161,7 +161,7 @@ class HeadPipeline:
         (:meth:`notify_lock_for`) の内側で行う**。理由は二つ:
 
         - B を進める処理 (integration の差分検知 / notify の内容型通知 —
-          どちらも通知ロックの内側) と撮り直しを並べる。並べないと、
+          どちらも通知ロックの内側) と head の再取得を順序付ける。順序付けないと、
           :meth:`advance_last_notified_many` が「メモリ上の組」を確定した後・
           DB の他の行を進める前に、まだどこにも記録の無いモデルの組が撮られて
           保存され、その新しい行の B が DB 側の前進で撮影より古い値に上書き
@@ -249,7 +249,7 @@ class HeadPipeline:
             # 再起動後の組は冒頭で DB から読み込んだものが prev になるので、DB に
             # 残っていた未配送の変化の B もここで持ち越される (ケース 5)。
             # capture 失敗で A の key が省かれた Section の B も落とさない — B は
-            # 「どこまで届けたか」の独立した台帳で、A の欠損に巻き込むと復旧後の
+            # 「どこまで届けたか」の独立した記録で、A の欠損に巻き込むと復旧後の
             # flush が故障期間中の差分を届けられない (Codex 2026-08-17)。capture
             # 失敗で古い A を再利用した Section の据え置きも同じ持ち越しに含まれる
             # — B を古い A へ巻き戻すと「もう届けた変化」を再通知してしまう
@@ -426,7 +426,7 @@ class HeadPipeline:
     ) -> tuple[LineHeadSnapshot, dict[str, object]]:
         """:meth:`capture_for_event` の本体 (``self._lock`` を握って呼ぶ)。
 
-        ``sections`` を撮り直して ``state`` に新しい snapshot を公開し、
+        ``sections`` を再取得して ``state`` に新しい snapshot を公開し、
         ``(新しい snapshot, 保存用の B のコピー)`` を返す。保存は呼び出し側が
         ロックを離してから行う。
         """
@@ -473,7 +473,7 @@ class HeadPipeline:
         )
         state.snapshot = new_snapshot
         # 触った Section だけ更新する (他は据え置き) — この経路は一部の
-        # Section の最新化であって、全体を撮り直したわけではない。
+        # Section の最新化であって、全体を再取得したわけではない。
         state.stale_sections = (state.stale_sections - fresh) | stale
         return new_snapshot, dict(state.last_notified_sections)
 
@@ -746,7 +746,7 @@ class HeadPipeline:
         一回の配送で複数の Section を届けても、DB 処理は Section 数に比例させない:
         メモリ上の更新は ``self._lock`` 一回、メモリ上の組の保存は組ごとに一回、
         DB にだけある組は store の呼び出し一回。入室の配送ハンドラからの呼び出しは
-        台帳のプロセス全体の配送ロックを握っている最中なので、ここが Section ごとに
+        execution_ledger のプロセス全体の配送ロックを握っている最中なので、ここが Section ごとに
         DB を往復すると他ペルソナの配送まで止まる。
 
         head 操作の内容型通知 (§6-4) / outbox 化された diff 通知 (S3) の
@@ -874,10 +874,10 @@ class HeadPipeline:
         self, persona_id: str, model_key: str,
         names: Optional[Iterable[str]] = None,
     ) -> set[str]:
-        """``names`` のうち、いまの snapshot に**撮り直した値が載っていない**名前。
+        """``names`` のうち、いまの snapshot に**再取得した値が載っていない**名前。
 
         capture の失敗は例外にならない (:meth:`capture_all`) ので、dispatch の
-        戻り値だけでは「head を今の状態へ描き直せた」と言えない。撮り直せなかった
+        戻り値だけでは「head を今の状態へ再生成できた」と言えない。再取得できなかった
         Section は次の二つのどちらかの姿で残る — どちらもここが拾う:
 
         - **古い値の据え置き** (stale-but-real)。snapshot には値が載っているので
@@ -888,10 +888,10 @@ class HeadPipeline:
         ``names`` 省略時は登録されている全 Section。``names`` を渡した場合も
         **registry が知らない名前は答えに含めない** — 登録されていない Section は
         head にも載らず通知も出さないので、その名前で判定を止めても守るものが無い
-        (縮みが別の理由で永久に止まる方が害が大きい)。
+        (reduce_presentation による通知除外が別の理由で永久に止まる方が害が大きい)。
 
         state がまだ無い (一度も capture していない) ときは、対象の名前を全部返す
-        — 「撮っていない」は「撮り直せた」ではない。
+        — 「撮っていない」は「再取得できた」ではない。
         """
         registered = {s.name for s in self._registry.all_sections()}
         targets = registered if names is None else (set(names) & registered)
@@ -980,9 +980,9 @@ class HeadPipeline:
                     last_backstop_check=time.time(),
                     # store から来た snapshot は定義上 durable (= その版は保存確認済み)
                     persisted_version=stored.snapshot.snapshot_version,
-                    # 復元は capture ではない — この state の全 Section は「今回撮り
-                    # 直したもの」ではないので、撮り直しを要求する側 (提示の縮み) には
-                    # 全部 stale として見せる。次の capture_all が撮り直せば解ける。
+                    # 復元は capture ではない — この state の全 Section は「今回再取得
+                    # したもの」ではないので、再取得を要求する側 (reduce_presentation) には
+                    # 全部 stale として見せる。次の capture_all が再取得すれば解消する。
                     stale_sections=frozenset(
                         s.name for s in self._registry.all_sections()
                     ),
@@ -1007,7 +1007,7 @@ class HeadPipeline:
         store 未設定 / state 不在 / 保存確認済みなら True。
 
         不変条件は **単調性** — 「durable な版 >= 描画する版」であって版の厳密
-        一致ではない (Codex 五巡の指摘に対する裁定, 2026-07-21)。pin した版が
+        一致ではない (Codex 五巡目の指摘に対する設計決定, 2026-07-21)。pin した版が
         未保存でも、並行 capture のより新しい版が durable なら restart は前進
         方向にしか動かず、監査 S6 の害 (旧 head への黙った巻き戻り) は起きない。
         厳密一致を要求すると並行 capture のたびに正当な Pulse が止まる。
@@ -1040,7 +1040,7 @@ class HeadPipeline:
             return state.persisted_version >= target
 
     def _persist_lock_for(self, persona_id: str, model_key: str) -> threading.Lock:
-        """(persona, model) の保存直列化ロックを取得 (無ければ作る)。"""
+        """(persona, model) の保存の排他制御ロックを取得 (無ければ作る)。"""
         with self._lock:
             key = (persona_id, model_key)
             lock = self._persist_locks.get(key)
@@ -1053,18 +1053,18 @@ class HeadPipeline:
         """ペルソナの通知ロックを取得 (無ければ作る)。
 
         変化の知らせを出す処理 (integration の差分検知 / notify の内容型通知) は、
-        「検出 (または撮影) → 台帳に積む → :meth:`advance_last_notified_many`」を
+        「検出 (または撮影) → execution_ledger に積む → :meth:`advance_last_notified_many`」を
         このロックの内側で行う。後から来た処理は前の処理が B を進め終えてから
         比べるので、同じ変化を二度積まない。:meth:`load_from_store` も DB からの
         読み込みをこのロックの内側で行う (B を進める途中の組を読み込まない)。
-        :meth:`capture_all` も撮影から保存までをこのロックの内側で行う (撮り直しと
-        B の前進を並べ、メモリに組が無いときは DB から読み込んでから撮る —
+        :meth:`capture_all` も撮影から保存までをこのロックの内側で行う (head の再取得と
+        B の前進を順序付け、メモリに組が無いときは DB から読み込んでから撮る —
         docs/issues/head_diff_notification_duplicate_delivery.md ケース 5)。
 
         ロック順序 (``__init__`` のコメント): 配送ロック → 通知ロック → 保存ロック
         → ``self._lock``。**pipeline のロック (``self._lock``) や保存ロックを
         握ったまま capture_all / load_from_store を呼んではならない** (内側の
-        ロックから外側のこのロックを取る逆順になる)。**このロックを握ったまま台帳の配送
+        ロックから外側のこのロックを取る逆順になる)。**このロックを握ったまま execution_ledger の配送
         (``flush_pending_for_persona`` / ``mark_applied(deliver=True)``) に
         入ってはならない** — 配送ロックを握った移動の配送ハンドラが、別ペルソナの
         検知でこのロックを取りに来るので、逆順で取るとデッドロックする。
@@ -1099,16 +1099,16 @@ class HeadPipeline:
         snapshot: LineHeadSnapshot,
         last_notified_sections: dict[str, object],
     ) -> bool:
-        """store.save を試み、成功なら「保存した版」を persisted_version に記帳する。
+        """store.save を試み、成功なら「保存した版」を persisted_version に記録する。
 
-        記帳は「保存した snapshot オブジェクトが現行 state の snapshot と同一
+        記録は「保存した snapshot オブジェクトが現行 state の snapshot と同一
         (is)」のときだけ行う: 版番号の一致では足りない — 並行 capture_all が
         同版番号の別内容 snapshot を作った場合に、旧オブジェクトの保存成功が
         現行 (未保存) を保存済みに見せかける (Codex 三巡 P1)。同一でなければ
-        記帳しない = 現行版は未確認のまま残り、ensure_persisted が現行を
+        記録しない = 現行版は未確認のまま残り、ensure_persisted が現行を
         保存し直す。失敗は何も進めない。
 
-        B (last_notified) は引数のコピーではなく、保存直列化ロック内で読み直した
+        B (last_notified) は引数のコピーではなく、保存の排他制御ロック内で読み直した
         最新 in-memory 値を書く (:meth:`_latest_notified_copy` — 古いコピーの
         遅延着地による durable B の巻き戻し封鎖)。
 

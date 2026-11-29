@@ -157,7 +157,7 @@ class AvailablePlaybooksSection:
         old_names = {e.name for e in old.entries}
         new_names = {e.name for e in new.entries}
         labels: list[NotificationLabel] = []
-        # 一度の差分検知で出た同種の変化は一つの出来事として 1 ラベルに束ねる
+        # 一度の差分検知で出た同種の変化は一つの出来事として 1 ラベルにまとめる
         # (2026-09-07、docs/issues/perception_state_pushed_at_event_time.md。
         # spell_list と同型 — ラベルごとに [システム通知] の見出しが付く)。
         added = sorted(new_names - old_names)

@@ -132,7 +132,7 @@ _COMPAT_VIEW_SQL = f"""
 def _compat_view_is_current(conn: sqlite3.Connection) -> bool:
     """互換 VIEW ``arasuji_entries`` が現行定義 (_COMPAT_VIEW_SQL) と一致するか。
 
-    sqlite_master.sql は CREATE 文の原文を保持するので、空白を畳んだうえでの
+    sqlite_master.sql は CREATE 文の原文を保持するので、空白を正規化したうえでの
     文字列一致で「同じ定義か」を判定できる。旧デプロイの定義や VIEW 不在は
     False (= 作り直しが必要)。
     """
@@ -501,7 +501,7 @@ def create_entry(
                         coverage_chars / episode_refs — W4 D4)。標準キーと
                         衝突した場合は標準キーが勝つ。
         commit: False で呼び出し側のトランザクションに参加する (チャンク
-                単位 tx / 親子束ね tx — W4 D4/D6)。
+                単位 tx / 親子統合 (consolidation) tx — W4 D4/D6)。
     """
     from sai_memory.memopedia.storage import create_page
 
@@ -658,8 +658,9 @@ def mark_consolidated(
 ) -> None:
     """Mark entries as consolidated into a parent entry.
 
-    ``commit=False`` は親 INSERT と子 UPDATE を単一トランザクションに束ねる
-    列のあふれ束ね (W4 D6 — M2-a の解) 用。呼び出し側が commit/rollback する。
+    ``commit=False`` は親 INSERT と子 UPDATE を単一トランザクションにまとめる
+    上位要約への統合 (band overflow による consolidation、W4 D6 — M2-a の解) 用。
+    呼び出し側が commit/rollback する。
     """
     if not entry_ids:
         return
@@ -790,7 +791,7 @@ def delete_entry(conn: sqlite3.Connection, entry_id: str) -> bool:
     # 想起用タグの辺も同一 tx で落とす (recall_edges.delete_chunk_page_edges)。
     from sai_memory.memory.recall_edges import delete_chunk_page_edges
     delete_chunk_page_edges(conn, [entry_id])
-    # あらすじ埋め込みの道連れ削除 (2026-08-31 裁定 — 孤児埋め込みが unified
+    # あらすじ埋め込みの連動削除 (2026-08-31 設計決定 — 孤児埋め込みが unified
     # recall の想起に出る。従来は persona_chronicle_cleanup.py だけが手で消して
     # いたのを、削除経路の本則にする)。
     _delete_arasuji_embeddings(conn, [entry_id])
@@ -800,15 +801,15 @@ def delete_entry(conn: sqlite3.Connection, entry_id: str) -> bool:
     )
     conn.commit()
 
-    # 親を持つエントリの削除は、親の帳簿 (source_ids / span / counts) を現況の
-    # 子から引き直す (Codex 五巡 H1 — 死んだ子 id の供給源を断つ。UI の個別
+    # 親を持つエントリの削除は、親の記録情報 (source_ids / span / counts) を現在の
+    # 生存中の子から再計算する (Codex 五巡 H1 — 死んだ子 id の供給源を断つ。UI の個別
     # 削除がこの関数を使う)。content_stale は付けない — 手動削除を上位本文へ
-    # 自動で伝えない (手動編集と同族の裁定 R6)。子がゼロになった親は解体される。
+    # 自動で伝えない (手動編集と同様の設計決定 R6)。子がゼロになった親は解体される。
     #
-    # 引き直しが失敗しても True を返す (Codex 六巡 J1 受容、まはー裁定):
+    # 再計算が失敗しても True を返す (Codex 六巡 J1 受容、まはーの設計決定):
     # 削除自体は確定済みなので True が正直。残る不整合は WARNING での可視化 +
-    # 補修ジョブ冒頭の sweep (保険) + API 削除ルートの Beat ロック直列化 (J2 —
-    # 並走上書きの族の根絶) の三枚で受ける。
+    # 補修ジョブ冒頭の sweep (保険) + API 削除ルートの Beat ロックによる排他制御
+    # (直列実行、J2 — 並走上書きの族の根絶) の三枚で受ける。
     if entry.parent_id:
         try:
             refresh_ancestor_bookkeeping(
@@ -828,7 +829,7 @@ def is_missing_table_error(exc: BaseException) -> bool:
     """OperationalError が「テーブル不在」か (旧 DB の縮退として許容できる唯一の形)。
 
     DB ロック・スキーマ不整合など他の OperationalError を同じ except で握ると、
-    帳簿の付け替え失敗が黙って「成功」の顔をする (Codex 二巡 R3)。この判定を
+    DB 記録の更新失敗が黙って成功扱いになる (Codex 二巡 R3)。この判定を
     通らない例外は呼び出し側で raise する。
     """
     return "no such table" in str(exc)
@@ -837,7 +838,7 @@ def is_missing_table_error(exc: BaseException) -> bool:
 def _delete_arasuji_embeddings(
     conn: sqlite3.Connection, entry_ids: Sequence[str],
 ) -> None:
-    """arasuji_embeddings の道連れ削除 (テーブルの無い旧 DB は黙って通す)。"""
+    """arasuji_embeddings の連動削除 (テーブルの無い旧 DB は黙って通す)。"""
     ids = [str(e) for e in entry_ids if e]
     if not ids:
         return
@@ -860,12 +861,12 @@ def delete_entry_and_update_parent(
 ) -> tuple[bool, Optional[str]]:
     """Delete entry and remove from parent's source_ids.
 
-    ``refresh_ancestors`` (Codex 六巡 J5): 既定で、親の帳簿 (span / counts) を
-    現況の子から引き直し、空になった親は解体する (delete_entry と同じ着地 —
-    取り下げ経路の帳簿がここ経由で自動的に揃う)。**差し替え (swap) の途中**
-    だけは False で呼ぶ — 旧を消してから新を親へ繋ぐまでの間に引き直すと、
+    ``refresh_ancestors`` (Codex 六巡 J5): 既定で、親の記録情報 (span / counts) を
+    現在の生存中の子から再計算し、空になった親は解体する (delete_entry と同じ着地 —
+    取り下げ経路の DB 記録がここ経由で自動的に整合する)。**差し替え (swap) の途中**
+    だけは False で呼ぶ — 旧を消してから新を親へ繋ぐまでの間に再計算すると、
     一人っ子の親が空と誤認されて解体される (呼び出し側が繋いだ後に自分で
-    引き直す契約: regenerate_entry / absorption の phase 3)。
+    再計算する契約: regenerate_entry / absorption の phase 3)。
 
     Returns:
         (success, parent_id) - parent_id is None if no parent existed
@@ -899,7 +900,7 @@ def delete_entry_and_update_parent(
     # 旧 id を指す辺が孤児として残る (recall_edges.delete_chunk_page_edges)。
     from sai_memory.memory.recall_edges import delete_chunk_page_edges
     delete_chunk_page_edges(conn, [entry_id])
-    # あらすじ埋め込みの道連れ削除 (2026-08-31 裁定)。
+    # あらすじ埋め込みの連動削除 (2026-08-31 設計決定)。
     _delete_arasuji_embeddings(conn, [entry_id])
     conn.execute(
         "DELETE FROM memopedia_pages WHERE id = ? AND category = ?",
@@ -907,7 +908,7 @@ def delete_entry_and_update_parent(
     )
     conn.commit()
 
-    # 親の帳簿の引き直し (Codex 六巡 J5 — delete_entry と同じ着地)。失敗は
+    # 親の記録情報の再計算 (Codex 六巡 J5 — delete_entry と同じ着地)。失敗は
     # WARNING のみ — 削除自体は確定済みで、補修ジョブ冒頭の sweep が保険。
     if refresh_ancestors and parent_id:
         try:
@@ -968,26 +969,27 @@ def add_to_parent_source_ids(
 def refresh_ancestor_bookkeeping(
     conn: sqlite3.Connection, parent_ids: Sequence[str], *, mark_stale: bool,
 ) -> List[str]:
-    """親 (と先祖) の帳簿を現況の子から引き直す。
+    """親 (と先祖) の記録情報 (bookkeeping) を現在の生存中の子から再計算する。
 
     source_ids は生存している子だけに、span (start/end)・source_count・
     message_count・coverage_chars は生存子の合算に更新する。子が全部消えた
     親は解体して、その親の親を同様に処理する。
 
-    ``mark_stale=True`` は吸収の連鎖再生成用 — 引き直した親に ``content_stale``
-    の印を付け、flush (absorption.regenerate_upper_entry) が本文を語り直す。
-    ``mark_stale=False`` は手動削除の追随 (Codex 五巡 H1) — 帳簿だけ引き直し、
-    上位本文へは自動で伝えない (手動編集と同族の裁定 R6。既に付いている印は
+    ``mark_stale=True`` は短チャンクの統合 (absorption) による連鎖再生成用 —
+    再計算した親に ``content_stale`` の印を付け、flush
+    (absorption.regenerate_upper_entry) が本文を語り直す。
+    ``mark_stale=False`` は手動削除の追随 (Codex 五巡 H1) — 記録情報だけ再計算し、
+    上位本文へは自動で伝えない (手動編集と同様の設計決定 R6。既に付いている印は
     消さない)。
 
     自前の UPDATE は積んでおいて**末尾の単一 commit** で確定する (ローカル
-    レビュー 2026-08-31 L3 — ノードごとの commit だと途中例外で引き直しが
+    レビュー 2026-08-31 L3 — ノードごとの commit だと途中例外で再計算結果が
     混在する)。空の親の解体だけは delete_entry_and_update_parent の内部
     commit を伴う (storage 層の 1 操作 1 commit 設計 — その時点までの積みも
     一緒に確定するが、確定内容はどれも単体で正しいので混在の害はない)。
 
     Returns:
-        帳簿を引き直した entry id (発見順・重複なし。解体した親は含まない)。
+        記録情報を再計算した entry id (発見順・重複なし。解体した親は含まない)。
     """
     processed: List[str] = []
     seen: set = set()
@@ -1064,10 +1066,10 @@ def list_dead_message_sources(
     """Lv1 の source_ids のうち、``messages`` に無い id (孤児参照) — **検出だけ**。
 
     :func:`prune_dead_message_sources` (処置つき) との一点共有。存在の判定は
-    生の ``messages`` 行の有無で、あらすじの吸収が隣人を開き直せるかを決める
-    ``memory.storage.get_messages_by_ids`` (scope で絞らない素の
-    ``WHERE id IN (...)``) と同じ意味論にしてある — 検出と再開の基準が
-    食い違うと、掃いたのに開けない形が残る。
+    生の ``messages`` 行の有無で、あらすじの短チャンク統合 (absorption) で
+    隣接チャンクを再構成できるかを決める ``memory.storage.get_messages_by_ids``
+    (scope で絞らない素の ``WHERE id IN (...)``) と同じ意味論にしてある —
+    検出と再開の基準が食い違うと、孤児参照を除去したのに再構成できない状態が残る。
 
     Returns:
         ``{entry_id: [死んだ message id, ...]}`` (孤児が無ければ空 dict)。
@@ -1100,21 +1102,24 @@ def prune_dead_message_sources(
 
     UI のメッセージ削除 (個別 / 一括 / スレッド) は生ログを消すだけで、その
     メッセージを指す Lv1 あらすじの source_ids を直さない。残った孤児参照は
-    被覆計算には効かないが、吸収の再開検査 (absorption の
-    「missing source messages」) を落として隣の未被覆断片を永久に取り残す。
-    その受け皿 — :func:`refresh_ancestor_bookkeeping` が「上位 → 消えた下位
-    あらすじ」に対してやっていることの、「Lv1 → 消えたメッセージ」版。
+    要約済み範囲の計算には影響しないが、短チャンクの統合 (absorption) の再開検査
+    (「missing source messages」) を失敗させ、隣接する要約漏れ断片を永久に
+    取り残す。その受け皿 — :func:`refresh_ancestor_bookkeeping` が
+    「上位 → 消えた下位あらすじ」に対してやっていることの、「Lv1 → 消えた
+    メッセージ」版。
 
     ``source_ids`` から死んだ id を除き、``source_count`` / ``message_count``
     を生存 id の実長へ引き直す。**content (本文) には触らない** — これは LLM
-    ゼロの帳簿補修で、編纂は本文を新規生成しない (保存則)。span
-    (start_time / end_time) も動かさない: 生存材料より広い範囲を主張したまま
-    でも害は無く、狭める側は被覆の境界を動かしてしまう。
+    を使わない DB 記録の修復処理であり、Chronicle 生成とは異なり本文を新規生成
+    しない (保存則)。span (start_time / end_time) も動かさない: 生存材料より
+    広い範囲を主張したままでも害は無く、狭める側は要約済み範囲の境界を動かして
+    しまう。
 
     材料が全滅した Lv1 (生ログが丸ごと消えた) は**手を付けず WARNING だけ**
-    残す。source ゼロへ落とすとどの範囲も被覆しない幽霊エントリになり、
+    残す。source ゼロへ落とすとどの範囲も要約対象に持たない幽霊エントリになり、
     本文を消せば持ち主の記憶を機構が捨てることになる。生ログが無い以上その
-    エントリは開き直せないので、吸収が再開を断るのはむしろ正しい。
+    エントリは元ログから再構成できないため、短チャンクの統合 (absorption) が
+    再開を拒むのはむしろ正しい。
 
     自前の UPDATE は積んで**末尾の単一 commit** で確定する
     (refresh_ancestor_bookkeeping と同じ流儀)。冪等 — 二度目は検出ゼロで
@@ -1245,7 +1250,7 @@ def dismantle_entry(
     # 想起用タグの辺も同一 tx で落とす (recall_edges.delete_chunk_page_edges)。
     from sai_memory.memory.recall_edges import delete_chunk_page_edges
     delete_chunk_page_edges(conn, [entry_id])
-    # あらすじ埋め込みの道連れ削除 (2026-08-31 裁定)。
+    # あらすじ埋め込みの連動削除 (2026-08-31 設計決定)。
     _delete_arasuji_embeddings(conn, [entry_id])
     conn.execute(
         "DELETE FROM memopedia_pages WHERE id = ? AND category = ?",
@@ -1290,8 +1295,8 @@ def get_entries_by_thread(
 
 def clear_all_entries(conn: sqlite3.Connection) -> int:
     """Delete all arasuji entries (not the root_chronicle trunk). Returns count deleted."""
-    # 全エントリが消えるので、付記印は全部返す (削除と同一 tx)。戻った
-    # バッチは提示に再登場し、次の編纂の一括回収が引き取る。
+    # 全エントリが消えるので、付記印は全部クリアする (削除と同一 tx)。戻った
+    # バッチは提示対象に再登場し、次回の Chronicle 生成の一括回収が処理する。
     try:
         conn.execute(
             "UPDATE perception_batches SET annexed_entry_id = NULL "
@@ -1309,7 +1314,7 @@ def clear_all_entries(conn: sqlite3.Connection) -> int:
         )
     ]
     delete_chunk_page_edges(conn, doomed_ids)
-    # あらすじ埋め込みの道連れ削除 (2026-08-31 裁定)。
+    # あらすじ埋め込みの連動削除 (2026-08-31 設計決定)。
     _delete_arasuji_embeddings(conn, doomed_ids)
     cur = conn.execute(
         "DELETE FROM memopedia_pages WHERE category = ? AND is_trunk = 0",
@@ -1386,7 +1391,7 @@ def regenerate_entry(
     messages.sort(key=lambda m: m.created_at)
 
     # 旧 entry の材料だった知覚バッチ (付記印 = この entry の材料として消費済み)
-    # は、再生成でも**材料**として LLM に渡す (2026-08-29 裁定 — digest 本文への
+    # は、再生成でも**材料**として LLM に渡す (2026-08-29 設計決定 — digest 本文への
     # 機械的な付記は廃止)。印の新 id への付け替えは swap 成立後 (下)。
     from sai_memory.perception_buffer import (
         batch_material_item,
@@ -1414,13 +1419,14 @@ def regenerate_entry(
     # 5. Swap (CAS): 旧行を再取得し、開始時のスナップショットと一致するときだけ
     # 差し替える。LLM の間に並行操作が旧行を動かしていた場合に盲目で進むと、
     # 明示削除された範囲が別 id で復活する / ユーザーの本文編集を LLM 出力で
-    # 黙って潰す / 束ねで変わった親関係に陳腐化した parent_id を復元する
-    # (Codex レビュー 2026-07-27)。競合時は新行を取り下げて「再生成失敗」として
-    # 返す — 並行操作の結果 (削除・編集・束ね) の方を正とする。
+    # 黙って潰す / 上位要約への統合 (consolidation) で変わった親関係に陳腐化した
+    # parent_id を復元する (Codex レビュー 2026-07-27)。競合時は新行を取り下げて
+    # 「再生成失敗」として返す — 並行操作の結果 (削除・編集・上位要約への統合) の方を
+    # 正とする。
     #
     # 取り下げは delete_entry でなく delete_entry_and_update_parent で行う —
-    # 生成中の短い窓で束ねが新行を親に繋いでいた場合、親の source_ids から
-    # 外さないと宙づりの参照が残る。
+    # 生成中の短い窓で上位要約への統合 (consolidation) 処理が新行を親に繋いでいた場合、
+    # 親の source_ids から外さないと宙づりの参照が残る。
     #
     # 検査と差し替えは別々の commit で行われるため、検査直後の並行書き込みとの
     # 競合窓は残る (数 ms)。ここの各 storage 関数は 1 操作 1 commit の設計で、
@@ -1450,7 +1456,7 @@ def regenerate_entry(
         _withdraw_replacement()
         return None
 
-    # Fragment の付け替え (2026-08-31 裁定): 旧 entry から抽出済みの知識は
+    # Fragment の付け替え (2026-08-31 設計決定): 旧 entry から抽出済みの知識は
     # 消さず新 entry へ付け替える (放置すると旧 id を指したまま宙に浮き、
     # UI の「抽出された知識」から消える — 再生成ボタンに元からあった欠陥)。
     # 新 entry からの新規抽出は既存機構のまま (重複登録は受容)。
@@ -1459,7 +1465,7 @@ def regenerate_entry(
     # より前** (Codex 四巡 G3): 失敗しうるものを、印を動かす前に済ませる。
     # 逆順 (印 → Fragment) だと、Fragment 失敗時の取り下げ (unmark を通る削除)
     # が新 entry へ移した印を NULL に落とし、旧 entry の帰属が消えて同じ知覚が
-    # 次回編纂で二重取り込みされる。
+    # 次回の Chronicle 生成で二重取り込みされる。
     attempted_fragment_ids: List[str] = []
 
     def _revert_fragments() -> None:
@@ -1503,13 +1509,13 @@ def regenerate_entry(
     except sqlite3.DatabaseError as exc:
         # 捕捉は DatabaseError の幅で (Codex 十二巡 Q2): OperationalError だけ
         # だと IntegrityError 等が handler の外へ逃げ、取り下げが行われずに
-        # 旧と replacement の二重被覆が残る。
+        # 旧 entry と replacement の二重要約が残る。
         if not is_missing_table_error(exc):
             # 未確定の UPDATE を**明示的に巻き戻してから**取り下げる。
             # ``conn.commit()`` 自体が失敗した場合、付け替えはトランザクション
-            # に残ったままで、取り下げ (内部で commit する) に相乗りして確定
-            # する — Fragment が削除済みの replacement を指し、UI の「抽出
-            # された知識」から消える。
+            # に残ったままで、取り下げ処理 (内部で commit する) のトランザクションに
+            # 便乗して確定してしまう — Fragment が削除済みの replacement を指し、
+            # UI の「抽出された知識」から消える。
             try:
                 conn.rollback()
             except Exception:
@@ -1529,7 +1535,7 @@ def regenerate_entry(
             return None
         attempted_fragment_ids = []  # Fragment テーブルの無い DB (旧テスト等)
 
-    # 生成に渡した材料だけを対象にし、UPDATE / commit より先に控える。
+    # 生成に渡した材料だけを対象にし、UPDATE / commit より先に保持しておく。
     attempted_batch_ids = [int(b.id) for b in old_batches]
 
     def _revert_stamps() -> None:
@@ -1537,7 +1543,7 @@ def regenerate_entry(
 
         取り下げ (_withdraw_replacement) の削除経路は unmark = NULL 落ちしか
         持たないため、印を動かした後の失敗ではこれを**取り下げより前に**呼ぶ
-        — 呼ばないと旧 entry の帰属が消え、同じ知覚が次回編纂で二重取り込み
+        — 呼ばないと旧 entry の帰属が消え、同じ知覚が次回の Chronicle 生成で二重取り込み
         される。id 明示 + 現帰属の条件付き UPDATE (absorption._repoint_batches
         と同じ可逆形)。
         """
@@ -1563,7 +1569,7 @@ def regenerate_entry(
                 exc_info=True,
             )
 
-    # 旧材料バッチの印の付け替え (2026-08-19 Codex 第三巡 #3 → 2026-08-29 裁定で
+    # 旧材料バッチの印の付け替え (2026-08-19 Codex 第三巡 #3 → 2026-08-29 設計決定で
     # 材料方式に改設計): 上で旧バッチを再生成 LLM の材料として渡したので、印
     # (annexed_entry_id = 消費済みの証) を新 id へ付け替える。
     #
@@ -1586,7 +1592,7 @@ def regenerate_entry(
             moved = reassign_batches_annexed(
                 conn, entry_id, new_entry.id, batch_ids=attempted_batch_ids,
             )
-            # 件数不一致 = 並行操作が印を動かした / 台帳テーブルの無い DB で
+            # 件数不一致 = 並行操作が印を動かした / 記録テーブルの無い DB で
             # 0 が返った (reassign はテーブル不在のみ 0 に縮退し、ロック等は
             # raise する — Codex 三巡 F2)。一部だけ
             # 新 id へ移った状態で旧 entry の削除に進まない。
@@ -1626,11 +1632,11 @@ def regenerate_entry(
             _withdraw_replacement()
             return None
         # 6. Restore parent relationship. 親が直前に消えていた場合 (False)、
-        # 旧行の子たちは root 直下の未束ね行へ戻されているので、新行も
-        # 親なし・未束ねのまま残すのが兄弟と整合する。
+        # 旧行の子たちは root 直下の未統合行へ戻されているので、新行も
+        # 親なし・未統合のまま残すのが兄弟と整合する。
         if parent_id:
             if add_to_parent_source_ids(conn, new_entry.id, parent_id):
-                # 帳簿 (span / counts) を最終形の子集合から引き直す (J5 —
+                # DB 記録 (span / counts) を最終形の子集合から引き直す (J5 —
                 # 失敗しても swap は確定済み。sweep が保険)。
                 try:
                     refresh_ancestor_bookkeeping(
@@ -1643,7 +1649,7 @@ def regenerate_entry(
                     )
         return new_entry
     except Exception:
-        # 差し替えの途中失敗で新行だけが残ると、旧新の二重被覆が永続化する。
+        # 差し替えの途中失敗で新行だけが残ると、旧新の二重要約が永続化する。
         # 印と Fragment を旧へ戻してから新行を取り下げ、失敗として返す。
         # 旧削除が成功済みの並びでは巻き戻し先の旧 entry は無い — revert は
         # best-effort (宙に浮いた Fragment は改修前からの既存挙動への縮退)。
@@ -1767,22 +1773,23 @@ def get_total_message_count(conn: sqlite3.Connection) -> int:
 
 
 def get_frontier_anchor_id(conn: sqlite3.Connection) -> Optional[str]:
-    """編纂の最前線から導出した anchor 候補を返す (arasuji_levels.md §14-2)。
+    """Chronicle 生成の未要約の先頭位置 (frontier) から導出した anchor 候補を返す (arasuji_levels.md §14-2)。
 
-    「どこまで編纂が終わっているか」の真実は Chronicle 自身 (一次エントリの
+    「どこまで Chronicle 生成が終わっているか」の真実は Chronicle 自身 (一次エントリの
     ``source_ids``) が持つ — session_anchor 行とは独立した persona 単位の概念で、
     別テーブルに写しは保存しない (派生状態の二枚持ちはズレる)。
 
-    返す値は「**編纂対象になれるのにまだどの一次エントリにも畳まれていない、
-    正典順 (created_at, rowid) で最初のメッセージ**」の id — つまり anchor が
-    ここに立てば、それより前の編纂対象はすべて Chronicle が覆っている
-    (被覆の保存 §7-1 が構成的に成立する)。提示コンテキストの途中に圧縮区間が
-    ある (未編纂の隙間を跨いで先の episode が畳まれている) 場合は、隙間の
-    先頭で止まる — 最前線が保守的に手前へ寄るだけで、被覆は破れない。
+    返す値は「**Chronicle 生成対象になれるのにまだどの一次エントリにも含まれていない、
+    基準順 (created_at, rowid) で最初のメッセージ**」の id — つまり anchor が
+    ここに立てば、それより前の Chronicle 生成対象はすべて Chronicle が覆っている
+    (要約済み範囲の保存 §7-1 が構成的に成立する)。提示コンテキストの途中に圧縮区間が
+    ある (未要約の隙間を跨いで先の episode が圧縮されている) 場合は、隙間の
+    先頭で止まる — 未要約の先頭位置 (frontier) が保守的に手前へ寄るだけで、
+    要約済み範囲の整合性は破れない。
 
     Returns:
-        anchor 候補の message id。一次エントリが 1 枚も無い (編纂の実績が無い)、
-        または未編纂の編纂対象メッセージが存在しない場合は None。
+        anchor 候補の message id。一次エントリが 1 枚も無い (Chronicle 生成の実績が無い)、
+        または未要約の Chronicle 生成対象メッセージが存在しない場合は None。
     """
     cur = conn.execute("SELECT 1 FROM arasuji_entries WHERE level = 1 LIMIT 1")
     if cur.fetchone() is None:
@@ -1811,7 +1818,7 @@ def get_frontier_anchor_id(conn: sqlite3.Connection) -> Optional[str]:
 def compare_message_positions(
     conn: sqlite3.Connection, id_a: str, id_b: str,
 ) -> Optional[int]:
-    """メッセージ 2 件の正典順 ((created_at, rowid) — W8 S7) を比較する。
+    """メッセージ 2 件の基準順 ((created_at, rowid) — W8 S7) を比較する。
 
     NULL created_at は全ての実時刻より前、NULL 同士・同秒同士は rowid 順。
     Python 側の順序は memory.storage の共有キーに委譲する。
@@ -1919,9 +1926,9 @@ def get_entries_covering_messages(
 ) -> List[ArasujiEntry]:
     """指定メッセージ群を source に持つ一次あらすじ エントリを時系列順で返す。
 
-    退場時に畳んだ範囲 (docs/intent/chronicle_eviction.md §6) から、その範囲を
+    古い会話の圧縮 (eviction) 時に圧縮した範囲 (docs/intent/chronicle_eviction.md §6) から、その範囲を
     覆うあらすじを引き当てるための照会。範囲が複数エントリに分かれている場合も
-    あるため List で返す (提示ではまとめて 1 つの圧縮マークに畳む)。
+    あるため List で返す (提示ではまとめて 1 つの圧縮マークに圧縮する)。
     ``message_ids`` は ``_ID_QUERY_CHUNK`` 件ずつに分けて照会し、結果をエントリ
     id で重複排除してから ``start_time`` の昇順に揃えて返す。
     """
@@ -1965,9 +1972,9 @@ def get_latest_primary_entry_before_message(
     *,
     exclude_entry_ids: Sequence[str] = (),
 ) -> Optional[ArasujiEntry]:
-    """正典順で ``message_id`` より前に材料を持つ、いちばん新しい一次あらすじを返す。
+    """基準順で ``message_id`` より前に材料を持つ、いちばん新しい一次あらすじを返す。
 
-    読み戻し (arasuji_levels.md §15) が「起点より古い側で次に開くあらすじ」を
+    履歴の復元 (window_refill) (arasuji_levels.md §15) において「起点より古い側で次に開くあらすじ」を
     選ぶための照会 (読み取り専用)。新しさは ``end_time`` の降順で、メイン
     スレッドのエントリ (``thread_id IS NULL``) だけを対象にする。材料が
     ``messages`` から全部消えているエントリは、開く位置を決められないので
@@ -1975,7 +1982,7 @@ def get_latest_primary_entry_before_message(
     呼び出し側が飛ばして、読める行だけで開く)。
 
     Args:
-        message_id: 起点のメッセージ id。これより正典順 ((created_at, rowid))
+        message_id: 起点のメッセージ id。これより基準順 ((created_at, rowid))
             で前に材料を持つエントリを探す。
         exclude_entry_ids: 除外するエントリ id (窓の圧縮区間が既に持つもの・
             この計画で開けないと分かったもの)。
@@ -2030,11 +2037,11 @@ def get_latest_primary_entry_before_message(
 def get_oldest_present_message_id(
     conn: sqlite3.Connection, message_ids: Sequence[str],
 ) -> Optional[str]:
-    """``message_ids`` のうち ``messages`` に実在する行で、正典順で最古の id を返す。
+    """``message_ids`` のうち ``messages`` に実在する行で、基準順で最古の id を返す。
 
-    読み戻し (§15) が「あらすじの材料の最古の読める行 = 開き始める位置」を
+    履歴の復元 (window_refill) (§15) において「あらすじの材料の最古の読める行 = 復元を始める位置」を
     決めるための照会 (読み取り専用)。実在しない id は無視する — 材料に
-    読めない行があるあらすじでも、読める行から開く (2026-09-05 裁定)。
+    読めない行があるあらすじでも、読める行から復元する (2026-09-05 設計決定)。
     """
     from sai_memory.memory.storage import canonical_position_key
 

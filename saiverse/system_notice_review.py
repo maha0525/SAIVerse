@@ -631,7 +631,7 @@ def build_review_context(
 ) -> Optional[Dict[str, Any]]:
     """確認待ちの行の前後の文脈 (同じスレッドの、前の ``before`` 件と後ろの ``after`` 件)。
 
-    記憶 DB を読み取り専用で開き、``get_window_with_anchor`` (正典の順
+    記憶 DB を読み取り専用で開き、``get_window_with_anchor`` (基準仕様 (正) の順
     ``(created_at, rowid)``) で前後を取る。確認待ちの行や書き手の決まっていない行も
     外さない (``settled_only=False``) — 所有者が対象の行の中身を確かめるための表示
     なので。何も書き換えない。

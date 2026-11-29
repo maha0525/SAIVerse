@@ -105,7 +105,7 @@ class EntityApplyResult:
     is_new_page: bool
     #: 新しく作った Fragment の数
     fragments_created: int = 0
-    #: 同じ出所・同じ文が既にあったので作らなかった数 (拾い直しの二度目)
+    #: 同じ出所・同じ文が既にあったので作らなかった数 (再試行の二度目)
     fragments_deduped: int = 0
 
 
@@ -125,7 +125,7 @@ class Memopedia:
                 以前はここで新しい ``RLock`` を作っていた。渡し忘れると「守って
                 いるつもりで排他が成立しない」状態になり、記憶の追記が黙って
                 落ちた (docs/issues/memopedia_writers_bypass_adapter_lock.md、
-                まはー裁定 2026-08-06)。
+                まはーの設計決定 2026-08-06)。
         """
         from sai_memory.db_locks import lock_for
 
@@ -140,11 +140,11 @@ class Memopedia:
 
     @contextmanager
     def _atomic(self) -> Iterator[sqlite3.Connection]:
-        """複数の書き込みを「全部入るか、何も入らないか」に束ねる。
+        """複数の書き込みを「全部入るか、何も入らないか」の 1 トランザクションにまとめる。
 
         ロックを保持したまま ``BEGIN IMMEDIATE`` で書き込みロックを先に取り、
         中の storage 関数は ``commit=False`` で呼ぶ。途中で落ちたら rollback —
-        ページだけ・Fragment だけが残る部分適用を作らない (部分適用は、拾い直し
+        ページだけ・Fragment だけが残る部分適用を作らない (部分適用は、失敗時の再試行
         が同じ知識を新しい UUID で二重に挿す道になる)。
 
         既に呼び出し元がトランザクションを開いていればそれに参加し、確定
@@ -947,7 +947,7 @@ class Memopedia:
                 continue
             # Chronicle エントリは export しない — level / source_ids / short_id
             # が metadata JSON にあり、この形式では運ばれない (import しても
-            # 壊れた entry しか復元できない)。Chronicle の持ち出しは編纂系の
+            # 壊れた entry しか復元できない)。Chronicle の持ち出しは Chronicle 生成系の
             # 専用経路の領分 (2026-08-19 Codex 第五巡 #1)。
             if page.category == "chronicle":
                 continue
@@ -1278,11 +1278,11 @@ class Memopedia:
         分けて実行すると二つ壊れる:
 
         - 探してから作るまでの間に別の書き手が同名ページを作れる（同名の二重作成）
-        - 途中で落ちると先行の Fragment だけが残り、拾い直しが同じ知識を
+        - 途中で落ちると先行の Fragment だけが残り、失敗時の再試行が同じ知識を
           新しい UUID でもう一度挿す（重複）
 
         同じ ``chronicle_entry_id`` から同じ文の Fragment が既にあれば作らない
-        ——拾い直しの二度目を冪等にする最後の歯止め。
+        ——再試行の二度目を冪等にする最後の歯止め。
 
         Args:
             items: 適用するエンティティ（``notes`` も ``summary`` も無い項目は飛ばす）。
@@ -1291,7 +1291,7 @@ class Memopedia:
             precondition: 書き込みロックを取った**後、何かを書く前**に呼ばれる検査。
                 「いま書いてよい状態か」を呼び出し側が確かめる場所で、例外を投げれば
                 何も書かれずに戻る。Memopedia は中身を知らない。
-                使い所: 抽出の拾い直しは、時間の掛かった実行が「もう自分の担当では
+                使い所: 抽出の再試行は、時間の掛かった実行が「もう自分の担当では
                 なくなった」状態で戻ってくることがある。その実行の書き込みをここで
                 止める（Codex 三巡 #1）。
 
@@ -1457,7 +1457,7 @@ class Memopedia:
         子ページ一覧」のような混ざった姿を返しうる。読み手（AI）には一枚の文章に
         見えるので、時点は揃える。
 
-        子ページの取得が失敗したときは例外がそのまま出る——空リストに畳むと
+        子ページの取得が失敗したときは例外がそのまま出る——空リストに置き換えると
         「子がいない」と読めてしまい、失敗が見えなくなる。
 
         Args:

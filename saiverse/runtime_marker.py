@@ -138,7 +138,7 @@ def _marker_state(path: Path) -> tuple[str, str, dict | None]:
             # プロセスは存在するがアクセスできない (POSIX の EPERM / Windows の
             # Access Denied) 等。"stopped" は acquire_runtime_marker がマーカーを
             # 削除する判定に使われるため、生きているかもしれないものを
-            # "stopped" に潰すと二重起動の関所そのものが消える — unknown に倒す。
+            # "stopped" に潰すと二重起動の検証処理そのものが消える — unknown に倒す。
             return (
                 "unknown",
                 f"pid {pid} may be alive but cannot be probed (access denied)",
@@ -207,7 +207,7 @@ def another_running_process_owns_db(db_path: Path | str) -> tuple[bool, str]:
     City 名の異なるプロセスの並走は設計上許す (1 ホーム複数 City) が、**同じ
     DB の同じ City 実体を二重運転する事故**の判定材料として使う — 具体的には
     ``_init_city_config`` の CITY_SLUG 自動修復が、稼働中プロセスの City を
-    改名して乗っ取らないための関所 (2026-07-31 席競合案件・十巡目)。
+    改名して乗っ取らないための検証処理 (2026-07-31 席競合案件・十巡目)。
 
     照合できない ("unknown") マーカーも「稼働中かもしれない」として拒否側に
     数える — 起動時検査 (``acquire_runtime_marker``) と同じ向きで、psutil の

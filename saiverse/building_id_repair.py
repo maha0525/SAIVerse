@@ -5,7 +5,7 @@
 v0.3.0 より前は部屋 ID に使える文字の制限が無く、名前に「/」を含む部屋の ID にも
 「/」が残った (表示名「2/28」→ ``2/28_city_a``)。部屋 ID はフォルダ名・URL・
 リンクの一部としてそのまま使われるので、「/」は会話ファイルを 2 段のフォルダの
-奥に置き、過去ログの取り込みを毎起動空振りさせていた。
+奥に置き、過去ログの取り込みを毎起動で対象なし (no-op) にしていた。
 
 ここでは、この City の部屋のうち、次の文字をそれぞれ ``_`` に置き換えると ID が
 変わるものを、置き換えた新しい ID へ付け替える (まはーの判断 2 (b)):
@@ -27,7 +27,7 @@ v0.3.0 より前は部屋 ID に使える文字の制限が無く、名前に「
 1. 付け替えの記録 ``cities/<city>/building_id_renames.json`` に「予定」を書く
 2. DB を一つのトランザクションで書き換え、古い会話のファイルとの照合の欠けが
    増えていないことを確かめてから commit する (増える部屋があれば巻き戻し、その部屋を
-   外して残りの部屋でやり直す。外した部屋は見送って警告を出し、記録は「予定」のまま)
+   外して残りの部屋でやり直す。外した部屋はスキップして警告を出し、記録は「予定」のまま)
 3. ペルソナの記憶のファイルの印を、ペルソナごとに複製を取ってから書き換える
    (ID に区切り記号を含むペルソナは、部屋のフォルダと同じ組み立て方の入れ子の場所)
 4. フォルダを移し、空になった途中のフォルダを消す
@@ -39,7 +39,7 @@ v0.3.0 より前は部屋 ID に使える文字の制限が無く、名前に「
 移し終わったものが古い場所に無いので飛ばされる。3 で失敗したペルソナがいた回は
 記録を「完了」にせず、次の起動でもう一度 3 から行う。
 
-**起動は止めない。** 見送り (多重起動・バックアップの失敗・安全な ID にできない) と
+**起動は止めない。** スキップ (多重起動・バックアップの失敗・安全な ID にできない) と
 失敗は、startup_alerts と同じ形の警告として戻り値で返す。付け替えが成功しただけの
 ときは警告を出さない (ログだけ)。
 
@@ -136,7 +136,7 @@ DIRECT_REFERENCE_COLUMNS: Tuple[Tuple[str, str, _RowFilter], ...] = (
     ("building_tool_link", "BUILDINGID", None),
 )
 
-#: 実行台帳の「終わった」状態 (saiverse/execution_ledger.py の STATUS_COMPLETED /
+#: execution_ledger (実行記録テーブル) の「終わった」状態 (saiverse/execution_ledger.py の STATUS_COMPLETED /
 #: STATUS_FAILED)。failed の行は再試行されるとき別の行として作り直される
 #: (claim_execution) ので、その入力が読み直されることは無い。
 _LEDGER_FINISHED_STATUSES = ("completed", "failed")
@@ -977,11 +977,11 @@ def _deepest_first(plans: Sequence[_Plan]) -> List[_Plan]:
 # - perception_batches.room_state_json (JSON): 部屋 ID と記録の鍵を完全一致で
 # - messages.metadata の building_msg_ref (写した会話の目印) だけ
 #
-# 部屋の様子の記帳の束 (snapshot) は部屋 ID を含み、差分の記帳は土台の束の指紋
-# (base_digest = 束の正準 JSON の sha256) を持つ。束の部屋 ID を書き換えると指紋が
-# 変わるので、同じ書き換えで base_digest も新しい束の指紋に付け直す — 付け直さないと
+# 部屋の様子の記録の束 (snapshot) は部屋 ID を含み、差分の記録は土台の束の比較用ハッシュ
+# (base_digest = 束の正準 JSON の sha256) を持つ。束の部屋 ID を書き換えると比較用ハッシュが
+# 変わるので、同じ書き換えで base_digest も新しい束の比較用ハッシュに付け直す — 付け直さないと
 # chain_is_intact (sai_memory/room_state.py) が「土台が見えていない」と判定し、提示の
-# 差分を全文へ開き直す (提示の書き換えと、同じ部屋の様子が二枚並ぶこと)。
+# 差分を全文へ展開し直す (提示の書き換えと、同じ部屋の様子が二枚並ぶこと)。
 
 _MEMORY_BUSY_TIMEOUT_MS = 5000
 #: 写した会話の目印のキー (builtin_data/tools/get_building_messages.BUILDING_MSG_REF_KEY)
@@ -1071,7 +1071,7 @@ def _candidate_rows(
 
 
 def _room_state_records(data: Any, column: str) -> List[Any]:
-    """JSON の中の部屋の様子の記帳 (バッチは一覧の要素、知覚の記録は metadata の一項目)。"""
+    """JSON の中の部屋の様子の記録 (バッチは一覧の要素、知覚の記録は metadata の一項目)。"""
     if column == "room_state_json":
         return list(data) if isinstance(data, list) else []
     if isinstance(data, dict):
@@ -1097,7 +1097,7 @@ def plan_memory_rewrite(
     def has(table: str, column: str) -> bool:
         return column in columns.get(table, set())
 
-    # JSON の欄: まず完全一致で置き換え、書き換わった束の指紋の対応表を作る
+    # JSON の欄: まず完全一致で置き換え、書き換わった束の比較用ハッシュの対応表を作る
     parsed: List[Tuple[str, str, int, str, Any, Any, bool]] = []
     for table, column in _MEMORY_JSON_COLUMNS:
         if not has(table, column):
@@ -2031,7 +2031,7 @@ class _Repair:
 
         - :class:`_LegacyMatchWorsened` を受けたら、その回の書き換えを巻き戻し、挙げられた
           部屋を外して、残りの部屋を新しいトランザクションで書き換え直す (照合の前の数も
-          そのトランザクションで数え直す)。残りが無くなったら終わる。外した部屋の見送りの
+          そのトランザクションで数え直す)。残りが無くなったら終わる。外した部屋のスキップの
           警告は、同じ起動で何回外しても 1 つにまとめて出す。外した部屋の記録は「予定」の
           まま残し、次の起動でまた確かめる。
         - それ以外の失敗 (一意制約の違反など) では、その回の書き換えをまるごと巻き戻して
@@ -2107,7 +2107,7 @@ class _Repair:
             # 付け替え先の候補 (記録に書いた ID) の場所に既にあるフォルダを、この部屋のものと
             # みなすのは、この部屋が前にその ID でデータベースに載ったことがあるときだけ。載って
             # いた間にその場所にあったフォルダは、この部屋のフォルダ (前の付け替えで移したもの) —
-            # その後に DB だけを控えから戻し、付け替えが照合の検査で見送られた・フォルダを移した
+            # その後に DB だけを控えから戻し、付け替えが照合の検査でスキップされた・フォルダを移した
             # 後に「完了」を書く前に止まった部屋を、同じ ID に付け替え直して揃える。記録に「予定」を
             # 書いただけで一度も載っていないなら、その後にそこへ現れたフォルダは別の部屋のものかも
             # しれないので、空きとみなさず番号を足した ID を選ぶ。

@@ -1,6 +1,6 @@
 """per_persona MCP のツール一覧を、頭 (Pulse / Beat の始まり) で取り直す一手。
 
-設計の正典は docs/intent/mcp_addon_integration.md §I。要点だけ:
+設計の基準仕様は docs/intent/mcp_addon_integration.md §I。要点だけ:
 
 - ツール一覧の真実はサーバー側にあり、証言できるのは **そのペルソナ自身の鍵で
   張った生きた接続** だけ。起動時に代表者の鍵を借りて一括登録する discovery は

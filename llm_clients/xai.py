@@ -186,7 +186,7 @@ def _build_xai_messages(
             attachment_cache[idx] = media_items
 
     # 画像を実際に埋め込むのは画像対応のモデルの user だけ (下の組み立てと同じ判定)。
-    # バイトの非常弁はこの画像だけを数える。
+    # 画像サイズ上限のフォールバックはこの画像だけを数える。
     embeddable_indices = {
         idx for idx in attachment_cache
         if supports_images

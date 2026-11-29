@@ -47,13 +47,13 @@ LABEL_KIND_CHANGED = "addon_guidance_changed"
 
 
 def _notice_metadata(label_kind: str) -> dict:
-    """案内の通知に「用が済んだら下ろす操作通知」の型を刻む。
+    """案内の通知に「用が済んだら除外する操作通知」の型を設定する。
 
     スペル一覧の通知 (spell_list._notice_metadata) と同じ理由: head の案内が
-    Metabolism で今の内容に描き直された後、この通知は同じことを二度言って
-    いるだけになるので、提示の節約
-    (:data:`sai_memory.presented_reduction.NOTICE_LABEL_KINDS`) が下ろす。
-    型を metadata に載せないと、移動や入退室のような下ろしてはいけない
+    Metabolism で今の内容で再生成された後、この通知は同じことを二度言って
+    いるだけになるので、通知の除外処理
+    (:data:`sai_memory.presented_reduction.NOTICE_LABEL_KINDS`) によって除外される。
+    型を metadata に載せないと、移動や入退室のような除外してはいけない
     ``world_state`` 通知と見分けが付かない。
     """
     from sai_memory.room_state import LABEL_KIND_META_KEY
@@ -79,7 +79,7 @@ def _display(item: AddonGuidance) -> str:
 
 
 def _bundle(blocks: list[str], plural_heading: str) -> str:
-    """同種の変化が一度に複数あれば 1 ラベルに束ねる (見出しが並ばないように)。"""
+    """同種の変化が一度に複数あれば 1 ラベルにまとめる (見出しが並ばないように)。"""
     if len(blocks) == 1:
         return blocks[0]
     return "\n\n".join([plural_heading] + blocks)

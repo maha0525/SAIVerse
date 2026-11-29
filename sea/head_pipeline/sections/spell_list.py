@@ -26,16 +26,16 @@ LOGGER = logging.getLogger(__name__)
 
 
 def _notice_metadata(label_kind: str) -> dict:
-    """スペル一覧の通知に「用が済んだら下ろす操作通知」の型を刻む。
+    """スペル一覧の通知に「用が済んだら提示から除外する操作通知」の種別を付与する。
 
-    読み手は提示の節約 (:mod:`sai_memory.presented_reduction` の
+    参照側は提示の短縮処理 (:mod:`sai_memory.presented_reduction` の
     ``NOTICE_LABEL_KINDS`` — docs/intent/presented_context_reduction.md 設計 1)。
-    head のスペル一覧が Metabolism で今の一覧に描き直された後、この通知は同じ
-    ことを二度言っているだけになるので提示から下ろす。型を metadata に載せない
-    と、確定文面の側からは他の ``world_state`` 通知 (移動・入退室など、下ろして
-    はいけない出来事) と見分けが付かない。運び手は
-    sea/head_pipeline/integration.py (label.metadata を知覚エントリの metadata
-    へ写す) — 移動通知の型付け (room_state_packages.md §11-3-2) と同じ道。
+    head のスペル一覧が Metabolism で最新の一覧に再生成された後、この通知は同じ
+    ことを二度言っているだけになるので提示から除外する (reduce_presentation)。
+    型を metadata に載せないと、確定文面の側からは他の ``world_state`` 通知
+    (移動・入退室など、除外してはいけない出来事) と見分けが付かない。
+    設定元は sea/head_pipeline/integration.py (label.metadata を知覚エントリの
+    metadata へ写す) — 移動通知の型付け (room_state_packages.md §11-3-2) と同じ経路。
     """
     from sai_memory.room_state import LABEL_KIND_META_KEY
 
@@ -302,14 +302,14 @@ class SpellListSection:
         old_visible = {e.name: e for e in old.entries if e.visible}
         new_visible = {e.name: e for e in new.entries if e.visible}
 
-        # 一度の差分検知で出た同種の変化は一つの出来事として 1 ラベルに束ねる
+        # 一度の差分検知で出た同種の変化は一つの出来事として 1 ラベルにまとめる
         # (2026-09-07)。ラベルごとに [システム通知] の見出しが付くので、スペル
         # 1 件ごとに分けると一度の移動で見出しが何個も並ぶ。
         added_blocks: list[str] = []
         for name in sorted(new_visible.keys() - old_visible.keys()):
             entry = new_visible[name]
             display = entry.display_name or entry.name
-            # 付与通知はスキーマ込みで渡す (まはー裁定 2026-09-04)。head のスペル
+            # 付与通知はスキーマ込みで渡す (まはーの設計決定 2026-09-04)。head のスペル
             # 一覧は次の Metabolism まで凍結されるので、移動直後のペルソナにとって
             # この通知が新しいスペルの唯一の情報源になる — 名前だけでは引数が
             # 分からず唱えられない。本文は _render_entry (= head 一覧と同じ描画)

@@ -218,7 +218,7 @@ class ExecutionContext:
     各層が persona の可変属性から都度推測するのをやめるための器。
 
     本段階 (移行手順 1「挙動不変の置換」) では LLM client 選択まわりの結線のみで、
-    解決される値は従来の暗黙推測と同一。execution_id (実行台帳, 柱1) は常に None。
+    解決される値は従来の暗黙推測と同一。execution_id (実行記録テーブル execution_ledger, 柱1) は常に None。
 
     Attributes:
         persona_id: 誰の実行か。
@@ -230,7 +230,7 @@ class ExecutionContext:
         aspect: このラインのアスペクト (§10)。legacy frame / frame 無しでは None。
         model_key: この Beat で実行する model の解決値 (aspect の tier から導出)。
         pulse_id: 所属 Pulse。Pulse 外の実行では空文字。
-        execution_id: 実行台帳に載る実行のみ (柱1)。本段階では常に None。
+        execution_id: 実行記録テーブル (execution_ledger) に載る実行のみ (柱1)。本段階では常に None。
     """
 
     persona_id: str
@@ -269,7 +269,7 @@ def resolve_execution_context(
             sluice) では None。
         state: 実行 state。legacy frame (aspect 無し) の tier フォールバック
             フラグと ``_pulse_id`` の供給源。無ければ standard 扱い。
-        execution_id: 実行台帳の ID (柱1)。本段階では常に None。
+        execution_id: 実行記録テーブル (execution_ledger) の ID (柱1)。本段階では常に None。
     """
     frame: Optional[LineFrame] = None
     if pulse_context is not None:

@@ -1671,7 +1671,7 @@ class OpenAICodexClient(LLMClient):
                 safe_error = redact_secrets(str(error), getattr(resp, _SENT_TOKEN_ATTR, None))[:1000]
                 raise RuntimeError(f"Codex response failed: {safe_error}")
 
-        # ストリームへ流した結合が正典 (SEA 側は chunk の結合を text として使う)。
+        # ストリームへ流した結合が基準 (正) (SEA 側は chunk の結合を text として使う)。
         # done が一部のメッセージで欠けても、流れた本文は捨てない。done /
         # completed からの復元を final_text に使うのは delta が一切流れなかった
         # 応答のときだけで、その場合はここで一度だけ流して不変条件を保つ。

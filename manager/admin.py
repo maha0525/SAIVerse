@@ -150,7 +150,7 @@ def _delete_bag_contents_rows(db, bag_id: str) -> List[str]:
 
 
 #: 建物を消すとき、中に直接置かれていたアイテムをどうするか
-#: (docs/issues/building_delete_leaves_contents.md の裁定 D)。
+#: (docs/issues/building_delete_leaves_contents.md の設計決定 D)。
 #: keep = どこにも置かれていない状態で残す (既定) / delete = 入れ物の中身ごと消す。
 BUILDING_ITEM_POLICIES = ("keep", "delete")
 
@@ -649,7 +649,7 @@ class AdminService(BlueprintMixin, HistoryMixin, PersonaMixin):
     def delete_building(self, building_id: str, item_policy: str = "keep") -> str:
         """建物を消す。中の設置物は必ず、アイテムは ``item_policy`` に従って片付ける。
 
-        docs/issues/building_delete_leaves_contents.md の裁定:
+        docs/issues/building_delete_leaves_contents.md の設計決定:
 
         - 設置物 (と、ぶら下がる観測設定・観測値・フィード購読・記事・既読
           カーソル・スタンドの配信設定) は建物と一緒に消す。
@@ -883,8 +883,8 @@ class AdminService(BlueprintMixin, HistoryMixin, PersonaMixin):
             # 分離監査 P1-7 (W7 柱5): City は通常更新では immutable。
             # City 変更は User.CURRENT_BUILDINGID / Region 所属 / private room /
             # tool・item link の全参照を検査・一括移送する専用 migration の領分で、
-            # multi-city 凍結中は提供しない (凍結解除時に監査の修正方針を正典と
-            # して設計する)。
+            # multi-city 凍結中は提供しない (凍結解除時に監査の修正方針を基準仕様
+            # として設計する)。
             if building.CITYID != city_id:
                 return (
                     f"Error: The city of '{building.BUILDINGNAME}' cannot be "
@@ -1888,7 +1888,7 @@ class AdminService(BlueprintMixin, HistoryMixin, PersonaMixin):
                         ai.CORE_MEMORY_CHAR_BUDGET = int(core_memory_char_budget)
                     else:
                         ai.CORE_MEMORY_CHAR_BUDGET = None
-                # Update Chronicle 帯の読み込み文字数 (2026-09-01)。コア記憶と同じ流儀で
+                # Update Chronicle 領域の読み込み文字数 (2026-09-01)。コア記憶と同じ流儀で
                 # 0 / 負値は NULL に倒し、既定 (env → 20,000 字) の運用へ戻す。
                 if chronicle_char_budget is not None:
                     if chronicle_char_budget > 0:
@@ -1962,10 +1962,10 @@ class AdminService(BlueprintMixin, HistoryMixin, PersonaMixin):
 
             # スペル不使用モードの切り替えは、保存した時点で head へ届ける
             # (docs/intent/spell_disabled_mode.md §4-2)。設定のロックの**外**で、
-            # モデルの当てはめが済んだ**後**に発火する (敵対レビュー 2026-09-14):
+            # モデルの当てはめが済んだ**後**に発火する (厳密レビュー 2026-09-14):
             #  - 同じ保存でモデルも変えた場合、当てはめの前だと発火の宛先が旧モデルに
             #    なり、新モデルの head に旧モードの説明が残ってしまう。
-            #  - 撮り直しは複数 Section の DB / ファイル読みを同期で行うので、ロックの
+            #  - head の再取得は複数 Section の DB / ファイル読みを同期で行うので、ロックの
             #    中でやると他のスレッドのモデル設定の操作を待たせる。
             if spell_toggle_pending:
                 spell_toggle_pending = False
@@ -1997,7 +1997,7 @@ class AdminService(BlueprintMixin, HistoryMixin, PersonaMixin):
                         ai_id, exc_info=True,
                     )
 
-            # 記憶の整理の見張りは「前回と同じ状態なら結果も同じ」で素通しする。Memory
+            # 記憶の整理の定期監視ワーカー (cold_precompaction) は「前回と同じ状態なら結果も同じ」で素通しする。Memory
             # Weave モデルを選び直しても会話が動くまで整理が再試行されないと
             # 「再起動しなくても」が偽になるので、記録を捨てる (読み込んでいないペルソナの
             # 保存も含めて)。

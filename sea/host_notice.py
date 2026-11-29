@@ -42,9 +42,9 @@ def record_host_notice(
     """
     try:
         heard_by = list(manager.occupants.get(building_id, []) or [])
-        # 直接参照 (getattr にしない) — 属性名のタイポを黙って飲むと、本人が
+        # 直接参照 (getattr にしない) — 属性名のタイポを黙って見過ごすと、本人が
         # heard_by から静かに落ちて行だけ配られる。無ければ except が握る
-        # (通知ごと見送り + WARNING)。
+        # (通知ごとスキップ + WARNING)。
         persona_id = persona.persona_id
         if persona_id and persona_id not in heard_by:
             heard_by.append(persona_id)
@@ -55,7 +55,7 @@ def record_host_notice(
             building_id, row, heard_by=heard_by,
         )
         # 置けたかの判定は、戻り値に DB 採番の message_id が付いているか
-        # (builtin_data/tools/tell.py と同じ裁定)。add_to_building_only は
+        # (builtin_data/tools/tell.py と同じ設計決定)。add_to_building_only は
         # DB 挿入が再試行の後に失敗しても例外を投げず、渡した dict を id 無しで
         # 返す — 例外が出なかったことは、置けた証拠にならない。
         if isinstance(written, dict) and written.get("message_id"):

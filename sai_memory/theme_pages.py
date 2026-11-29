@@ -149,13 +149,13 @@ def create_theme_page(
     命名由来ではないので content を明示で渡す)。
 
     root_theme 配下に category='theme' のページを作成し、metadata に
-    ``{"origin": origin, "member_refs": [...]}`` を刻む。
+    ``{"origin": origin, "member_refs": [...]}`` を書き込む。
     content 省略時は member_refs の一覧（「- task:N」形式）と定型文。
     edit_source=origin で編集来歴に記録する。
 
     同名のテーマページが root_theme 配下に既にあれば作成せず既存 id を返す（冪等）。
 
-    **呼び出し契約 (Codex 一巡目 #6 裁定)**: この冪等性は check-then-insert で
+    **呼び出し契約 (Codex 一巡目 #6 の設計決定)**: この冪等性は check-then-insert で
     実装されており、原子性は呼び出し側が保持するプロセス内ロック
     (``adapter._db_lock``) が担う。全呼び出し元 (slot_close /
     judgment_finalize の naming_reviews) はロック下で呼ぶこと。DB の一意制約は

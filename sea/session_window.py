@@ -1,18 +1,18 @@
-"""提示提示コンテキストの「畳まれた範囲」 — 元の時系列位置で digest に置き換えて見せる。
+"""提示コンテキストの「圧縮された範囲」 — 元の時系列位置で digest に置き換えて見せる。
 
 docs/intent/chronicle_eviction.md §6 (見せ方) の実装。
 
-退場が episode 単位になったことで、提示コンテキストの**途中**が畳まれる事態が生まれた
-(古い会話 A を生で残したまま、新しい作業 B の古い部分だけを畳む)。畳んだ範囲を
-head の Chronicle 枠に寄せると、新しい B のあらすじが古い A より前に立って時系列
-が嘘になる。だから畳んだ範囲は**元の位置**で digest に置き換えて提示する。
+古い会話の圧縮 (eviction) が episode 単位になったことで、提示コンテキストの**途中**が
+圧縮される事態が生まれた (古い会話 A を生で残したまま、新しい作業 B の古い部分だけを
+圧縮する)。圧縮した範囲を head の Chronicle 枠に寄せると、新しい B のあらすじが古い A
+より前に立って時系列が崩れる。そのため圧縮した範囲は**元の位置**で digest に置き換えて提示する。
 
 置き換えには必ず圧縮マークの注釈を添える。注釈が無いと、その digest が「いま
 システムから届いた新しいメッセージ」なのか「圧縮された自分の過去」なのか
 ペルソナに区別がつかず、過去が新規情報に化けて記憶の連続性が壊れるため。
 
-**畳んだ範囲は (persona, model) の持ち物** — 退役は model ごと
-(beat_execution_context.md §3.2) なので、session_anchor 行に載せる。編纂
+**圧縮した範囲は (persona, model) の持ち物** — 古い会話の圧縮管理は model ごと
+(beat_execution_context.md §3.2) なので、session_anchor 行に載せる。Chronicle 生成
 (Chronicle エントリ) 自体は persona に一度なので memory.db 側に一本で置く。
 """
 
@@ -33,10 +33,10 @@ FOLDED_MARKER = "__folded_range__"
 class SessionWindow:
     """いま提示されている提示コンテキストの一式。
 
-    ``raw`` (anchor 以降の生ログ) と ``presented`` (畳んだ範囲を digest に
-    置き換えた実際の提示) を**両方**持つ。退場計画は提示を見て立てるが、
-    「先頭から連続して畳まれた分は anchor が飲み込む」の判定は生ログの並びで
-    しかできないため、片方だけでは足りない。
+    ``raw`` (anchor 以降の生ログ) と ``presented`` (圧縮した範囲を digest に
+    置き換えた実際の提示) を**両方**持つ。古い会話の圧縮 (eviction) 計画は提示を見て
+    立てるが、「先頭から連続して圧縮された分は anchor を前進させて取り込む」の判定は
+    生ログの並びでしかできないため、片方だけでは足りない。
     """
 
     anchor_id: Optional[str]
@@ -56,16 +56,16 @@ class FoldedRange:
     message_ids: List[str]
     start_at: Optional[int] = None
     end_at: Optional[int] = None
-    #: 被覆する Chronicle エントリ (一次あらすじ) の id。
+    #: この圧縮区間に紐づく要約済み Chronicle エントリ (一次あらすじ) の id。
     chronicle_entry_ids: List[str] = field(default_factory=list)
     #: 同エントリの ``ch:N`` 短縮参照の N (ペルソナへの案内に使う)。
     chronicle_short_ids: List[int] = field(default_factory=list)
-    #: この範囲が 1 つの open episode の部分退場だった場合の episode_ref。
+    #: この範囲が 1 つの open episode の部分的な圧縮 (eviction) だった場合の episode_ref。
     episode_ref: Optional[str] = None
-    #: 「生で見せる」印 (arasuji_levels.md §15 読み戻し)。True の範囲は digest に
+    #: 「生で見せる」印 (arasuji_levels.md §15 履歴の復元 / window_refill)。True の範囲は digest に
     #: 置き換えず生ログのまま提示する。**記録自体は消さない** — head のあらすじ枠の
-    #: 除外名簿 (chronicle_entry_ids) として効き続け、再畳み時は印を戻すだけで
-    #: 既存あらすじを再利用できる (編纂の書き直し不要)。
+    #: 除外リスト (chronicle_entry_ids) として効き続け、再圧縮時は印を戻すだけで
+    #: 既存あらすじを再利用できる (Chronicle 生成の書き直し不要)。
     presented_raw: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
@@ -232,12 +232,12 @@ def apply_folds(
         if not fold.message_ids:
             continue
         if fold.presented_raw and all(mid in live_ids for mid in fold.message_ids):
-            # 「生で見せる」印 (§15 読み戻し)。置き換え対象に載せない = 生のまま。
-            # 記録は head の除外名簿・再畳みの再利用のために残っているだけ。
+            # 「生で見せる」印 (§15 履歴の復元)。置き換え対象に載せない = 生のまま。
+            # 記録は head の除外リスト・再圧縮の再利用のために残っているだけ。
             #
             # 印を尊重するのは**範囲全体が提示に居るときだけ**。anchor 前進
             # (§14-2 等) で一部が窓の外に出た印付き区間を生扱いすると、外に
-            # 出た分が digest にも生にも現れず体験が消える (head の除外名簿は
+            # 出た分が digest にも生にも現れず体験が消える (head の除外リストは
             # 効き続けるため)。部分生存になった区間は digest 提示に倒す —
             # 置き換えが範囲全体を要約するので、外に出た分も digest で残る
             # (Codex 指摘 2026-07-30)。

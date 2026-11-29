@@ -701,7 +701,7 @@ class PersonaMixin:
                 # 既存ペルソナがいるため、AIID だけ見て選ぶと既存の私室と番号が
                 # 食い違う (entrance_id_for と同じ、選ぶ側が予約する形)。
                 # ensure_unique は付けない: slug が立つ名前の ID 衝突は下の
-                # 「already exists」で音を立てて返す (Building と同じ裁定 —
+                # 「already exists」で音を立てて返す (Building と同じ設計決定 —
                 # 連番で黙って避けると、名前と違う ID が無言で生まれる)。
                 ai_stem = build_identifier(
                     name,
@@ -770,7 +770,7 @@ class PersonaMixin:
                 SYSTEMPROMPT=system_prompt,
                 DESCRIPTION=f"A new persona named {name}.",
                 AUTO_COUNT=0,
-                # 既定 ON (owner 裁定 2026-07-14)。旧 ACTIVITY_STATE 時代の既定は
+                # 既定 ON (owner の設計決定 2026-07-14)。旧 ACTIVITY_STATE 時代の既定は
                 # "Idle" (自律 OFF) だったが、ライフ (PersonaSchedule の起床・就寝) が
                 # 未設定なら自律 ON でも発火しない (watchdog が "no day_open schedule"
                 # で skip) ため暴走しない。「止めたいものをピンポイントで止める」
@@ -781,10 +781,10 @@ class PersonaMixin:
                 # 保存しないもので、ここで写すと解除しても上書きのモデルが残る
                 # (docs/intent/persona_model_selection.md 決まったこと 1)。
                 DEFAULT_MODEL=None,
-                # 既定 ON (まはー裁定 2026-09-01)。旧 False は「ログインポート直後に
-                # 全量が自動編纂される事故」の防止だったが、その経路は §13 (編纂は
+                # 既定 ON (まはーの設計決定 2026-09-01)。旧 False は「ログインポート直後に
+                # 全量が自動で Chronicle 生成される事故」の防止だったが、その経路は §13 (Chronicle 生成は
                 # 提示窓の中だけ) と §16 (窓の外の過去は明示ボタン + 費用確認のみ) で
-                # 構造的に消滅した。ON で起きるのは会話の営みに伴う窓の畳みだけ。
+                # 構造的に消滅した。ON で起きるのは会話の営みに伴う窓の圧縮だけ。
                 CHRONICLE_ENABLED=True,
                 PRIVATE_ROOM_ID=new_building_id,
                 PERSONA_ROLE=persona_role,

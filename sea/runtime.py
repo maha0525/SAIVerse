@@ -116,18 +116,18 @@ class SEARuntime:
 
         ``pre_generation_check``: 生成の開始前に **Beat ロックの内側**で走る
         再検査。イベント dict を返したら Pulse を開始せず、そのイベントを
-        流して空で返る (None なら通す)。retry の門番が使う — 入口 (API route)
+        流して空で返る (None なら通す)。retry の事前チェック（ガード処理）で使う — 入口 (API route)
         の検査から生成の開始までの間に、別の生成が応答を保存し終えている
-        競合の窓を、生成を直列化している既存の排他の内側で塞ぐ
+        競合の窓を、生成を排他制御（直列実行）している既存のロックの内側で塞ぐ
         (docs/issues/archive/retry_api_has_no_server_side_eligibility_check.md)。
         """
         # Check for cancellation before starting
         if cancellation_token:
             cancellation_token.raise_if_cancelled()
 
-        # Beat ロック + 関所 (beat_execution_context.md §3.4 / execution_ledger.md
+        # Beat ロック + チェックポイント (beat_execution_context.md §3.4 / execution_ledger.md
         # §2.2-2.3): Pulse 本体 (playbook 実行 + 応答後 Metabolism まで) を
-        # persona 単位で直列化する。関所 (pending flush) が通らない場合は
+        # persona 単位で排他制御（直列実行）する。チェックポイント (pending flush) の検証が通らない場合は
         # hold が BeatGateClosedError を投げ、そのまま呼び出し側
         # (PulseController) へ伝播する — 実行は始まっておらず副作用ゼロ。
         # spell → run_playbook の子ライン、Pulse 内の Metabolism / sluice
@@ -140,7 +140,7 @@ class SEARuntime:
             getattr(persona, "persona_id", None),
             purpose=pulse_type or "pulse",
         ):
-            # 生成開始前の再検査 (retry の門番など)。**ロックを取った後・
+            # 生成開始前の再検査 (retry の事前チェックなど)。**ロックを取った後・
             # いかなる副作用 (知覚の検知/消費・履歴書き込み) よりも前**に置く —
             # ここで中止した Pulse は、走った痕跡を一切残さない。
             if pre_generation_check is not None:
@@ -189,7 +189,7 @@ class SEARuntime:
         設定が変わっても、この返事は始めたときのモデルと接続で最後まで書く。
 
         この返事の段 (自律は軽量、それ以外は標準) のモデルの設定ファイルが無ければ、
-        返事の前処理 (実行モデルの解決・読み戻し・床の確保) より前に
+        返事の前処理 (実行モデルの解決・履歴の復元 (window_refill)・最低限残す会話量 (window_floor) の確保) より前に
         ModelUnavailableError で止める。代わりのモデルでは動かさない。知らせは
         チャット画面のエラーと、PulseController が部屋の記録に置く一行
         「(エラーにより、{名前}は発言できませんでした)」で、その部屋に居合わせた
@@ -245,19 +245,19 @@ class SEARuntime:
         from sea.pulse_context import aspect_from_pulse_type
         _root_aspect = aspect_from_pulse_type(pulse_type)
 
-        # --- 応答前の窓の手当て (読み戻し → 最終防衛ライン) ---
+        # --- 応答前の窓の手当て (履歴の復元 (window_refill) → 最終防衛ライン) ---
         # **いかなる永続化よりも前**に置く (Codex 三巡目 #1): この後の MCP
         # 取得・知覚の検知/消費・建物発言の取り込み・schedule プロンプトの
-        # 記録より先に走らせる。最終防衛ラインが見送った (WindowFloorUnmetError)
+        # 記録より先に走らせる。最終防衛ラインでスキップされた (WindowFloorUnmetError)
         # Pulse は再試行されるので、その前に schedule プロンプトを書いたり知覚を
         # 消費したりすると、再試行のたびに同じプロンプトが積まれ・知覚が Playbook
-        # 未実行のまま燃える。二段は帳簿 (session_anchor 行) しか書かず、その
+        # 未実行のまま燃える。この二段階では DB 記録 (session_anchor 行) しか書かず、その
         # 書き込みは冪等 (次の Pulse が同じ計画を立て直す) なので、ここで走って
-        # よい。非常畳み (§14-3) はここではなく知覚の消費の**後**・LLM 呼び出しの
+        # よい。返答前の緊急圧縮 (§14-3) はここではなく知覚の消費の**後**・LLM 呼び出しの
         # 前 (下) — 上限との比較は「この Pulse で実際に送る合計」で行うため、
         # この Pulse で差し込まれる知覚を含めて測る (Codex 四巡目 #4)。
         def _refuse_pulse(reason: str) -> None:
-            """床を用意できない回の見送り (ERROR + ユーザー Pulse への通知 + 型付き例外)。"""
+            """最低限残す会話量 (window_floor) を確保できない回のスキップ (ERROR + ユーザー Pulse への通知 + 型付き例外)。"""
             LOGGER.error(
                 "[metabolism] window floor unmet (%s); skipping this pulse without "
                 "running the playbook (persona=%s pulse_type=%s)",
@@ -277,8 +277,8 @@ class SEARuntime:
                 f"{getattr(persona, 'persona_id', None)} (pulse_type={pulse_type})"
             )
 
-        # 実行 model の解決に失敗したら床未達として見送る (Codex 八巡目 #1):
-        # None のまま進むと読み戻し・床は persona.model の窓を検証し、Playbook は
+        # 実行 model の解決に失敗したら最低限残す会話量 (window_floor) 未達としてスキップする (Codex 八巡目 #1):
+        # None のまま進むと履歴の復元 (window_refill) と下限 (window_floor) の確保は persona.model の窓を検証し、Playbook は
         # 別の model (auto → 軽量) で走りうる — 検証した窓と喋る窓が食い違う。
         _pre_model_key: Optional[str] = None
         try:
@@ -299,13 +299,13 @@ class SEARuntime:
         # その契約が破れた場合だけなので、見送る (Codex 九巡目)。
         if not _pre_model_key or _pre_model_key in ("unknown", "None"):
             _refuse_pulse("no execution model")
-        # 読み戻し (arasuji_levels.md §15): 非常畳みの対称。Pulse が始まった
-        # 時点で窓の会話文が残す量を下回っていたら、応答より先に畳んだ
-        # あらすじを新しい順に開き直す (LLM なし・帳簿のみ)。通常は "skip" で
-        # 素通り。非常畳みより先に走るが、非常畳みの退場は会話の行を残す量
-        # ぶん守る (f288f003) ので、ここで確保した行は非常畳みの後も残る。
+        # 履歴の復元 (window_refill) (arasuji_levels.md §15): 返答前の緊急圧縮の対称。Pulse が始まった
+        # 時点で窓の会話文が残す量を下回っていたら、応答より先に圧縮した
+        # あらすじを新しい順に復元する (LLM なし・DB 記録のみ)。通常は "skip" で
+        # 通過。返答前の緊急圧縮より先に走るが、返答前の緊急圧縮での古い会話の圧縮 (eviction) は会話の行を残す量
+        # ぶん守る (f288f003) ので、ここで確保した行は返答前の緊急圧縮の後も残る。
         # 最終防衛ラインと同じく**全種の Pulse** で走らせる (2026-09-05
-        # まはー裁定): 自律→会話と連続したとき、自律側で窓が手当てされないと
+        # まはー設計決定): 自律→会話と連続したとき、自律側で窓が手当てされないと
         # 会話側で窓が変わり、キャッシュヒットしなくなる。
         try:
             self.session_lifecycle.maybe_run_window_refill(
@@ -314,16 +314,16 @@ class SEARuntime:
         except Exception:
             LOGGER.exception("[metabolism] window refill failed")
         # 最終防衛ライン (docs/issues/window_floor_and_refill_redesign.md): 窓の
-        # 会話の行が残す量を下回ったまま発話させない。読み戻しが何かの理由で
+        # 会話の行が残す量を下回ったまま発話させない。履歴の復元 (window_refill) が何かの理由で
         # 埋め切れなくても、起点より古い会話があるかぎり生のまま読み足す。
         # 自律の発話も発話なので全 pulse_type に置く (軽量 model の窓は、その
         # model に水位が無ければ従来どおり skip)。
-        # 不変条件は発話より優先 (Codex 一巡目 #1): 床を用意できなかった
+        # 不変条件は発話より優先 (Codex 一巡目 #1): 最低限残す会話量 (window_floor) を用意できなかった
         # ("unmet" / 例外) 回は Playbook を走らせない。ユーザー Pulse には
         # error イベントで**一度だけ**知らせ、自律 Pulse はログだけ。そのうえで
         # 型付き例外を送出する — [] を返すと PulseController が "completed" と
-        # 記帳し、schedule の occurrence が実行なしで消費される (Codex 二巡目 #2)。
-        # PulseController はこの例外を floor_unmet として畳み (二つ目の error は
+        # 書き込み、schedule の occurrence が実行なしで消費される (Codex 二巡目 #2)。
+        # PulseController はこの例外を floor_unmet として扱い (二つ目の error は
         # 出さない)、ScheduleManager は failed (再試行安全) に分類する。
         try:
             floor_status = self.session_lifecycle.ensure_window_floor(
@@ -344,7 +344,7 @@ class SEARuntime:
         # notify=False: 直後の検知フェーズが無条件で全 Section を見るので、
         # ここで検知器を呼ぶと同じ差分を二度検知することになる。
         # per_persona サーバーが無い環境では has_per_persona_servers の
-        # 前置き判定だけで即戻る。
+        # 事前判定だけで即戻る。
         refresh_mcp_tools_at_head(
             persona, self.manager, building_id, connect=True, notify=False,
             model_key=_pre_model_key,
@@ -377,17 +377,17 @@ class SEARuntime:
             LOGGER.exception("[auto_ingest] Failed in run_meta_user")
 
         # --- 同席の相手との再会の想起 (バッファへ push) ---
-        # 取り込みの**後**・消費の**前**に置く。想起の門
+        # 取り込みの**後**・消費の**前**に置く。想起の事前チェック
         # (HistoryManager.should_recall_persona) は「直近の履歴に相手の痕跡が
         # あるか」で判定するので、直前にその相手が喋った回は、その発言が上の
-        # 取り込みで履歴に入ってから門に見せないと「久しぶりの相手」に化けて、
+        # 取り込みで履歴に入ってからこのチェックを通さないと「久しぶりの相手」に化けて、
         # 会話中の相手にまで過去会話 6 件が積まれる (2026-09-07、
         # docs/issues/perception_state_pushed_at_event_time.md)。消費より前なのは
         # 検知フェーズと同じ理由 — 同じ Pulse で積んで同じ Pulse で読む。
         # 他の段とは独立の best-effort (落ちても Pulse は止めない)。
         # もう一つの Pulse root (sea/work_session.py) には置かない: 作業セッション
         # は建物発言の取り込みも世界状態の検知も持たない「指示書に向かうコマ」で、
-        # 門に見せる会話の文脈がそもそも組まれていない。同席の相手の想起は本人が
+        # 判定に渡す会話の文脈がそもそも組まれていない。同席の相手の想起は本人が
         # 会話の Pulse を打つ回に出る。
         try:
             from sea.head_pipeline import inject_copresence_recall
@@ -409,7 +409,7 @@ class SEARuntime:
             sai_mem = getattr(persona, "sai_memory", None)
             if sai_mem is not None:
                 # pulse_id はこの時点ではまだ採番されていない (state["_pulse_id"]
-                # は run_playbook で立つ) ので NULL 記帳。manager は消費バッチの
+                # は run_playbook で立つ) ので NULL を書き込む。manager は消費バッチの
                 # episode_id 照会用 (層0タグと同じ供給源)。
                 sai_mem.flush_perception_buffer(manager=self.manager)
         except Exception:
@@ -444,7 +444,7 @@ class SEARuntime:
             if playbook is None:
                 LOGGER.warning("Meta playbook '%s' not found; aborting execution", meta_playbook)
                 # 例外にはしない (runtime_outcome は completed のまま — schedule の
-                # 台帳の分類を動かさない)。発言が生まれなかった理由として、この
+                # DB 記録の分類を動かさない)。発言が生まれなかった理由として、この
                 # 実行の札に記録する — PulseController._execute_unlocked が読み、
                 # 部屋の記録へ一行置く (docs/intent/no_utterance_error_notice.md)。
                 from api.ui_messages import ui_message
@@ -489,13 +489,14 @@ class SEARuntime:
         effective_args = dict(args or {})
         if user_input and "input" not in effective_args:
             effective_args["input"] = user_input
-        # 非常畳み (arasuji_levels.md §14-3): 話しかけた時点で提示ウィンドウが
+        # 返答前の緊急圧縮 (arasuji_levels.md §14-3): 話しかけた時点で提示ウィンドウが
         # 高水位を既に超過しているイレギュラー (休眠 model の復帰等) は、応答
-        # より先に畳んで呼び出し失敗の連鎖を断つ。通常は "skip" で素通り。
+        # より先に圧縮して呼び出し失敗の連鎖を断つ。通常は "skip" で通過。
         # 位置は知覚の消費の**後**・LLM 呼び出しの前 — 判定は「この Pulse で
         # 実際に送る合計」(この Pulse で差し込まれる知覚を含む) で行う
-        # (Codex 四巡目 #4)。読み戻し・床 (上) が確保した会話の行は、退場計画の
-        # 保護範囲 (残す量、行だけで数える) の内側なので畳まれない。
+        # (Codex 四巡目 #4)。履歴の復元 (window_refill)・最低限残す会話量 (window_floor、上) で
+        # 確保された会話の行は、古い会話の圧縮 (eviction) 計画の保護範囲 (残す量、
+        # 行だけで数える) の内側なので圧縮されない。
         try:
             self.session_lifecycle.maybe_run_emergency_precompaction(
                 persona, building_id, event_callback, model_key=_pre_model_key,
@@ -841,7 +842,7 @@ class SEARuntime:
         ``base_model`` が構造化出力に対応していれば None (差し替えない)。対応して
         いなければ返事の始まりに決めた軽量モデル (``binding.model_for``)。軽量
         モデルも対応していなければ LLMError。接続は作らない — 読むのはモデル設定
-        (``supports_structured_output``) と ``binding`` の控えだけ。
+        (``supports_structured_output``) と ``binding`` に保持された値だけ。
         """
         from saiverse.model_configs import supports_structured_output
         from saiverse.persona_model_selection import TIER_LIGHTWEIGHT
@@ -874,7 +875,7 @@ class SEARuntime:
         :meth:`_decide_base_llm_model` と :meth:`_structured_output_model` を通す):
         標準モデルが構造化出力に対応しなければ軽量モデルへ差し替え、どちらも
         非対応なら LLMError。接続の作成・llama.cpp のサーバーの起動・疎通の確認は
-        しない — LLM を呼ばない見積もり (例: 後から通す採取の dry、
+        しない — LLM を呼ばない見積もり (例: 後から実行する記憶抽出 (Sluice) の dry 実行、
         sea/sluice.py の plan_sluice_capture) のための口。
 
         :meth:`select_llm_client` と違い、接続を作れるか (設定ファイルが無い・
@@ -1207,7 +1208,7 @@ class SEARuntime:
            を名指しした起動。指定した行為が承認にあたるので、確認し直さない。
            ``user_only`` (設定画面の表示は「ユーザー指定時のみ」、確認ダイアログの
            「ペルソナには使わせない」が書き込む値) もここで通る — 禁止の対象は
-           ペルソナであってユーザー本人ではない (まはー裁定 2026-08-17)。
+           ペルソナであってユーザー本人ではない (まはーの設計決定 2026-08-17)。
            **承認されているのは「その起動」であって Pulse ではない** — 同じ
            Pulse の中でペルソナが別の Playbook を思いついて唱えた場合は、
            下の通常の道を通る (Pulse 種別で許すと、設定画面で選んだ覚えのない
@@ -1878,7 +1879,7 @@ class SEARuntime:
             LOGGER.warning("[sea] Cannot flush pulse_logs: SAIMemory adapter unavailable for persona=%s",
                            getattr(persona, "persona_id", None))
             return
-        # thread の記帳は flush 時点の adapter 現在値。旧 PulseContext.thread_id は
+        # thread の書き込みは flush 時点の adapter 現在値。旧 PulseContext.thread_id は
         # 生成時に一度だけ解決され Stelis 切替を反映しない死に値だったため廃止
         # (beat_execution_context.md §3.4)。
         try:
@@ -2097,7 +2098,7 @@ class SEARuntime:
         # -- 層0タグ (origin_episode) は束 6c (2026-08-22) で退役した --
         # エピソードという専用の記録行を持たなくなったので (v3 §7)、新しい
         # メッセージへ出来事参照を刻む手も消える。既存メッセージに付いた
-        # origin_episode は残置 (読み手が無視する — v3 §9-8 の裁定「書き換えない」)。
+        # origin_episode は残置 (読み手が無視する — v3 §9-8 の設計決定「書き換えない」)。
 
         if msg_metadata:
             message["metadata"] = msg_metadata
@@ -2221,7 +2222,7 @@ class SEARuntime:
 
     #: keep-alive の末尾メッセージ。意味的に不活性 (何のイベントでもない) で、
     #: SAIMemory には保存されない — 次の本物の呼び出しのリクエストには現れず、
-    #: 共有 prefix (head + 履歴) だけがキャッシュ上で温め直される。role=system の
+    #: 共有 prefix (head + 履歴) だけがキャッシュ上で有効期限を延長される。role=system の
     #: システム通知として足す (docs/intent/system_notice_delivery.md)。
     _KEEPALIVE_TAIL = (
         "（キャッシュ維持のための自動処理です。世界では何も起きていません。"
@@ -2241,12 +2242,12 @@ class SEARuntime:
         - **判断はしない**: playbook もスペルも走らず、応答は破棄される
         - **記憶に残らない**: SAIMemory へは一切書かない (discardable ですらない)
         - **Beat ロック対象外**: 生成はするが記憶に書かない軽量 Beat のため、
-          beat_gate.hold は取らない (直列化の目的 = 記憶の一直線性に関与しない。
+          beat_gate.hold は取らない (排他制御 (直列実行) の目的 = 記憶の一直線性に関与しない。
           beat_execution_context.md §2.2 の工事で意図的に対象外とした)
         - **キャッシュ経済**: 共有 prefix が cache read でヒットし、プロバイダ側の
           TTL ウィンドウが更新される。成功時は ``SessionLifecycle.touch_anchor_after_llm_call``
           が anchor を touch → 次回 keep-alive が再予約される (従来と同じ連鎖)
-        - **自然停止**: 失効済み (温め直しても意味がない) / 自律 OFF /
+        - **自然停止**: 失効済み (有効期限を延長しても意味がない) / 自律 OFF /
           呼び出し失敗のときは touch しない → 連鎖は止まり、次の本物の呼び出し
           まで keep-alive は走らない
 
@@ -2258,8 +2259,8 @@ class SEARuntime:
         if persona is None:
             LOGGER.debug("[keepalive] persona not found: %s", persona_id)
             return False
-        # 自律行動が OFF のペルソナは温め直さない — keep-alive 連鎖はここで
-        # 自然に止まり、次の本物の呼び出しまで走らない。
+        # 自律行動が OFF のペルソナはキャッシュの有効期限を延長しない — keep-alive 連鎖は
+        # ここで自然に止まり、次の本物の呼び出しまで走らない。
         if not bool(getattr(persona, "autonomy_enabled", False)):
             LOGGER.debug(
                 "[keepalive] skipped (persona=%s autonomy disabled)", persona_id,
@@ -2271,8 +2272,8 @@ class SEARuntime:
         # touch せず連鎖を自然停止する — ここで return するため、この後の
         # schedule_cache_ttl_pulse への再予約にも到達しない (二重管理を避ける
         # 単一の集約点)。lives 未宣言の日 / ペルソナは常に許可 (完全後方互換)。
-        # 判定失敗時は許可側にフォールバックする (安全側は「温め続ける」— 谷
-        # 判定の誤りで温もりを止めてしまう方が実害が大きい)。
+        # 判定失敗時は許可側にフォールバックする (安全側は「有効期限の延長を続ける」—
+        # 谷判定の誤りでキャッシュ維持を止めてしまう方が実害が大きい)。
         try:
             from saiverse.day_plan import is_keepalive_allowed
             if not is_keepalive_allowed(manager, persona_id):
@@ -2311,8 +2312,8 @@ class SEARuntime:
             )
             return False
 
-        # anchor の生存確認: 既に失効しているキャッシュは温め直さない
-        # (全額書き直しになるだけ。次の本物の呼び出しが自然に張り直す)。
+        # anchor の生存確認: 既に失効しているキャッシュは有効期限を延長しない
+        # (全額書き直しになるだけ。次の本物の呼び出しが自然に再作成する)。
         try:
             entry = self.session_lifecycle.load_anchor_entry(persona_id, model_key)
             if not entry or not entry.get("updated_at"):
@@ -2352,9 +2353,9 @@ class SEARuntime:
             # メインラインと同じ既定 requirements で context を組む — 共有 prefix
             # (head + main_line 履歴) が前回の本物の呼び出しと一致することが
             # キャッシュヒットの条件。head は (persona, model) の Session ごとに
-            # 一つ (beat_execution_context.md §3.1) なので、見張り対象 model の
+            # 一つ (beat_execution_context.md §3.1) なので、監視対象 model の
             # head を明示で指定する (lightweight Session を default の head で
-            # 温めると別 prefix になりキャッシュを壊す)。
+            # キャッシュ延長すると別 prefix になりキャッシュを壊す)。
             # persist_anchor_advance=False: keepalive は Beat ロックの外を走る
             # ため、組成中に §14-2 の anchor 前進 (行書き込み) を発火させない —
             # ロック外の書き込みは並走 Beat の前進・fold 更新と競合する
@@ -2371,7 +2372,7 @@ class SEARuntime:
             if composed_anchor != entry.get("anchor_id"):
                 # 生存確認から組成までの間に anchor が動いた (TTL 境界を跨いだ /
                 # 並走 Beat が前進した)。この prefix はもうキャッシュと一致しない
-                # ので温めても無駄 — LLM を呼ばず連鎖を自然停止する。
+                # ので有効期限を延長しても無駄 — LLM を呼ばず連鎖を自然停止する。
                 LOGGER.info(
                     "[keepalive] prefix anchor diverged during composition "
                     "(persona=%s model=%s row=%s composed=%s); skipping warm",
@@ -2393,9 +2394,9 @@ class SEARuntime:
                     execution_context = execution_context.with_model(_ka_model)
             else:
                 # (persona, model) 独立監視 (beat_execution_context.md §3.1):
-                # 見張り対象の Session が persona.model 以外 (自律 Pulse 等の
+                # 監視対象の Session が persona.model 以外 (自律 Pulse 等の
                 # lightweight main-line Session) の場合は、その model の client
-                # で温める。呼んでいない model の cache を触らない (不変条件 §4-2)。
+                # でキャッシュの有効期限を延長する。呼んでいない model の cache を触らない (不変条件 §4-2)。
                 execution_context = execution_context.with_model(model_key)
                 lightweight_model = (
                     getattr(persona, "lightweight_model", None)
@@ -2453,9 +2454,9 @@ class SEARuntime:
                     persona_id, exc_info=True,
                 )
             # 成功 = anchor touch → 次の keep-alive が再予約される。
-            # anchor_id は生存確認で読んだ「見張り対象 model の行」の値 (call-local)。
+            # anchor_id は生存確認で読んだ「監視対象 model の行」の値 (call-local)。
             # keepalive は Beat ロックの外を走る唯一の touch なので CAS で書く —
-            # LLM 呼び出し中に anchor 前進 (§14-2 / 退場) が起きていたら、この
+            # LLM 呼び出し中に anchor 前進 (§14-2 / 古い会話の圧縮 (eviction)) が起きていたら、この
             # touch は捨てられた提示ウィンドウの主張であり棄却される
             # (Codex 3〜4巡目 2026-07-30)。
             self.session_lifecycle.touch_anchor_after_llm_call(
@@ -2475,7 +2476,7 @@ class SEARuntime:
         """Check per-persona 自動想起 (記憶アーキv2 ゾーン C) トグルを DB から確認する。
 
         False の場合、sea/runtime_context.py の _maybe_inject_auto_recall は
-        末尾注入を行わず、粘着台帳もリセットする。手動想起 (recall_entry /
+        末尾注入を行わず、粘着状態の DB 記録もリセットする。手動想起 (recall_entry /
         recall_navigate スペル) には影響しない。デフォルト True。
         """
         persona_id = getattr(persona, "persona_id", None)
@@ -2665,8 +2666,8 @@ class SEARuntime:
                     attachment_notes.append(f"ドキュメント「{item_name}」")
 
             if SAID_CONTENT_KEY in metadata:
-                # 発言の本文はもう書き換えないので、控え (足す前の本文) を持つ
-                # 発言は無い。控えがあるなら記録に紛れ込んだもの (送り手が書いた
+                # 発言の本文はもう書き換えないので、元の本文の退避データ (足す前の本文) を持つ
+                # 発言は無い。そのデータがあるなら記録に紛れ込んだもの (送り手が書いた
                 # 等) なので、読み手 (saiverse.media_utils.said_content) へ渡す
                 # 前に外す。
                 msg = {

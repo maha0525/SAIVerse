@@ -1053,7 +1053,7 @@ def backfill_item_short_ids(db_path: str) -> None:
 def _backfill_schedule_instance_tokens(engine) -> None:
     """persona_schedule の NULL INSTANCE_TOKEN に行一生トークンを採番する (冪等)。
 
-    W3 Codex 第三陣: 台帳冪等キー ``{schedule_id}:{instance_token}:{occurrence}``
+    W3 Codex 第三陣: 記録テーブル (execution_ledger) 冪等キー ``{schedule_id}:{instance_token}:{occurrence}``
     の instance_token は行作成時に書き手が採番するが、列追加 (追加系 ALTER)
     直後の既存行は NULL のまま。NULL 行は読み手が "legacy" として扱うため
     動作はするが、legacy 同士では SCHEDULE_ID 再利用の分離が効かない —
@@ -1089,7 +1089,7 @@ def _backfill_city_display_names(engine) -> None:
     移送元を DESCRIPTION にするのは、**チュートリアルで街の名前を入力した人の
     入力を落とさない**ため。DESCRIPTION が seed の説明文のままだった世界では
     表示名が一度だけ説明文になるが、それはマップ画面の編集で直せる (取り返しが
-    つく側の不都合を選ぶ)。まはー裁定 (2026-08-14) により DESCRIPTION 自体は
+    つく側の不都合を選ぶ)。まはーによる設計決定 (2026-08-14) により DESCRIPTION 自体は
     消さず両方に残す。
 
     DESCRIPTION も空の世界では CITY_SLUG を入れる (表示名が空でも UI は
@@ -1137,7 +1137,7 @@ def _backfill_day_plan_refs(engine) -> None:
     """persona_day_plan.slots_json のコマ ref を ``desire:N`` → ``task:N`` に統合する。
 
     参照アドレッシング統一 (Q2=A): 欲求とタスクは同一 short_id 空間なので、
-    prefix を task: に畳むだけで実体は変わらない。移行対象は構造化データのみで、
+    prefix を task: に統一するだけで実体は変わらない。移行対象は構造化データのみで、
     過去の自然文は触らない (reference_addressing.md §5)。冪等なので毎起動で呼んでも
     害はない (desire: を含む行だけを LIKE で拾って書き換える)。schema 変更を伴わない
     データ移行なので needs_migration では拾えず、起動時に無条件で呼ぶ。
@@ -1191,16 +1191,16 @@ def _backfill_desire_stage_normalization(engine) -> None:
 
     concept_consolidation.md P3c-0「stage を読み出し時導出から書き込み時刻印へ」の
     main DB 側移行。schema 変更を伴わないデータ移行なので needs_migration では
-    拾えず、起動ごとに無条件で呼んで問題ない (各ステップとも実行後は対象行が
+    拾えず、起動ごとに無条件で問題ない (各ステップとも実行後は対象行が
     残らないため冪等)。
 
     **順序 (a)→(b) は不変条件**: 先に parent_kind='note' を外すと、stage 導出の
     根拠 (parent_kind='note' → candidate) が消えて誤って adopted に刻まれる。
 
     (a) stage IS NULL の全行に derive_stage() 相当を CASE で刻印
-    (a2) stage='candidate' で帳簿無し (desire_state IS NULL) の行に帳簿を
-        バックフィルする — 帳簿カラム導入前に生まれた古い候補行が対象。
-        「stage=candidate ⇒ 帳簿を持つ」の不変条件 (create_task が新規行で
+    (a2) stage='candidate' で DB 記録無し (desire_state IS NULL) の行に DB 記録を
+        バックフィルする — 状態記録カラム導入前に生まれた古い候補行が対象。
+        「stage=candidate ⇒ DB 記録を持つ」の不変条件 (create_task が新規行で
         保証) を既存行にも揃える。鮮度の起点は既存の created_at (decay の
         フォールバックと同じ基準なので減衰挙動は変わらない)
     (b) parent_kind='note' の行を親なし (parent_kind/note_id を NULL) にする
@@ -1228,7 +1228,7 @@ def _backfill_desire_stage_normalization(engine) -> None:
                     result_a.rowcount,
                 )
 
-            # (a2) 古い候補行への帳簿バックフィル (stage=candidate ⇒ 帳簿あり)
+            # (a2) 古い候補行への DB 記録バックフィル (stage=candidate ⇒ DB 記録あり)
             result_a2 = conn.execute(text("""
                 UPDATE persona_task SET
                     desire_state = 'fresh',
@@ -1379,7 +1379,7 @@ def _assign_initial_slot_numbers(engine) -> None:
 
 
 def _ensure_execution_ledger_tables(engine) -> None:
-    """実行台帳 2 テーブル (execution_ledger / execution_outbox) を軽量パスで揃える。
+    """実行記録テーブル 2 種 (execution_ledger / execution_outbox) を軽量パスで揃える。
 
     docs/intent/execution_ledger.md Phase 0。新規テーブルは needs_migration →
     try_additive_migration の汎用パス (missing_tables → CREATE TABLE) でも作られる
@@ -1400,7 +1400,7 @@ def _ensure_execution_ledger_tables(engine) -> None:
 
 
 def ensure_execution_ledger_tables(db_path: str) -> None:
-    """実行台帳テーブルの軽量シンクを単体で走らせるエントリポイント。"""
+    """実行記録テーブル (execution_ledger) の軽量シンクを単体で走らせるエントリポイント。"""
     engine = create_engine(f"sqlite:///{db_path}")
     try:
         _ensure_execution_ledger_tables(engine)
@@ -1412,7 +1412,7 @@ def _ensure_episode_inheritance_table(engine) -> None:
     """継承エッジ (episode_inheritance) を軽量パスで揃える。
 
     experience_structure.md §3.3 / 完了計画書 W13。新規テーブルは
-    needs_migration → try_additive_migration の汎用パスでも作られるが、実行台帳・
+    needs_migration → try_additive_migration の汎用パスでも作られるが、実行記録テーブル (execution_ledger)・
     Building Memory と同様「テーブル追加は素早く確実に適用したい」ため
     CREATE TABLE IF NOT EXISTS 相当の冪等な軽量シンク経路を別途持つ
     (schema_sync.ensure_table_columns_indexes に委譲)。既存 DB に対しては
@@ -1439,8 +1439,8 @@ def ensure_episode_inheritance_table(db_path: str) -> None:
 def _ensure_task_book_table(engine) -> None:
     """タスク帳 (task_book) を軽量パスで揃える。
 
-    autonomous_behavior_v3.md §4.1-2 (相手のある一件の台帳)。新規テーブルは
-    needs_migration → try_additive_migration の汎用パスでも作られるが、実行台帳・
+    autonomous_behavior_v3.md §4.1-2 (相手のある一件の記録テーブル)。新規テーブルは
+    needs_migration → try_additive_migration の汎用パスでも作られるが、実行記録テーブル (execution_ledger)・
     継承エッジと同様「テーブル追加は素早く確実に適用したい」ため
     CREATE TABLE IF NOT EXISTS 相当の冪等な軽量シンク経路を別途持つ
     (schema_sync.ensure_table_columns_indexes に委譲)。既存 DB に対しては
@@ -1483,7 +1483,7 @@ def _ensure_runtime_alerts_table(engine) -> None:
     """動作中の警告 (runtime_alerts) を軽量パスで揃える。
 
     docs/intent/runtime_alerts.md。新規テーブルは needs_migration →
-    try_additive_migration の汎用パスでも作られるが、実行台帳・タスク帳と同様
+    try_additive_migration の汎用パスでも作られるが、実行記録テーブル (execution_ledger)・タスク帳と同様
     「テーブル追加は素早く確実に適用したい」ため CREATE TABLE IF NOT EXISTS 相当の
     冪等な軽量シンク経路を別途持つ (schema_sync.ensure_table_columns_indexes に
     委譲: 未作成なら CREATE / 列不足なら ALTER / インデックス不足なら CREATE INDEX)。
@@ -1703,7 +1703,7 @@ def _ensure_feed_tables(engine) -> None:
 
     docs/intent/rss_feed_intake.md。新規テーブルは needs_migration →
     try_additive_migration の汎用パス (missing_tables → CREATE TABLE) でも作られる
-    が、実行台帳・Building Memory と同様「テーブル追加は素早く確実に適用したい」
+    が、実行記録テーブル (execution_ledger)・Building Memory と同様「テーブル追加は素早く確実に適用したい」
     ため冪等な軽量シンク経路を別途持つ。既存 DB へはテーブル追加 (購読 0 本で
     無害) に加え、欠落列の補修・既存 NULL の既定値埋め (二十二巡目 Z3)・
     重複修復・feed_item の AUTOINCREMENT 再構築・採番高水位の継承・一意
@@ -1726,7 +1726,7 @@ def _ensure_feed_tables(engine) -> None:
     この機能の開発期の DB にのみ存在しうる。記事・カーソルは再取得で再生
     する消耗データなので、決定論の削除修復が安全。重複を例外で表明して
     migration を止めると Web UI が起動できず、「UI から削除して再実行」の
-    案内自体が実行不能になる (2026-08-03 裁定)。
+    案内自体が実行不能になる (2026-08-03 設計決定)。
 
     修復後の index 作成失敗は migration 失敗として例外で表明する (続行
     しない) — 修復済みの DB で作成が失敗する正当な理由は無い。index 無しで
@@ -1953,7 +1953,7 @@ def _repair_duplicate_feed_rows(conn) -> None:
 
     - feed_subscription: 同一 (FIXTURE_ID, FEED_URL) は最古の 1 行
       (rowid 最小) を残して後発を削除。従属する feed_item /
-      feed_read_cursor も同一 transaction で道連れ削除。
+      feed_read_cursor も同一 transaction で連動削除。
     - feed_item: 同一 (SUBSCRIPTION_ID, GUID) は rowid 最小を残す。
     - feed_read_cursor: 同一 (PERSONA_ID, SUBSCRIPTION_ID) は既読が
       最も進んだ行 (LAST_ITEM_ID 最大、同値なら rowid 最小) を残す —
@@ -2087,7 +2087,7 @@ def _rebuild_feed_item_with_autoincrement(conn) -> None:
         f'WHERE {required_pred}'
     ))
     # DROP は旧テーブルに付いていた index (idx_feed_item_sub / 補修済みの
-    # uq_feed_item_sub_guid) も道連れに消す — 新テーブル側へここで作り直す
+    # uq_feed_item_sub_guid) も連動して削除する — 新テーブル側へここで作り直す
     # (uq index は直後の _ensure_feed_tables の補修が立てる)
     conn.execute(text('DROP TABLE feed_item_pre_autoinc'))
     conn.execute(text(
@@ -2280,7 +2280,7 @@ def _feed_copy_filter_select(table_name: str, *, source_inspector, dialect):
       等の参照キー) が NULL の行は WHERE でスキップする — 修復不能な
       消耗データで、素通しすると新スキーマの NOT NULL で migration 全体が
       落ちる。キー NULL の購読はコピーされないため、その購読を親に持つ
-      子行も勝者述語のキー非 NULL 条件で道連れに除外する (孤児を新 DB へ
+      子行も勝者述語のキー非 NULL 条件で連動して除外する (孤児を新 DB へ
       持ち込まない)。除外件数は呼び出し側が WARNING で表明する。
 
     敗者購読の記事・健康状態 (失敗回数等) を勝者へマージすることはしない —

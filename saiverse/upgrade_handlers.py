@@ -102,8 +102,8 @@ def _insert_upgrade_notification(persona_id: str) -> None:
     (kind='world_state') へ移送した。冪等は upgrade_id の二段照合:
 
     - legacy: 移送前に messages へ直挿しされた行 (metadata.upgrade_id)。
-    - 台帳: 知覚バッファの全行 (未消費 + 消費済み — 消費済み行も残るので、
-      消費を跨いでも「もう届けた」が台帳だけで分かる)。
+    - DB 記録: 知覚バッファの全行 (未消費 + 消費済み — 消費済み行も残るので、
+      消費を跨いでも「もう届けた」が DB 記録だけで分かる)。
     """
     import json as _json
     from saiverse_memory.adapter import SAIMemoryAdapter
@@ -341,7 +341,7 @@ def _v0_3_0_dev3_spell_enabled_default_on(*, session: "Session", ai: "AI") -> No
 
 # ---- v0.3.0.dev4: v1 自律系 Playbook (track_autonomous 等) の退役巻き取り ----
 
-# 概念再編⑥ P2c-3 (2026-07-10、④オートノミー整理「時間割へ完全移行」裁定) で
+# 概念再編⑥ P2c-3 (2026-07-10、④オートノミー整理「時間割へ完全移行」の設計決定) で
 # 退役した v1 自律系 Playbook の名前。public JSON 除去 + playbook_sync の DB prune
 # により実体が消えるため、参照が残っていると Pulse 起動時に Playbook not found に
 # なる。詳細: docs/overview/v030_release_worklist.md ④ /
@@ -552,7 +552,7 @@ def replace_all_playbooks(
     (meta_user 等 37 本) がアップグレード後の DB に永久残留する。ペルソナが
     Playbook を作る経路はリリース版にも現行にも存在しない (2026-08-29 まはー
     確認済み) ため、DB の全 Playbook 行は機械取り込み由来とみなし、選別せず
-    全置き換えする (2026-08-29 まはー裁定)。
+    全置き換えする (2026-08-29 まはーの設計決定)。
 
     実行順序の前提: 本処理は main.py の run_startup_upgrade (main.py:458) の中で
     走り、同じ起動の sync_playbooks_from_files (main.py:491) より必ず前に来る。
@@ -567,7 +567,7 @@ def replace_all_playbooks(
        あれば例外で止める (集合が不完全なまま削除すると、壊れていた分が欠けて
        確定するため)。0 件でも例外で止める — sync が何も再取り込みできない
        環境で全削除すると Playbook ゼロの世界になるため。
-    3. 全行の全カラムを JSON でバックアップし、読み戻して行数を検算。
+    3. 全行の全カラムを JSON でバックアップし、再読み込みして行数を検算。
        書き込み失敗・検算失敗は例外で止め、削除には進まない。
     4. playbooks 全行 DELETE。
     5. playbook_permission から、現行ファイル名集合に無い playbook_name の行を
@@ -640,7 +640,7 @@ def replace_all_playbooks(
     backup_path.write_text(
         json.dumps(serialized, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    # 読み戻し検算 — 破損したバックアップを頼りに削除へ進まない
+    # 再読み込み検算 — 破損したバックアップを頼りに削除へ進まない
     restored = json.loads(backup_path.read_text(encoding="utf-8"))
     if len(restored) != len(rows):
         raise RuntimeError(
@@ -685,7 +685,7 @@ def _v0_3_1_memopedia_index_default_on(*, session: "Session", ai: "AI") -> None:
     廃止し、自動想起 (ゾーンC) + 深掘りスペルへ一本化した際、本トグルは
     「メモ帳として Memopedia を能動的に使うユーザー向けの脱出経路」として
     デフォルト OFF で置かれた。しかし自動想起はまだ索引の常時表示を置き換え
-    られる完成度に達していないため、2026-09-01 のまはー裁定でデフォルト ON へ
+    られる完成度に達していないため、2026-09-01 のまはーの設計決定でデフォルト ON へ
     戻した。v0.3.1 でカラムデフォルトを True に変更したが、既存 DB の行には
     既に False が保存済みで、スキーマ差分が出ないため ``database/migrate.py``
     のどの経路でも書き換わらない。そこでバージョン認識アップグレードで既存
@@ -1005,7 +1005,7 @@ HANDLERS: List[UpgradeHandler] = [
         run=_no_op_ai_upgrade,
         description="Empty release edge 0.3.5 -> 0.3.6 (code-only hotfix, no data migration).",
     ),
-    # ---- v0.3.7: 編纂ジョブの台帳心拍と unknown の照合 (コード修正のみ) ----
+    # ---- v0.3.7: Chronicle 生成ジョブの DB 記録の心拍と unknown の照合 (コード修正のみ) ----
     UpgradeHandler(
         name="city_noop_v0_3_7",
         scope="city",

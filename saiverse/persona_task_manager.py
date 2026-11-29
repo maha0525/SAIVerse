@@ -58,11 +58,11 @@ TERMINAL_TASK_STATUSES = frozenset({STATUS_COMPLETED, STATUS_CANCELLED})
 PARENT_NOTE = "note"    # 候補 (desire ノート内のやりたいこと)
 PARENT_TRACK = "track"  # Track 内の実行小目標 (旧 track_task)
 
-# --- 欲求の帳簿: desire_state 値 (自律行動 v2 §5.3)。
+# --- 欲求の DB 記録: desire_state 値 (自律行動 v2 §5.3)。
 # 運用していた saiverse/desire_engine.py は 2026-08-21 に退役した。値は既存 DB 行の
 # 読み取りのために残っている (列の掃除は Track テーブル退役と同じ工程)。---
 DESIRE_STATE_FRESH = "fresh"      # 新鮮 (既定。NULL も fresh 扱い)
-DESIRE_STATE_FADING = "fading"    # 薄れつつある (放置 or 就寝レビューの fading 裁定)
+DESIRE_STATE_FADING = "fading"    # 薄れつつある (放置 or 就寝レビューの fading 判定)
 DESIRE_STATE_EXPIRED = "expired"  # 期限切れ (status=cancelled の論理アーカイブと対で付く)
 
 # --- 目的ノードの段階 (stage; life_concept_map.md §3.1「種・段階・位置」) ---
@@ -142,7 +142,7 @@ class PersonaTaskManager:
         self.SessionLocal = session_factory
 
     # ------------------------------------------------------------------
-    # 直列化ヘルパ
+    # シリアライズ (dict 変換) ヘルパ
     # ------------------------------------------------------------------
 
     @staticmethod
@@ -187,7 +187,7 @@ class PersonaTaskManager:
             "completed_at": task.completed_at.isoformat() if task.completed_at else None,
             "version": task.version,
             "last_actor": task.last_actor,
-            # 欲求の帳簿 (desire ledger; parent_kind='note' の候補行でのみ意味を持つ)
+            # 欲求の DB 記録 (desire ledger; parent_kind='note' の候補行でのみ意味を持つ)
             "desire_type": task.desire_type,
             "desire_source": task.desire_source,
             "desire_state": task.desire_state,
@@ -351,7 +351,7 @@ class PersonaTaskManager:
         作成した Task を active にし最初の未完ステップを active_step にする。
 
         ``desire_type`` / ``desire_source`` は欲求の六型と接地参照 (自律行動 v2 §5)。
-        候補 (実効 stage='candidate') では帳簿 (last_touched_at / touch_count /
+        候補 (実効 stage='candidate') では DB 記録 (last_touched_at / touch_count /
         desire_state) も初期化する。値の検証は呼び出し側の責務 — 本レイヤーは
         priority / origin と同じく永続化のみ担う。
 
@@ -410,9 +410,9 @@ class PersonaTaskManager:
                 last_actor=actor,
                 desire_type=desire_type,
                 desire_source=desire_source,
-                # 帳簿の初期化は候補 (実効 stage='candidate') のみ。鮮度の起点 = 作成時刻。
+                # 欲求 DB 記録の初期化は候補 (実効 stage='candidate') のみ。鮮度の起点 = 作成時刻。
                 # P3c-0: 判定条件を kind==PARENT_NOTE から実効 stage へ変更 — 親なしで
-                # 生まれる候補にも帳簿が正しく付くようにするため。候補を作る経路は
+                # 生まれる候補にも DB 記録が正しく付くようにするため。候補を作る経路は
                 # 2026-08-21 に全て退役したので、現在この枝を通る新規行は無い。
                 desire_state=DESIRE_STATE_FRESH if effective_stage == STAGE_CANDIDATE else None,
                 last_touched_at=now if effective_stage == STAGE_CANDIDATE else None,
@@ -539,8 +539,8 @@ class PersonaTaskManager:
 
         ``stage``: 物理刻印された段階 (life_concept_map.md §3.1) で絞る
         (例: ``stage='candidate'`` = 生きている欲求候補一覧、P3c-0)。
-        ``desire_only``: 欲求の帳簿を持つ行 (``desire_state IS NOT NULL``、
-        = 欲求として生まれた行) だけに絞る。完了/失効/昇格後も帳簿は残るため、
+        ``desire_only``: 欲求の DB 記録を持つ行 (``desire_state IS NOT NULL``、
+        = 欲求として生まれた行) だけに絞る。完了/失効/昇格後も DB 記録は残るため、
         stage を問わず「欲求として生まれた行すべて」を見たいとき (day_report の
         一日新聞) に使う。
         """
@@ -820,7 +820,7 @@ class PersonaTaskManager:
     ) -> Dict[str, Any]:
         """タスクに成果物参照 (Item ID 等) を追記する (重複は無視、履歴つき)。
 
-        セッション終了判断 (judgment_points.md §6) の done 裁定が「このセッションが
+        セッション終了判断 (judgment_points.md §6) の done 判定が「このセッションが
         実際に作った成果物」の ref を刻む接地の証跡。起床判断のバックログ提示
         (§4「成果物参照の有無つき」) がここを読む。
         """
@@ -873,8 +873,8 @@ class PersonaTaskManager:
 
         冪等/補修 (audit 修正方針):
         - 既に completed で、履歴に**同一 execution_id** の complete_with_artifact
-          記録がある場合: artifact_ref が未記帳なら補修 (追記だけ) を行い、
-          記帳済みなら no-op 成功。
+          記録がある場合: artifact_ref が未記録なら補修 (追記だけ) を行い、
+          記録済みなら no-op 成功。
         - 別 execution (または execution_id なし) からの completed への再完了、
           および cancelled への適用は :class:`TaskConflictError` で棄却する。
 
@@ -909,7 +909,7 @@ class PersonaTaskManager:
                         task_id, artifact_ref, execution_id,
                     )
                 else:
-                    # 補修: 同一 execution が artifact 未記帳 → 追記だけを許可
+                    # 補修: 同一 execution が artifact 未記録 → 追記だけを許可
                     refs.append(artifact_ref)
                     task.artifact_refs = json.dumps(refs, ensure_ascii=False)
                     task.updated_at = now
