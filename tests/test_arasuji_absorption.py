@@ -2262,7 +2262,6 @@ class TestReviewFixes:
     ):
         """[Codex K3] PATCH (本文編集) と POST regenerate も Beat ロックの
         内側で書く — J2 (削除) の掃き漏れの同族掃討。"""
-        import asyncio
         from contextlib import contextmanager
         from pathlib import Path
         from types import SimpleNamespace
@@ -2278,7 +2277,10 @@ class TestReviewFixes:
         monkeypatch.setattr(
             route_module, "get_persona_memory_db", lambda pid: Path(db_file),
         )
-        manager = SimpleNamespace(SessionLocal=session_factory)
+        # regenerate は manager.personas からペルソナを引いてモデルを決める
+        # (見つからなければ全体の設定)。このテストが見るのはロックの順序だけなので、
+        # モデルの解決は固定値に差し替える。
+        manager = SimpleNamespace(SessionLocal=session_factory, personas={})
         events = []
 
         @contextmanager
@@ -2295,8 +2297,8 @@ class TestReviewFixes:
             events.append(("update",))
             return real_update(conn_, eid, content)
 
-        def _fake_regenerate(conn_, eid, persona_id=None):
-            events.append(("regenerate",))
+        def _fake_regenerate(conn_, eid, model_name=None, persona_id=None):
+            events.append(("regenerate", model_name))
             return SimpleNamespace(id="new-id", content="再生成本文")
 
         with patch("sea.beat_gate.hold_beat", _recording_hold), patch(
@@ -2304,6 +2306,9 @@ class TestReviewFixes:
             _observing_update,
         ), patch(
             "sai_memory.arasuji.storage.regenerate_entry", _fake_regenerate,
+        ), patch(
+            "saiverse.memory_weave_llm.resolve_memory_weave_config",
+            lambda persona, *, purpose: ("lock-test-model", {}, "test"),
         ):
             result = route_module.update_arasuji_entry(
                 PERSONA_ID, entry.id,
@@ -2316,12 +2321,13 @@ class TestReviewFixes:
             assert idx_enter < idx_update < idx_exit
 
             events.clear()
-            result2 = asyncio.run(route_module.regenerate_arasuji_entry(
+            # regenerate は同期の def (FastAPI のスレッドプールで走る) なので、直接呼ぶ
+            result2 = route_module.regenerate_arasuji_entry(
                 PERSONA_ID, entry.id, manager=manager,
-            ))
+            )
             assert result2["success"] is True
             idx_enter = events.index(("enter", "arasuji_regenerate", False))
-            idx_regen = events.index(("regenerate",))
+            idx_regen = events.index(("regenerate", "lock-test-model"))
             idx_exit = events.index(("exit", "arasuji_regenerate"))
             assert idx_enter < idx_regen < idx_exit
 
