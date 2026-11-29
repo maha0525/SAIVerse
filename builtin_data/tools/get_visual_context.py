@@ -48,7 +48,15 @@ API_MEDIA_PREFIX = "/api/media/images/"
 DOCUMENT_CONTENT_MAX_CHARS = 8000
 
 
-def _resolve_image_path(path_or_url: Optional[str]) -> Optional[str]:
+def _manager_home(manager: Any) -> Optional[Path]:
+    """``manager.saiverse_home`` when it is a Path, else None (= get_saiverse_home())."""
+    home = getattr(manager, "saiverse_home", None)
+    return home if isinstance(home, Path) else None
+
+
+def _resolve_image_path(
+    path_or_url: Optional[str], *, home: Optional[Path] = None,
+) -> Optional[str]:
     """
     Resolve an image path or API URL to an actual filesystem path.
 
@@ -56,26 +64,38 @@ def _resolve_image_path(path_or_url: Optional[str]) -> Optional[str]:
     - API URLs like /api/media/images/filename.jpg -> ~/.saiverse/image/filename.jpg
     - Already absolute filesystem paths -> returned as-is
     - saiverse:// URIs -> resolved via media_utils
+
+    Every result is inside the image directory (API URLs), the media
+    directory of the URI (saiverse:// URIs) or the roots accepted by
+    ``saiverse.file_policy.enforce_allowed_file_path`` (filesystem paths,
+    checked with *home*, the caller's ``manager.saiverse_home``); anything
+    else resolves to None.
     """
     if not path_or_url:
         return None
 
     # Handle API URL format
     if path_or_url.startswith(API_MEDIA_PREFIX):
-        filename = path_or_url[len(API_MEDIA_PREFIX):]
-        from saiverse.data_paths import get_saiverse_home
-        return str(get_saiverse_home() / "image" / filename)
+        from saiverse.media_utils import resolve_api_media_image_url
+        resolved = resolve_api_media_image_url(path_or_url)
+        return str(resolved) if resolved else None
 
     # Handle saiverse:// URI format
     if path_or_url.startswith("saiverse://"):
-        try:
-            from saiverse.media_utils import resolve_media_uri
-            resolved = resolve_media_uri(path_or_url)
-            return str(resolved) if resolved else None
-        except ImportError:
-            pass
+        from saiverse.media_utils import resolve_media_uri
+        resolved = resolve_media_uri(path_or_url)
+        return str(resolved) if resolved else None
 
     # Already an absolute or relative filesystem path
+    from saiverse.file_policy import enforce_allowed_file_path
+    try:
+        enforce_allowed_file_path(Path(path_or_url), home=home)
+    except ValueError as exc:
+        LOGGER.warning(
+            "get_visual_context: Rejected image path %r outside the allowed roots (%s)",
+            path_or_url, exc,
+        )
+        return None
     return path_or_url
 
 
@@ -86,27 +106,43 @@ def _resolve_item_file_path(manager, file_path_str: str) -> Optional[str]:
     Handles:
     - Relative paths (e.g., "image/filename.png") -> saiverse_home / relative_path
     - Legacy WSL absolute paths (e.g., "/home/maha/.saiverse/image/...") -> extract and remap
+
+    Every returned path has passed ``saiverse.file_policy.enforce_allowed_file_path``
+    (the same rule as ``manager.items.ItemService._resolve_file_path``); a
+    candidate outside the allowed roots resolves to None.
     """
     if not file_path_str:
         return None
 
+    from saiverse.file_policy import enforce_allowed_file_path
+
     path = Path(file_path_str)
 
-    # If path exists as-is, return it
-    if path.exists():
-        return str(path)
-
-    # Try recovery strategies using saiverse_home
-    home = getattr(manager, 'saiverse_home', None)
+    home = _manager_home(manager)
     if not home:
         from saiverse.data_paths import get_saiverse_home
         home = get_saiverse_home()
+
+    def _checked(candidate: Path) -> Optional[str]:
+        try:
+            enforce_allowed_file_path(candidate, home=home)
+        except ValueError as exc:
+            LOGGER.warning(
+                "get_visual_context: Rejected item file path %r -> %s outside the allowed roots (%s)",
+                file_path_str, candidate, exc,
+            )
+            return None
+        return str(candidate)
+
+    # If path exists as-is, return it
+    if path.exists():
+        return _checked(path)
 
     # Strategy 0: Relative path (new format)
     if not path.is_absolute():
         candidate = home / file_path_str
         if candidate.exists():
-            return str(candidate)
+            return _checked(candidate)
 
     # Strategy 1: Extract from legacy paths containing 'image' or 'documents'
     parts = path.parts
@@ -116,13 +152,13 @@ def _resolve_item_file_path(manager, file_path_str: str) -> Optional[str]:
             rel = Path(*parts[idx:])
             candidate = home / rel
             if candidate.exists():
-                return str(candidate)
+                return _checked(candidate)
 
     # Strategy 2: Just filename fallback
     for folder in ['image', 'documents']:
         candidate = home / folder / path.name
         if candidate.exists():
-            return str(candidate)
+            return _checked(candidate)
 
     return None
 
@@ -772,6 +808,7 @@ def _read_world(
 
             other_image_path = _resolve_image_path(
                 _get_persona_appearance_path(manager, other_id),
+                home=_manager_home(manager),
             )
             if other_image_path and os.path.exists(other_image_path):
                 _add_to_media_list(other_image_path, occupant.media)
@@ -802,6 +839,7 @@ def _read_world(
     if include_building:
         building_image_path = _resolve_image_path(
             _get_building_image_path(manager, building_id),
+            home=_manager_home(manager),
         )
         if building_image_path and os.path.exists(building_image_path):
             world.building_image_lines.append("[内装]")
@@ -851,6 +889,7 @@ def _read_self_appearance(
         _get_persona_appearance_path(
             manager, persona_id, raise_on_error=raise_on_error,
         ),
+        home=_manager_home(manager),
     )
     if self_image_path and os.path.exists(self_image_path):
         _add_to_media_list(self_image_path, media)

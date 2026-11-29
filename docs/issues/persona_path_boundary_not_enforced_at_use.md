@@ -51,3 +51,7 @@
 
 - `docs/issues/building_id_no_charset_constraint.md` — 作成の口を塞いだ工事 (論点 3 が AIID)
 - `docs/issues/entity_creation_has_no_transactional_boundary.md` — 同じ工事から出たもう一つの構造課題
+
+## 経緯
+
+- 2026-11-29: 「直すときの論点」1 の `safe_child_path(parent, relative)` を `saiverse/file_policy.py` に足した。いま使っているのは、media の URI の解決 (`saiverse/media_utils.py` の `resolve_media_uri` と `resolve_api_media_image_url`) だけである。この issue が挙げている persona_id の 10 箇所は、未着手のままである。同じ日に見つけて、直していない箇所が一つある。`saiverse/media_utils.py` の `iter_image_media` と `_iter_typed_media` では、URI を解決できなかったときに、metadata の `path` の値が、検査されないままファイルのパスとして使われる。

@@ -29,6 +29,8 @@ saiverse://{global_scheme}/{path}?{params}               # グローバル (下�
 | `building` | `saiverse://building/{id}`（サブパス無し） | **画面の導線専用**（2026-09-12〜）。移動イベントの部屋名リンクに使い、チャット UI がクリックで閲覧先をその Building に切り替える。`UriResolver` で解決しても中身は無く、従来どおり `Unknown building path` エラーが返る |
 | `web` | `saiverse://web?url={encoded_url}&max_chars=N` | Web ページ本文（`read_url_content`） |
 
+`image` と `document` の `{filename}` は、その種類のフォルダ（`SAIVERSE_HOME` の `image`、`documents`）の内側のファイルだけを指せる。`saiverse/media_utils.py` の `resolve_media_uri` が扱う `saiverse://audio/{filename}` と `saiverse://video/{filename}`（フォルダは `audio`、`video`）も同じである。フォルダの外を指す値（`..` でフォルダの外へ出るもの、絶対パス、ドライブ名の付いたもの）は解決されず、`UriResolver` はエラーを返す（2026-11-29〜）。`item`、`persona`、`building` の画像は、DB に保存されたパスが `saiverse/file_policy.py` の `enforce_allowed_file_path` を通る場合にだけ解決される。
+
 ## ペルソナスコープ（self の記憶のみ・アクセス制御あり）
 
 `message` / `memopedia` / `chronicle` は**そのペルソナ自身の記憶のみ**参照可能（他ペルソナの記憶は 403 access_denied）。解決には `persona_id` が必須。
