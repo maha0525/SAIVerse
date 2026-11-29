@@ -331,3 +331,64 @@ def test_avatar_url_resolves_inside_its_directory(home, tmp_path, monkeypatch):
     if os.name == "nt":
         assert resolve("/api/media/images/..\\a.png") is None
         assert resolve("/api/static/user_icons/..\\u.webp") is None
+
+
+def test_avatar_plain_path_must_be_inside_allowed_roots(home, tmp_path):
+    from manager.user_state import UserStateMixin
+
+    outside = tmp_path / "elsewhere" / "me.png"
+    outside.parent.mkdir()
+    outside.write_bytes(b"png")
+    inside = home / "image" / "me.png"
+    inside.parent.mkdir(parents=True, exist_ok=True)
+    inside.write_bytes(b"png")
+
+    resolve = UserStateMixin._resolve_avatar_to_path
+    assert resolve(str(outside)) is None
+    assert resolve(str(inside)) == inside
+
+
+# ---------------------------------------------------------------------------
+# A stored path outside the allowed roots does not hide the copy under home
+# ---------------------------------------------------------------------------
+
+
+class _FakeQuery:
+    def __init__(self, row):
+        self._row = row
+
+    def filter(self, *_args, **_kwargs):
+        return self
+
+    def first(self):
+        return self._row
+
+
+class _FakeSession:
+    def __init__(self, row):
+        self._row = row
+
+    def query(self, *_args, **_kwargs):
+        return _FakeQuery(self._row)
+
+    def close(self):
+        pass
+
+
+def test_stored_item_path_outside_roots_falls_back_to_home_copy(home, tmp_path, monkeypatch):
+    import database.session as db_session
+
+    # The stored FILE_PATH still exists outside every allowed root, and the
+    # same file name also exists under SAIVERSE_HOME/image.
+    old = tmp_path / "old_home" / "image" / "a.png"
+    old.parent.mkdir(parents=True)
+    old.write_bytes(b"old")
+    current = home / "image" / "a.png"
+    current.parent.mkdir(parents=True, exist_ok=True)
+    current.write_bytes(b"current")
+
+    row = SimpleNamespace(FILE_PATH=str(old), TYPE="picture")
+    monkeypatch.setattr(db_session, "SessionLocal", lambda: _FakeSession(row))
+
+    assert media_utils._resolve_item_image("item-1", home) == current
+    assert media_utils.resolve_extended_media_uri("saiverse://item/item-1/image") == current

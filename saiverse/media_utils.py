@@ -100,6 +100,17 @@ def _media_file_inside(base_dir: Path, name: str, *, source: str) -> Optional[Pa
     return base_dir / name
 
 
+def _is_allowed_stored_path(path: Path) -> bool:
+    """True when *path* passes ``saiverse.file_policy.enforce_allowed_file_path``."""
+    from .file_policy import enforce_allowed_file_path
+    try:
+        enforce_allowed_file_path(path)
+    except ValueError:
+        LOGGER.warning("Skipped stored media path %s: outside the allowed roots", path)
+        return False
+    return True
+
+
 def resolve_media_uri(uri: str) -> Optional[Path]:
     """Resolve a SAIVerse media URI to a local filesystem path.
 
@@ -260,7 +271,9 @@ def _resolve_item_image(item_id: str, saiverse_home: Path) -> Optional[Path]:
             if not file_path.is_absolute():
                 file_path = saiverse_home / item.FILE_PATH
 
-            if file_path.exists():
+            # A stored path outside the allowed roots is skipped here, so the
+            # recovery candidates under saiverse_home below are still tried.
+            if file_path.exists() and _is_allowed_stored_path(file_path):
                 return file_path
 
             # Try recovery for legacy paths
@@ -317,7 +330,9 @@ def _resolve_item_typed_file(
             if not file_path.is_absolute():
                 file_path = saiverse_home / item.FILE_PATH
 
-            if file_path.exists():
+            # A stored path outside the allowed roots is skipped here, so the
+            # recovery candidates under saiverse_home below are still tried.
+            if file_path.exists() and _is_allowed_stored_path(file_path):
                 return file_path
 
             # Try recovery for legacy paths
@@ -383,7 +398,9 @@ def _resolve_persona_image(persona_id: str, saiverse_home: Path) -> Optional[Pat
             if not file_path.is_absolute():
                 file_path = saiverse_home / image_path
 
-            if file_path.exists():
+            # A stored path outside the allowed roots is skipped here, so the
+            # recovery candidates under saiverse_home below are still tried.
+            if file_path.exists() and _is_allowed_stored_path(file_path):
                 return file_path
 
             # Try recovery
@@ -438,7 +455,9 @@ def _resolve_building_image(building_id: str, saiverse_home: Path) -> Optional[P
             if not file_path.is_absolute():
                 file_path = saiverse_home / image_path
 
-            if file_path.exists():
+            # A stored path outside the allowed roots is skipped here, so the
+            # recovery candidates under saiverse_home below are still tried.
+            if file_path.exists() and _is_allowed_stored_path(file_path):
                 return file_path
 
             # Try recovery

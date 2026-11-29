@@ -78,7 +78,21 @@ class UserStateMixin:
                 "Cannot resolve avatar URL to file path: %s", avatar_value
             )
             return None
-        return Path(avatar_value)
+        # A plain file path: the "~"-expanded path is checked against
+        # saiverse.file_policy and the same path is returned.
+        import os
+
+        from saiverse.file_policy import enforce_allowed_file_path
+        candidate = Path(os.path.expanduser(avatar_value))
+        try:
+            enforce_allowed_file_path(candidate)
+        except ValueError as exc:
+            LOGGER.warning(
+                "Rejected avatar path %r outside the allowed roots (%s)",
+                avatar_value, exc,
+            )
+            return None
+        return candidate
 
     def _load_user_state_from_db(self) -> None:
         """Load user state from the database."""
