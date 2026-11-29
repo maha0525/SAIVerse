@@ -181,7 +181,7 @@ Fragment 移行期の抽出器は、本文への追記と Fragment の作成を*
 
 いまの抽出は Fragment に `chronicle_entry_id` を記録する。しかし**旧データにはこの情報が存在しない**。
 
-- 旧データを作った一括取り込み（`scripts/build_memopedia_from_logs.py`）は、**メッセージ 20 件ずつという機械的な区切り**で抽出していた。Chronicle の区切り（会話のまとまり）とは無関係
+- 旧データを作った一括取り込み（`scripts/build_memopedia_from_logs.py`。このスクリプトは 2026-11-29 に削除した）は、**メッセージ 20 件ずつという機械的な区切り**で抽出していた。Chronicle の区切り（会話のまとまり）とは無関係
 - Chronicle はプロンプトの参考情報として添えられただけで、どの Chronicle を見たかは保存されていない
 - 編集来歴の `ref_start_message_id` / `ref_end_message_id` も全件 NULL
 
