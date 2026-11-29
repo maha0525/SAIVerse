@@ -42,3 +42,7 @@ v0.3 では自律の駆動を出荷していない (`saiverse/autonomy_wiring.py
 
 - [life.md](../intent/life.md) §5.2、§10 不変条件 2
 - [cache_lifecycle_control.md](../intent/cache_lifecycle_control.md) §8.5
+
+## 経緯
+
+- 2026-11-29: 修正は PR #539 で develop に入った (テスト全件 11,358 件通過、Codex の自動レビューは指摘なし)。v0.3.38 のリリース用のブランチに載せた。それまでの台帳の行は「修正は、ブランチ fix/keepalive-requires-life にあり、develop 向けの PR に載っている。次 = まはーが PR を確認してマージし、いつ出すかを決める。」だった。

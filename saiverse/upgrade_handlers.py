@@ -1639,4 +1639,25 @@ HANDLERS: List[UpgradeHandler] = [
         run=_no_op_ai_upgrade,
         description="Empty release edge 0.3.36 -> 0.3.37 (no world-data changes in the chain).",
     ),
+    # ---- v0.3.38 ----
+    # lives 未宣言のペルソナでは keep-alive (キャッシュの有効期限を延ばす極小の LLM 呼び出し) を
+    # 動かさない修正、あらすじ (Chronicle) の再生成の API の修正 (ペルソナごとの記憶整理用
+    # モデルの設定を読む・LLM を待つ間にイベントループを止めない・記憶の DB が無いときは 404)。
+    # DB スキーマ変更は無く、世界のデータを書き換える処理も無いため、このバージョンのエッジは空。
+    UpgradeHandler(
+        name="city_noop_v0_3_38",
+        scope="city",
+        from_version="0.3.37",
+        to_version="0.3.38",
+        run=_no_op_city_upgrade,
+        description="Empty release edge 0.3.37 -> 0.3.38 (no schema or world-data changes).",
+    ),
+    UpgradeHandler(
+        name="ai_noop_v0_3_38",
+        scope="ai",
+        from_version="0.3.37",
+        to_version="0.3.38",
+        run=_no_op_ai_upgrade,
+        description="Empty release edge 0.3.37 -> 0.3.38 (no schema or world-data changes).",
+    ),
 ]
