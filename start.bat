@@ -109,7 +109,12 @@ timeout /t 5 /nobreak >nul
 
 REM Build and start Frontend (production mode for stability)
 echo [INFO] Building frontend...
-cd frontend && call npm run build && cd ..
+pushd frontend
+if errorlevel 1 goto :frontend_build_failed
+call npm run build
+set "BUILD_EXIT=%ERRORLEVEL%"
+popd
+if not "%BUILD_EXIT%"=="0" goto :frontend_build_failed
 echo [INFO] Starting frontend...
 start "SAIVerse Frontend" cmd /k "title SAIVerse Frontend && cd frontend && npm start"
 
@@ -140,6 +145,14 @@ echo   Do NOT close them while SAIVerse is running.
 echo.
 echo   To stop: close all the command prompt windows.
 echo.
-echo   You can close THIS window.
+echo   Closing this window...
+timeout /t 2 /nobreak >nul 2>&1
+exit /b 0
+
+:frontend_build_failed
 echo.
+echo [ERROR] Frontend build failed.
+echo [ERROR] SAIVerse Frontend was NOT started. Check the errors above.
+echo [ERROR] Close any opened SAIVerse windows before running start.bat again.
 pause
+exit /b 1
