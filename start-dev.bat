@@ -139,6 +139,6 @@ echo   Use start.bat for stable remote access.
 echo.
 echo   To stop: close all the command prompt windows.
 echo.
-echo   You can close THIS window.
-echo.
-pause
+echo   Closing this window...
+timeout /t 2 /nobreak >nul 2>&1
+exit /b 0
