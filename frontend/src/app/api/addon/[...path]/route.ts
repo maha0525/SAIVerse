@@ -80,6 +80,8 @@ async function proxy(
         method === "GET" &&
         (/\/audio\//.test(upstream.pathname) ||
             /\/video\//.test(upstream.pathname) ||
+            /\/config\/persona\/[^/]+\/file\//.test(upstream.pathname) ||
+            /\/config\/file\//.test(upstream.pathname) ||
             /\.(wav|mp3|ogg|flac|mp4|webm|mov|m4a|aac)$/i.test(upstream.pathname));
     if (isMediaGet) {
         headers.delete("range");

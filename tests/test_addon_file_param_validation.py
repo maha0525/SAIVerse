@@ -71,5 +71,163 @@ class ValidateNamesTests(unittest.TestCase):
         _validate_names("saiverse-voice-tts", "ref_audio")
 
 
+class PersonaFileEndpointTests(unittest.TestCase):
+    """アップロード差し替え時の旧拡張子掃除と Cache-Control: no-store 付与を検証する。"""
+
+    def _run(self, coro):
+        import asyncio  # noqa: PLC0415
+
+        return asyncio.run(coro)
+
+    def test_get_persona_file_sets_cache_control_no_store(self):
+        import json  # noqa: PLC0415
+        import tempfile  # noqa: PLC0415
+        from unittest.mock import MagicMock, patch  # noqa: PLC0415
+
+        from api.routes import addon as addon_module  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = Path(tmp) / "ref_audio.wav"
+            wav.write_bytes(b"RIFF1234WAVE")
+
+            row = MagicMock()
+            row.params_json = json.dumps({"ref_audio": str(wav)})
+            db = MagicMock()
+            db.query.return_value.filter.return_value.first.return_value = row
+
+            schema = addon_module.AddonParamSchema(
+                key="ref_audio",
+                label="参照音声",
+                type="file",
+                accept="audio/wav,audio/mpeg",
+                persona_configurable=True,
+            )
+
+            with (
+                patch.object(addon_module, "_get_file_param_schema", return_value=schema),
+                patch.object(addon_module, "_get_session", return_value=db),
+            ):
+                resp = self._run(
+                    addon_module.get_persona_file(
+                        "saiverse-voice-tts", "lucia_city_a", "ref_audio", _manager=MagicMock(),
+                    )
+                )
+
+            self.assertEqual(resp.headers.get("cache-control"), "no-store")
+            self.assertEqual(Path(resp.path), wav)
+
+    def test_upload_replace_different_extension_removes_old_file(self):
+        import io  # noqa: PLC0415
+        import json  # noqa: PLC0415
+        import tempfile  # noqa: PLC0415
+        from unittest.mock import MagicMock, patch  # noqa: PLC0415
+
+        from starlette.datastructures import Headers, UploadFile  # noqa: PLC0415
+
+        from api.routes import addon as addon_module  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest_dir = Path(tmp) / "inputs" / "personas" / "lucia_city_a"
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            old_wav = dest_dir / "ref_audio.wav"
+            old_wav.write_bytes(b"OLD_WAV_DATA")
+
+            row = MagicMock()
+            row.params_json = json.dumps({"ref_audio": str(old_wav)})
+            db = MagicMock()
+            db.query.return_value.filter.return_value.first.return_value = row
+
+            schema = addon_module.AddonParamSchema(
+                key="ref_audio",
+                label="参照音声",
+                type="file",
+                accept="audio/wav,audio/mpeg",
+                max_size_mb=50,
+                persona_configurable=True,
+            )
+
+            upload = UploadFile(
+                file=io.BytesIO(b"NEW_MP3_DATA"),
+                filename="voice.mp3",
+                headers=Headers({"content-type": "audio/mpeg"}),
+            )
+
+            with (
+                patch.object(addon_module, "_get_file_param_schema", return_value=schema),
+                patch.object(addon_module, "_resolve_file_dir", return_value=dest_dir),
+                patch.object(addon_module, "_get_session", return_value=db),
+            ):
+                result = self._run(
+                    addon_module.upload_persona_file(
+                        "saiverse-voice-tts",
+                        "lucia_city_a",
+                        "ref_audio",
+                        file=upload,
+                        _manager=MagicMock(),
+                    )
+                )
+
+            new_file = Path(result["path"])
+            self.assertTrue(new_file.is_file())
+            self.assertEqual(new_file.read_bytes(), b"NEW_MP3_DATA")
+            self.assertFalse(old_wav.exists(), "previous extension file must be cleaned up")
+
+    def test_upload_replace_same_extension_keeps_new_file(self):
+        import io  # noqa: PLC0415
+        import json  # noqa: PLC0415
+        import tempfile  # noqa: PLC0415
+        from unittest.mock import MagicMock, patch  # noqa: PLC0415
+
+        from starlette.datastructures import Headers, UploadFile  # noqa: PLC0415
+
+        from api.routes import addon as addon_module  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest_dir = Path(tmp) / "inputs" / "personas" / "lucia_city_a"
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            wav = dest_dir / "ref_audio.wav"
+            wav.write_bytes(b"OLD_WAV_DATA")
+
+            row = MagicMock()
+            row.params_json = json.dumps({"ref_audio": str(wav)})
+            db = MagicMock()
+            db.query.return_value.filter.return_value.first.return_value = row
+
+            schema = addon_module.AddonParamSchema(
+                key="ref_audio",
+                label="参照音声",
+                type="file",
+                accept="audio/wav,audio/mpeg",
+                max_size_mb=50,
+                persona_configurable=True,
+            )
+
+            upload = UploadFile(
+                file=io.BytesIO(b"NEW_WAV_DATA"),
+                filename="voice.wav",
+                headers=Headers({"content-type": "audio/wav"}),
+            )
+
+            with (
+                patch.object(addon_module, "_get_file_param_schema", return_value=schema),
+                patch.object(addon_module, "_resolve_file_dir", return_value=dest_dir),
+                patch.object(addon_module, "_get_session", return_value=db),
+            ):
+                result = self._run(
+                    addon_module.upload_persona_file(
+                        "saiverse-voice-tts",
+                        "lucia_city_a",
+                        "ref_audio",
+                        file=upload,
+                        _manager=MagicMock(),
+                    )
+                )
+
+            new_file = Path(result["path"])
+            self.assertEqual(new_file, wav)
+            self.assertTrue(new_file.is_file())
+            self.assertEqual(new_file.read_bytes(), b"NEW_WAV_DATA")
+
+
 if __name__ == "__main__":
     unittest.main()

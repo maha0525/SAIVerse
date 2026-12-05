@@ -97,6 +97,8 @@ function ParamControl({
     personaId,
     secretIsSet,
     onDeleteSecret,
+    onFileSynced,
+    enqueueFileOp,
 }: {
     schema: AddonParamSchema;
     value: unknown;
@@ -107,6 +109,8 @@ function ParamControl({
     // サーバーの secret_is_set をそのまま渡す。
     secretIsSet?: boolean;
     onDeleteSecret?: () => void;
+    onFileSynced?: (personaId: string, key: string, val: unknown) => void;
+    enqueueFileOp?: <T>(task: () => Promise<T>) => Promise<T>;
 }) {
     useLocale();
     const current = value !== undefined ? value : schema.default;
@@ -191,6 +195,8 @@ function ParamControl({
                     onChange={onChange}
                     addonName={addonName}
                     personaId={personaId}
+                    onFileSynced={onFileSynced}
+                    enqueueFileOp={enqueueFileOp}
                 />
             );
 
@@ -561,17 +567,23 @@ function FileParamControl({
     onChange,
     addonName,
     personaId,
+    onFileSynced,
+    enqueueFileOp,
 }: {
     schema: AddonParamSchema;
     value: unknown;
     onChange: (key: string, val: unknown) => void;
     addonName?: string;
     personaId?: string;
+    onFileSynced?: (personaId: string, key: string, val: unknown) => void;
+    enqueueFileOp?: <T>(task: () => Promise<T>) => Promise<T>;
 }) {
     useLocale();
     const [uploading, setUploading] = React.useState(false);
     const [error, setError] = React.useState<string | null>(null);
-    const [previewUrl, setPreviewUrl] = React.useState<string | null>(null);
+    // 差し替えや削除→再アップロード時に URL を変えて <audio> / <img> を確実に
+    // 再マウント・再取得させるためのキャッシュバスター。
+    const [previewNonce, setPreviewNonce] = React.useState<number>(() => Date.now());
     const fileInputRef = React.useRef<HTMLInputElement>(null);
 
     const hasFile = !!value;
@@ -582,32 +594,46 @@ function FileParamControl({
         ? `/api/addon/${addonName}/config/persona/${encodeURIComponent(personaId!)}/file/${schema.key}`
         : null;
 
-    // Set preview URL when file exists
+    // ペルソナ切替時にも nonce を進めて旧キャッシュを絶対に踏まないようにする
     React.useEffect(() => {
-        if (hasFile && fileApiBase) {
-            setPreviewUrl(fileApiBase);
-        } else {
-            setPreviewUrl(null);
-        }
-    }, [hasFile, fileApiBase]);
+        setPreviewNonce((n) => n + 1);
+        setError(null);
+    }, [fileApiBase]);
+
+    const previewUrl = hasFile && fileApiBase
+        ? `${fileApiBase}?v=${previewNonce}`
+        : null;
+
+    const runSerialized = <T,>(task: () => Promise<T>): Promise<T> => (
+        enqueueFileOp ? enqueueFileOp(task) : task()
+    );
 
     const handleUpload = async (file: File) => {
-        if (!fileApiBase) return;
+        if (!fileApiBase || !personaId) return;
+        const targetPersonaId = personaId;
+        const targetApiBase = fileApiBase;
         setUploading(true);
         setError(null);
         try {
-            const formData = new FormData();
-            formData.append('file', file);
-            const res = await apiFetch(fileApiBase, {
-                method: 'POST',
-                body: formData,
+            await runSerialized(async () => {
+                const formData = new FormData();
+                formData.append('file', file);
+                const res = await apiFetch(targetApiBase, {
+                    method: 'POST',
+                    body: formData,
+                });
+                if (!res.ok) {
+                    const body = await res.json().catch(() => ({ detail: res.statusText }));
+                    throw new Error(body.detail || `Upload failed: ${res.status}`);
+                }
+                const data = await res.json();
+                setPreviewNonce((n) => n + 1);
+                if (onFileSynced) {
+                    onFileSynced(targetPersonaId, schema.key, data.path);
+                } else {
+                    onChange(schema.key, data.path);
+                }
             });
-            if (!res.ok) {
-                const body = await res.json().catch(() => ({ detail: res.statusText }));
-                throw new Error(body.detail || `Upload failed: ${res.status}`);
-            }
-            const data = await res.json();
-            onChange(schema.key, data.path);
         } catch (err) {
             setError(err instanceof Error ? err.message : 'Upload failed');
         } finally {
@@ -616,29 +642,41 @@ function FileParamControl({
     };
 
     const handleDelete = async () => {
-        if (!fileApiBase) return;
+        if (!fileApiBase || !personaId || uploading) return;
+        const targetPersonaId = personaId;
+        const targetApiBase = fileApiBase;
+        setUploading(true);
         setError(null);
         try {
-            const res = await apiFetch(fileApiBase, { method: 'DELETE' });
-            if (!res.ok) {
-                const body = await res.json().catch(() => ({ detail: res.statusText }));
-                throw new Error(body.detail || `Delete failed: ${res.status}`);
-            }
-            onChange(schema.key, undefined);
-            setPreviewUrl(null);
+            await runSerialized(async () => {
+                const res = await apiFetch(targetApiBase, { method: 'DELETE' });
+                if (!res.ok) {
+                    const body = await res.json().catch(() => ({ detail: res.statusText }));
+                    throw new Error(body.detail || `Delete failed: ${res.status}`);
+                }
+                setPreviewNonce((n) => n + 1);
+                if (onFileSynced) {
+                    onFileSynced(targetPersonaId, schema.key, undefined);
+                } else {
+                    onChange(schema.key, undefined);
+                }
+            });
         } catch (err) {
             setError(err instanceof Error ? err.message : 'Delete failed');
+        } finally {
+            setUploading(false);
         }
     };
 
     const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
         const f = e.target.files?.[0];
-        if (f) handleUpload(f);
+        if (!uploading && f) handleUpload(f);
         if (e.target) e.target.value = '';
     };
 
     const handleDrop = (e: React.DragEvent) => {
         e.preventDefault();
+        if (uploading) return;
         const f = e.dataTransfer.files[0];
         if (f) handleUpload(f);
     };
@@ -649,12 +687,12 @@ function FileParamControl({
             {hasFile && previewUrl && (
                 <div className={styles.filePreviewRow}>
                     {schema.preview === 'audio' && (
-                        <audio controls src={previewUrl} className={styles.audioPreview}>
+                        <audio key={previewUrl} controls src={previewUrl} className={styles.audioPreview}>
                             <track kind="captions" />
                         </audio>
                     )}
                     {schema.preview === 'image' && (
-                        <img src={previewUrl} alt={schema.label} className={styles.imagePreview} />
+                        <img key={previewUrl} src={previewUrl} alt={schema.label} className={styles.imagePreview} />
                     )}
                     {!schema.preview && (
                         <span className={styles.fileNameDisplay}>
@@ -662,8 +700,10 @@ function FileParamControl({
                         </span>
                     )}
                     <button data-i18n="components.AddonManagerModal.text014"
+                        type="button"
                         className={styles.fileDeleteBtn}
                         onClick={handleDelete}
+                        disabled={uploading}
                         title={uiText("components.AddonManagerModal.text014")}
                     >
                         <Trash2 size={13} />
@@ -676,7 +716,9 @@ function FileParamControl({
                 className={`${styles.fileDropArea} ${uploading ? styles.fileUploading : ''}`}
                 onDragOver={(e) => e.preventDefault()}
                 onDrop={handleDrop}
-                onClick={() => fileInputRef.current?.click()}
+                onClick={() => {
+                    if (!uploading) fileInputRef.current?.click();
+                }}
             >
                 <span data-i18n="components.AddonManagerModal.text015 components.AddonManagerModal.text016 components.AddonManagerModal.text017" className={styles.fileDropText}>
                     {uploading
@@ -929,6 +971,34 @@ function ParamsSection({
         }
     };
 
+    const handlePersonaFileSynced = (personaId: string, key: string, val: unknown) => {
+        // POST/DELETE /file/{key} 側がすでに DB の params_json を更新済みなので、
+        // ここでは UI state の同期と configRevision 更新だけ行い、冗長な PUT を送らない
+        // (アップロード直後の削除と PUT が競合して旧パスを書き戻すレースを防ぐ)。
+        bumpConfigRevision();
+        setPersonaConfigs((prev) => {
+            const idx = prev.findIndex((c) => c.persona_id === personaId);
+            if (idx >= 0) {
+                return prev.map((c) => {
+                    if (c.persona_id !== personaId) return c;
+                    const nextParams = { ...c.params };
+                    if (val === undefined) {
+                        delete nextParams[key];
+                    } else {
+                        nextParams[key] = val;
+                    }
+                    return { ...c, params: nextParams };
+                });
+            }
+            if (val === undefined) return prev;
+            const personaName = personas.find((p) => p.id === personaId)?.name ?? personaId;
+            return [
+                ...prev,
+                { persona_id: personaId, persona_name: personaName, params: { [key]: val }, secret_is_set: {} },
+            ];
+        });
+    };
+
     const handlePersonaChange = (personaId: string, key: string, val: unknown) => {
         bumpConfigRevision();
         setPersonaConfigs((prev) => {
@@ -1078,6 +1148,8 @@ function ParamsSection({
                                                 personaId={selectedPersonaId}
                                                 secretIsSet={selectedPersonaSecretIsSet[schema.key]}
                                                 onDeleteSecret={() => deletePersonaSecret(selectedPersonaId, schema.key)}
+                                                onFileSynced={handlePersonaFileSynced}
+                                                enqueueFileOp={enqueueSave}
                                             />
                                         </ParamRow>
                                     ))}
