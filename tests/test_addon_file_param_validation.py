@@ -120,7 +120,7 @@ class PersonaFileEndpointTests(unittest.TestCase):
         import io  # noqa: PLC0415
         import json  # noqa: PLC0415
         import tempfile  # noqa: PLC0415
-        from unittest.mock import MagicMock, patch  # noqa: PLC0415
+        from unittest.mock import AsyncMock, MagicMock, patch  # noqa: PLC0415
 
         from starlette.datastructures import Headers, UploadFile  # noqa: PLC0415
 
@@ -152,10 +152,12 @@ class PersonaFileEndpointTests(unittest.TestCase):
                 headers=Headers({"content-type": "audio/mpeg"}),
             )
 
+            reconnect_mock = AsyncMock()
             with (
                 patch.object(addon_module, "_get_file_param_schema", return_value=schema),
                 patch.object(addon_module, "_resolve_file_dir", return_value=dest_dir),
                 patch.object(addon_module, "_get_session", return_value=db),
+                patch.object(addon_module, "_reconnect_addon_mcp", reconnect_mock),
             ):
                 result = self._run(
                     addon_module.upload_persona_file(
@@ -171,12 +173,13 @@ class PersonaFileEndpointTests(unittest.TestCase):
             self.assertTrue(new_file.is_file())
             self.assertEqual(new_file.read_bytes(), b"NEW_MP3_DATA")
             self.assertFalse(old_wav.exists(), "previous extension file must be cleaned up")
+            reconnect_mock.assert_awaited_once_with("saiverse-voice-tts")
 
     def test_upload_replace_same_extension_keeps_new_file(self):
         import io  # noqa: PLC0415
         import json  # noqa: PLC0415
         import tempfile  # noqa: PLC0415
-        from unittest.mock import MagicMock, patch  # noqa: PLC0415
+        from unittest.mock import AsyncMock, MagicMock, patch  # noqa: PLC0415
 
         from starlette.datastructures import Headers, UploadFile  # noqa: PLC0415
 
@@ -208,10 +211,12 @@ class PersonaFileEndpointTests(unittest.TestCase):
                 headers=Headers({"content-type": "audio/wav"}),
             )
 
+            reconnect_mock = AsyncMock()
             with (
                 patch.object(addon_module, "_get_file_param_schema", return_value=schema),
                 patch.object(addon_module, "_resolve_file_dir", return_value=dest_dir),
                 patch.object(addon_module, "_get_session", return_value=db),
+                patch.object(addon_module, "_reconnect_addon_mcp", reconnect_mock),
             ):
                 result = self._run(
                     addon_module.upload_persona_file(
@@ -227,6 +232,52 @@ class PersonaFileEndpointTests(unittest.TestCase):
             self.assertEqual(new_file, wav)
             self.assertTrue(new_file.is_file())
             self.assertEqual(new_file.read_bytes(), b"NEW_WAV_DATA")
+            reconnect_mock.assert_awaited_once_with("saiverse-voice-tts")
+
+    def test_delete_persona_file_reconnects_mcp_only_when_removed(self):
+        import json  # noqa: PLC0415
+        import tempfile  # noqa: PLC0415
+        from unittest.mock import AsyncMock, MagicMock, patch  # noqa: PLC0415
+
+        from api.routes import addon as addon_module  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = Path(tmp) / "ref_audio.wav"
+            wav.write_bytes(b"WAV_DATA")
+
+            row = MagicMock()
+            row.params_json = json.dumps({"ref_audio": str(wav), "other": "keep"})
+            db = MagicMock()
+            db.query.return_value.filter.return_value.first.return_value = row
+
+            reconnect_mock = AsyncMock()
+            with (
+                patch.object(addon_module, "_get_session", return_value=db),
+                patch.object(addon_module, "_reconnect_addon_mcp", reconnect_mock),
+            ):
+                res = self._run(
+                    addon_module.delete_persona_file(
+                        "saiverse-voice-tts", "lucia_city_a", "ref_audio", _manager=MagicMock(),
+                    )
+                )
+
+            self.assertEqual(res, {"deleted": True})
+            self.assertFalse(wav.exists())
+            self.assertEqual(json.loads(row.params_json), {"other": "keep"})
+            reconnect_mock.assert_awaited_once_with("saiverse-voice-tts")
+
+            # 未設定キーの削除では不要な再接続を走らせない
+            reconnect_mock.reset_mock()
+            with (
+                patch.object(addon_module, "_get_session", return_value=db),
+                patch.object(addon_module, "_reconnect_addon_mcp", reconnect_mock),
+            ):
+                self._run(
+                    addon_module.delete_persona_file(
+                        "saiverse-voice-tts", "lucia_city_a", "ref_audio", _manager=MagicMock(),
+                    )
+                )
+            reconnect_mock.assert_not_awaited()
 
 
 if __name__ == "__main__":

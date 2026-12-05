@@ -1012,6 +1012,8 @@ async def upload_persona_file(
         except OSError as exc:
             LOGGER.warning("failed to remove previous addon file %s: %s", old_file_path, exc)
 
+    await _reconnect_addon_mcp(addon_name)
+
     LOGGER.info(
         "addon file uploaded: addon=%s persona=%s key=%s size=%d path=%s",
         addon_name, persona_id, param_key, size, dest_file,
@@ -1113,6 +1115,9 @@ async def delete_persona_file(
         if p.exists():
             p.unlink()
             LOGGER.info("addon file deleted: %s", p)
+
+    if file_path is not None:
+        await _reconnect_addon_mcp(addon_name)
 
     return {"deleted": True}
 
