@@ -103,6 +103,8 @@ mcp>=1.10.0,<2
 
 # Codex-family client (used by llm_clients/openai_codex.py)
 curl-cffi>=0.10.0
+# Cross-process file locking for the Codex auth store (also used by huggingface-hub)
+filelock>=4.3.3
 
 # Linting
 ruff>=0.9.0
