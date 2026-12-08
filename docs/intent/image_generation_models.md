@@ -1,7 +1,7 @@
 # Intent: 画像生成モデルの追加
 
-**ステータス**: 検証待ち (Nano Banana 3 / GPT Image 2.6 対応。隔離テストまで完了、実 API 生成は未確認)。
-Nano Banana 2.1 は 2026-10-09 にまはーの本番で確認済み。
+**ステータス**: 検証待ち (GPT Image 2.6 対応。隔離テストまで完了、実 API 生成は未確認)。
+Nano Banana 2.1 は 2026-10-09、Nano Banana 3 は 2026-12-09 にまはーの実機で確認済み。
 
 ## 全体と不変条件
 
@@ -80,4 +80,4 @@ SDK 呼び出しは mock とし、実 API の生成品質・課金・本番保�
 - 2026-11-06: GPT Image 2.6 (flare / sunburst) 対応を追加。公式 docs の裏取りは済みで、
   隔離テストまで通した。実 API 生成は未確認のため検証待ち。
 - 2026-11-10 (v0.3.30 のリリース準備で記録テーブルを現況化): PR #451 が develop に入り、v0.3.30 の範囲に入った。記録テーブルの旧文面 — 次アクション「実装はブランチ feature/gpt-image-2-6 の PR #451 にあり、まだ develop に入っていない。次 = まはーが PR を確認し、実機で gpt_image_2_6_flare / sunburst の生成と xhigh / max の効きを確認する。」/ 誰待ち「まはー (PR 確認と実機確認)」。
-- 2026-12-09: まはーの依頼で Nano Banana 3 (`nano_banana_3` / `gemini-nano-banana-3`) 対応を追加。ライブ API (`GET /v1beta/models/gemini-nano-banana-3`) と公式価格・モデルページを確認のうえ、ツール・Playbook・隔離テストを更新。実 API 生成は未確認のため検証待ち。
+- 2026-12-09: まはーの依頼で Nano Banana 3 (`nano_banana_3` / `gemini-nano-banana-3`) 対応を追加。ライブ API (`GET /v1beta/models/gemini-nano-banana-3`) と公式価格・モデルページを確認のうえ、ツール・Playbook・隔離テストを更新。直後にまはーの実機で画像生成が通ることを確認済み（GPT Image 2.6 のみ引き続き検証待ち）。
