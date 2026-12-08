@@ -265,7 +265,7 @@ class TestImageGenerator(unittest.TestCase):
         response.prompt_feedback = None
         client.models.generate_content.return_value = response
 
-        for model_id in ('gemini-3.1-flash-image', 'gemini-nano-banana-2.1'):
+        for model_id in ('gemini-3.1-flash-image', 'gemini-nano-banana-2.1', 'gemini-nano-banana-3'):
             for quality, resolution in [('low', '1K'), ('medium', '2K'), ('high', '4K'),
                                         ('xhigh', '4K'), ('max', '4K')]:
                 with self.subTest(model=model_id, quality=quality):
@@ -293,18 +293,20 @@ class TestImageGenerator(unittest.TestCase):
                          'gemini-3.1-flash-image')
 
     @patch('llm_clients.gemini_utils.build_gemini_clients')
-    def test_nano_banana_2_1_requires_paid_client(self, mock_clients):
+    def test_nano_banana_requires_paid_client(self, mock_clients):
         free_client = MagicMock()
         mock_clients.return_value = (free_client, None, free_client)
-        with self.assertRaisesRegex(RuntimeError, 'paid tier'):
-            _mod._generate_with_nano_banana_2('a cat', model_id='gemini-nano-banana-2.1')
+        for model_id in ('gemini-nano-banana-2.1', 'gemini-nano-banana-3'):
+            with self.subTest(model_id=model_id):
+                with self.assertRaisesRegex(RuntimeError, 'paid tier'):
+                    _mod._generate_with_nano_banana_2('a cat', model_id=model_id)
         free_client.models.generate_content.assert_not_called()
 
     @patch.object(_mod, '_is_image_model_available', return_value=True)
     @patch.object(_mod, 'store_image_bytes')
     @patch.object(_mod, '_generate_with_nano_banana_pro', return_value=(b'img', 'image/webp'))
     @patch.object(_mod, '_generate_with_nano_banana_2')
-    def test_nano_banana_2_1_dispatch_and_fallback(self, mock_gen, mock_pro, mock_store, mock_avail):
+    def test_nano_banana_3_dispatch_and_fallback(self, mock_gen, mock_pro, mock_store, mock_avail):
         with tempfile.TemporaryDirectory() as directory:
             temp_path = Path(directory) / 'generated.webp'
             mock_store.return_value = ({'uri': 'saiverse://image/test', 'mime_type': 'image/webp'}, temp_path)
@@ -317,7 +319,7 @@ class TestImageGenerator(unittest.TestCase):
                     mock_gen.side_effect = ([RuntimeError('unavailable'), (b'img', 'image/webp')]
                                             if fail_first else [(b'img', 'image/webp')])
                     text, info, path, metadata, item_id = generate_image(
-                        'a cat', model='nano_banana_2_1', aspect_ratio='16:9', quality='low'
+                        'a cat', model='nano_banana_3', aspect_ratio='16:9', quality='low'
                     )
                     self.assertEqual(Path(path), temp_path)
                     self.assertIsInstance(info, ToolResult)
@@ -325,25 +327,41 @@ class TestImageGenerator(unittest.TestCase):
                     self.assertIn('media', metadata)
                     first = mock_gen.call_args_list[0]
                     self.assertEqual(first.args, ('a cat', '16:9', 'low', []))
-                    self.assertEqual(first.kwargs, {'model_id': 'gemini-nano-banana-2.1'})
+                    self.assertEqual(first.kwargs, {'model_id': 'gemini-nano-banana-3'})
                     self.assertEqual(mock_store.call_args.args[:2], (b'img', 'image/webp'))
                     if fail_first:
-                        self.assertEqual(mock_gen.call_count, 1)
-                        mock_pro.assert_called_once_with('a cat', '16:9', 'low', [])
+                        self.assertEqual(mock_gen.call_count, 2)
+                        second = mock_gen.call_args_list[1]
+                        self.assertEqual(second.kwargs, {'model_id': 'gemini-nano-banana-2.1'})
+                        mock_pro.assert_not_called()
                         self.assertIn('サーバーエラー', text)
+                        self.assertIn('nano_banana_2_1', text)
                     else:
                         self.assertEqual(mock_gen.call_count, 1)
-                        self.assertIn('nano_banana_2_1', text)
+                        self.assertIn('nano_banana_3', text)
 
-    def test_nano_banana_2_1_replaces_default_and_fallback(self):
-        name = 'nano_banana_2_1'
+            # Explicit legacy selection of nano_banana_2_1 still dispatches to 2.1
+            with patch('tools.context.get_active_persona_id', return_value=None), \
+                 patch('tools.context.get_active_manager', return_value=None):
+                mock_gen.reset_mock()
+                mock_gen.side_effect = [(b'img', 'image/webp')]
+                text, _, _, _, _ = generate_image(
+                    'a cat', model='nano_banana_2_1', aspect_ratio='16:9', quality='low'
+                )
+                self.assertEqual(mock_gen.call_count, 1)
+                self.assertEqual(mock_gen.call_args.kwargs, {'model_id': 'gemini-nano-banana-2.1'})
+                self.assertIn('nano_banana_2_1', text)
+
+    def test_nano_banana_3_replaces_default_and_fallback(self):
+        name = 'nano_banana_3'
         model_schema = _mod.schema().parameters['properties']['model']
         self.assertIn(name, model_schema['enum'])
+        self.assertIn('nano_banana_2_1', model_schema['enum'])
         self.assertIn(name, get_args(_mod.ModelType))
         self.assertEqual(model_schema['default'], name)
         self.assertEqual(inspect.signature(generate_image).parameters['model'].default, name)
         self.assertEqual(_mod._FALLBACK_ORDER, [
-            'nano_banana_2_1', 'nano_banana_pro',
+            'nano_banana_3', 'nano_banana_2_1', 'nano_banana_pro',
             'gpt_image_2_6_flare', 'gpt_image_2_6_sunburst',
             'gpt_image_2_5_flare', 'gpt_image_2_5_sunburst',
             'gpt_image_1_5', 'gpt_image_2', 'grok_imagine',
@@ -359,8 +377,9 @@ class TestImageGenerator(unittest.TestCase):
         validate_playbook_graph(PlaybookSchema(**playbook))
         decide = next(node for node in playbook['nodes'] if node['id'] == 'decide_prompt')
         self.assertIn(name, decide['response_schema']['properties']['model']['enum'])
+        self.assertNotIn('nano_banana_2_1', decide['response_schema']['properties']['model']['enum'])
         self.assertNotIn('nano_banana_2', decide['response_schema']['properties']['model']['enum'])
-        self.assertIn('デフォルトはnano_banana_2_1', decide['response_schema']['properties']['model']['description'])
+        self.assertIn('デフォルトはnano_banana_3', decide['response_schema']['properties']['model']['description'])
 
     def test_tool_registration(self):
         from tools import TOOL_REGISTRY
@@ -383,25 +402,28 @@ class TestImageGenerationUsage(unittest.TestCase):
         )
         resp = SimpleNamespace(usage_metadata=um)
         tracker = MagicMock()
-        with (
-            patch("saiverse.usage_tracker.get_usage_tracker", return_value=tracker),
-            patch.object(
-                _mod,
-                "_active_usage_context",
-                return_value={"persona_id": "p1", "building_id": "b1", "playbook_name": "pb"},
-            ),
-        ):
-            _mod._record_gemini_image_usage("gemini-nano-banana-2.1", resp)
+        for model_id in ("gemini-nano-banana-2.1", "gemini-nano-banana-3"):
+            with self.subTest(model_id=model_id):
+                tracker.reset_mock()
+                with (
+                    patch("saiverse.usage_tracker.get_usage_tracker", return_value=tracker),
+                    patch.object(
+                        _mod,
+                        "_active_usage_context",
+                        return_value={"persona_id": "p1", "building_id": "b1", "playbook_name": "pb"},
+                    ),
+                ):
+                    _mod._record_gemini_image_usage(model_id, resp)
 
-        tracker.record_direct_cost.assert_called_once()
-        kw = tracker.record_direct_cost.call_args.kwargs
-        self.assertEqual(kw["model_id"], "gemini-nano-banana-2.1")
-        self.assertEqual(kw["input_tokens"], 100)
-        self.assertEqual(kw["output_tokens"], 1270)
-        self.assertEqual(kw["category"], "image_generation")
-        self.assertEqual(kw["persona_id"], "p1")
-        # 100*1.5/1e6 + (100+50)*7.5/1e6 + 1120*30/1e6 = 0.00015 + 0.001125 + 0.0336 = 0.034875
-        self.assertAlmostEqual(kw["cost"], 0.034875, places=6)
+                tracker.record_direct_cost.assert_called_once()
+                kw = tracker.record_direct_cost.call_args.kwargs
+                self.assertEqual(kw["model_id"], model_id)
+                self.assertEqual(kw["input_tokens"], 100)
+                self.assertEqual(kw["output_tokens"], 1270)
+                self.assertEqual(kw["category"], "image_generation")
+                self.assertEqual(kw["persona_id"], "p1")
+                # 100*1.5/1e6 + (100+50)*7.5/1e6 + 1120*30/1e6 = 0.00015 + 0.001125 + 0.0336 = 0.034875
+                self.assertAlmostEqual(kw["cost"], 0.034875, places=6)
 
     def test_record_openai_image_usage_with_details_and_fallback(self):
         from types import SimpleNamespace

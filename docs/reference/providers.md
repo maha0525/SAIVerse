@@ -59,8 +59,9 @@ Meta・OpenRouter など同じクライアントを使う他社は推論と温�
 
 Meta は会話用の `meta-muse-spark-1.3` (`muse-spark-1.3`)、
 `meta-muse-spark-1.3-contributor` (`muse-spark-1.3-contributor`、送った内容を Meta が
-学習に使う代わりに安い版)、`meta-muse-wonder-1.0` (`muse-wonder-1.0`、プレビュー) と、
-安い `muse-ember-1.0` を 2 つの定義で同梱する。Muse Ember は入力が 20 万トークンを超えた要求の全部が
+学習に使う代わりに安い版)、`meta-muse-wonder-1.0` (`muse-wonder-1.0`、プレビュー)、
+`meta-muse-ember-1.1` (`muse-ember-1.1`、1M まで単一料金で 2026-12-15 23:59 PT まで無料期間を `pricing.periods` で設定) と、
+旧版の `muse-ember-1.0` を 2 つの定義で同梱する。Muse Ember 1.0 は入力が 20 万トークンを超えた要求の全部が
 高い単価になるので、`meta-muse-ember-1.0` はコンテキストを 200,000 で止め、
 `meta-muse-ember-1.0-long` は 1,048,576 まで使って `pricing.long_context_*` で単価を切り替える。
 `default_supports_images` と `default_convert_system_to_user` を true にしており、

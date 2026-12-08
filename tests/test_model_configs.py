@@ -471,5 +471,52 @@ class TestMuseEmberCatalog(unittest.TestCase):
         )
 
 
+class MuseEmber11Tests(unittest.TestCase):
+    """Muse Ember 1.1 は 1M まで長文割増なしの単一定義。2026-12-15 23:59 PT まで無料期間。"""
+
+    def test_definition_uses_single_1m_config(self):
+        config = model_configs.get_model_config("meta-muse-ember-1.1")
+        self.assertEqual(config["model"], "muse-ember-1.1")
+        self.assertEqual(config["provider_ref"], "meta")
+        self.assertEqual(config["context_length"], 1_048_576)
+        self.assertNotIn("none", config["parameters"]["reasoning_effort"]["options"])
+        self.assertIn("max", config["parameters"]["reasoning_effort"]["options"])
+        self.assertEqual(config["parameters"]["max_completion_tokens"]["max"], 524_288)
+        self.assertNotIn("long_context_threshold_tokens", config["pricing"])
+
+    def test_free_period_and_flat_standard_pricing(self):
+        from datetime import datetime, timezone
+
+        key = "meta-muse-ember-1.1"
+        during_free = datetime(2026, 12, 15, 7, 58, tzinfo=timezone.utc)
+        just_before_end = datetime(2026, 12, 16, 7, 58, 59, tzinfo=timezone.utc)
+        at_end = datetime(2026, 12, 16, 7, 59, tzinfo=timezone.utc)
+
+        for ts in (during_free, just_before_end):
+            pricing = model_configs.get_model_pricing(key, at=ts)
+            self.assertEqual(pricing["input_per_1m_tokens"], 0.0)
+            self.assertEqual(pricing["cached_input_per_1m_tokens"], 0.0)
+            self.assertEqual(pricing["output_per_1m_tokens"], 0.0)
+            self.assertEqual(pricing["period_ends_at"], "2026-12-16T07:59:00+00:00")
+            self.assertEqual(
+                model_configs.calculate_cost(
+                    key, 500_000, 1_000_000, cached_tokens=200_000, at=ts,
+                ),
+                0.0,
+            )
+
+        after_pricing = model_configs.get_model_pricing(key, at=at_end)
+        self.assertNotIn("period_ends_at", after_pricing)
+        self.assertEqual(after_pricing["input_per_1m_tokens"], 0.07)
+        self.assertEqual(after_pricing["cached_input_per_1m_tokens"], 0.002)
+        self.assertEqual(after_pricing["output_per_1m_tokens"], 0.35)
+        self.assertAlmostEqual(
+            model_configs.calculate_cost(
+                key, 500_000, 1_000_000, cached_tokens=200_000, at=at_end,
+            ),
+            0.3 * 0.07 + 0.2 * 0.002 + 0.35,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

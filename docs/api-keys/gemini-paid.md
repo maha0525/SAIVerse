@@ -53,18 +53,20 @@
 - Gemini 3.1 Pro Preview と Gemini 2.5 Pro は、1回の入力が 20 万トークンを超えると値段が上がります。3.1 Pro Preview は入力 $4.00・キャッシュ入力 $0.40・出力 $18.00、2.5 Pro は入力 $2.50・キャッシュ入力 $0.25・出力 $15.00 になります。
 - コンテキストキャッシュには、読み出しの値段とは別に、キャッシュを置いておく時間に応じた保管料がかかります。Flash 系は 100 万トークン・1時間あたり $1.00（3.8 / 3.7 / 3.6 Flash は 2026年中は $0.50）、Pro 系は $4.50 です。
 
-### 画像生成の料金（2026年10月時点、[公式の料金ページ](https://ai.google.dev/gemini-api/docs/pricing)で確認）
+### 画像生成の料金（2026年12月時点、[公式の料金ページ](https://aistudio.google.com/docs/pricing#gemini-nano-banana-3)で確認）
 
 SAIVerse の `generate_image` ツールで Nano Banana 系を選ぶと、次のモデルが使われます。1枚あたりの値段は、Google が公式ページに載せている換算値です。
 
 | ツールでの名前 | 実際のモデル | 1K | 2K | 4K |
 |--------------|------------|----|----|----|
+| `nano_banana_3` | Nano Banana 3（`gemini-nano-banana-3`） | $0.0336 / 枚 | $0.0504 / 枚 | $0.113 / 枚 |
 | `nano_banana_2_1` | Nano Banana 2.1（`gemini-nano-banana-2.1`） | $0.0336 / 枚 | $0.0504 / 枚 | $0.113 / 枚 |
 | `nano_banana_2` | Nano Banana 2（`gemini-3.1-flash-image`） | $0.067 / 枚 | $0.101 / 枚 | $0.151 / 枚 |
 | `nano_banana_pro` | Nano Banana Pro（`gemini-3-pro-image`） | $0.134 / 枚 | $0.134 / 枚 | $0.24 / 枚 |
 
-- Nano Banana 2.1 は 2026年10月6日に正式リリースされた、Nano Banana 2 の後継モデルです。Google は同じ日に Nano Banana 2（`gemini-3.1-flash-image`）を非推奨にしました（終了日はまだ発表されていません）。
-- `nano_banana_2_1` と `nano_banana_2` では、ツール側の品質が `low` なら 1K、`medium` なら 2K、`high` 以上なら 4K で生成します。
+- Nano Banana 3 は 2026年12月9日にリリースされた最新モデルで、2.1 と同じ料金です（公式 API 自体は 8K = $0.3402 / 枚にも対応しますが、SAIVerse の `generate_image` ツールは既存どおり 1K / 2K / 4K で生成します）。
+- Nano Banana 2.1 は 2026年10月6日に正式リリースされたモデルです。Google は同じ日に Nano Banana 2（`gemini-3.1-flash-image`）を非推奨にしました（終了日はまだ発表されていません）。
+- `nano_banana_3` / `nano_banana_2_1` / `nano_banana_2` では、ツール側の品質が `low` なら 1K、`medium` なら 2K、`high` 以上なら 4K で生成します。
 - 画像生成には有料版のキー（`GEMINI_API_KEY`）が必要です。
 
 ### 反射判断（Gemini Decisions）の料金（2026年11月時点、[公式の料金ページ](https://aistudio.google.com/docs/pricing)で確認）
