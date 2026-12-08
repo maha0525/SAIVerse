@@ -553,14 +553,14 @@ class BuildingCityImmutableTestCase(unittest.TestCase):
 
     def test_update_building_rejects_city_change(self):
         result = self.svc.update_building(
-            "bldg_a", "A", 3, "", "", city_id=2, tool_ids=[], interval=0,
+            "bldg_a", "A", 3, "", "", city_id=2, interval=0,
         )
         self.assertIn("Error", result)
         self.assertEqual(self._get_building("bldg_a").CITYID, 1)
 
     def test_update_building_normal_fields_still_work(self):
         result = self.svc.update_building(
-            "bldg_a", "A改", 5, "desc", "sys", city_id=1, tool_ids=[], interval=60,
+            "bldg_a", "A改", 5, "desc", "sys", city_id=1, interval=60,
         )
         self.assertNotIn("Error", result)
         building = self._get_building("bldg_a")

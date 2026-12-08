@@ -1660,4 +1660,27 @@ HANDLERS: List[UpgradeHandler] = [
         run=_no_op_ai_upgrade,
         description="Empty release edge 0.3.37 -> 0.3.38 (no schema or world-data changes).",
     ),
+    # ---- v0.3.39 ----
+    # Blueprint と DB の Tool の仕組みの削除、LAN に公開しない起動での Host 制限、
+    # start.bat / start-dev.bat の自動クローズ、アドオンファイル差し替え時のキャッシュ/416/競合修正と
+    # MCP 再接続、filelock 4.3.3 更新、Meta Muse Ember 1.1 と Gemini Nano Banana 3 の追加。
+    # 保存済みのデータが変わる所は一つで、既存の saiverse.db に残っている 4 つの表
+    # (blueprint / tool / building_tool_link / ai_tool_link) を、この鎖の外の起動時の軽量な移行
+    # (database/migrate.py の KNOWN_TABLE_DROPS) が消すため、このバージョンのエッジは空。
+    UpgradeHandler(
+        name="city_noop_v0_3_39",
+        scope="city",
+        from_version="0.3.38",
+        to_version="0.3.39",
+        run=_no_op_city_upgrade,
+        description="Empty release edge 0.3.38 -> 0.3.39 (table drops handled by startup migration).",
+    ),
+    UpgradeHandler(
+        name="ai_noop_v0_3_39",
+        scope="ai",
+        from_version="0.3.38",
+        to_version="0.3.39",
+        run=_no_op_ai_upgrade,
+        description="Empty release edge 0.3.38 -> 0.3.39 (no world-data changes in the chain).",
+    ),
 ]

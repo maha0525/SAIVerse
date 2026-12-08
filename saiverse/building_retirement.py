@@ -168,7 +168,6 @@ LEFTOVER_DETECTION_COLUMNS = (
     ("persona_pulse_cursor", "BUILDING_ID", None),
     ("persona_building_state", "BUILDING_ID", None),
     ("playbooks", "building_id", None),
-    ("building_tool_link", "BUILDINGID", None),
 )
 
 #: 記録ファイルの読み書き (読んで一行足して書く) を、同じプロセスの中で一人ずつにする。
@@ -304,10 +303,9 @@ class BuildingIdAvailability:
       記憶の中の古い印が新しい建物を指す。
 
     使う口: 建物の作成 (manager/admin.py::create_building)、ペルソナの私室
-    (manager/persona.py)、設計図から作る私室 (manager/blueprints.py)、Region の
-    自動の入口 (manager/admin.py::create_region)。利用者が選んだ ID (手で付けた ID・
-    名前から作った ID・Region ID から決まる入口の ID) が使えなければ理由を返し、
-    機械が選ぶ候補 (連番・私室の ID) なら次の候補へ進む — どちらにするかは呼び出し側が
+    (manager/persona.py)、Region の自動の入口 (manager/admin.py::create_region)。
+    利用者が選んだ ID (手で付けた ID・名前から作った ID・Region ID から決まる入口の
+    ID) が使えなければ理由を返し、機械が選ぶ候補 (連番・私室の ID) なら次の候補へ進む — どちらにするかは呼び出し側が
     決める。
 
     記録は作るときに一度だけ読む (1 回の作成の中で何度も尋ねるため)。

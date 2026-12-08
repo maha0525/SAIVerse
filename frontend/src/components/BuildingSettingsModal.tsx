@@ -11,12 +11,6 @@ import { fetchAllTableRows } from '../lib/dbTable';
 import { announceMovementNoticeChange } from '@/lib/movementNotices';
 import { pendingBuildingSettingsSave, saveBuildingSettings } from '@/lib/buildingSettingsSave';
 
-interface Tool {
-    TOOLID: number;
-    TOOLNAME: string;
-    DESCRIPTION: string;
-}
-
 interface City {
     CITYID: number;
     /** 内部の識別子。表示名が空のときのフォールバック */
@@ -52,11 +46,9 @@ export default function BuildingSettingsModal({ isOpen, onClose, buildingId, onS
     const [systemInstruction, setSystemInstruction] = useState('');
     const [imagePath, setImagePath] = useState('');
     const [extraPromptFiles, setExtraPromptFiles] = useState<string[]>([]);
-    const [toolIds, setToolIds] = useState<number[]>([]);
     const [cityId, setCityId] = useState<number>(1);
 
     // Reference data
-    const [tools, setTools] = useState<Tool[]>([]);
     const [cities, setCities] = useState<City[]>([]);
     const [availablePrompts, setAvailablePrompts] = useState<string[]>([]);
 
@@ -114,15 +106,13 @@ export default function BuildingSettingsModal({ isOpen, onClose, buildingId, onS
             || !isOpenRef.current || targetBuildingId !== buildingIdRef.current;
 
         try {
-            // Load building data, tools, cities, and prompts in parallel。
-            // テーブル系は「この Building を名前で探す」「ツールを全部並べる」の
+            // Load building data, cities, and prompts in parallel。
+            // テーブル系は「この Building を ID で探す」「City を全部並べる」の
             // ように全件そろっている前提なので、1 ページ (100 行) では足りない
-            const [buildings, tools, cities, promptsRes, links] = await Promise.all([
+            const [buildings, cities, promptsRes] = await Promise.all([
                 fetchAllTableRows<any>('building'),
-                fetchAllTableRows<Tool>('tool'),
                 fetchAllTableRows<City>('city'),
                 apiFetch('/api/world/prompts/available'),
-                fetchAllTableRows<any>('building_tool_link')
             ]);
             if (isStale()) {
                 console.warn(
@@ -161,20 +151,12 @@ export default function BuildingSettingsModal({ isOpen, onClose, buildingId, onS
                 }
             }
 
-            setTools(tools);
             setCities(cities);
 
             if (promptsRes.ok) {
                 const p = await promptsRes.json();
                 if (isStale()) return;
                 setAvailablePrompts(p);
-            }
-
-            {
-                const ids = links
-                    .filter((l: any) => l.BUILDINGID === targetBuildingId)
-                    .map((l: any) => l.TOOLID);
-                setToolIds(ids);
             }
 
             // Load realtime spell bindings + catalog
@@ -251,7 +233,6 @@ export default function BuildingSettingsModal({ isOpen, onClose, buildingId, onS
                 system_instruction: systemInstruction,
                 image_path: imagePath,
                 extra_prompt_files: extraPromptFiles,
-                tool_ids: toolIds,
                 city_id: cityId
             });
 
@@ -270,14 +251,6 @@ export default function BuildingSettingsModal({ isOpen, onClose, buildingId, onS
             console.error(err);
         } finally {
             if (!isStale()) setSaving(false);
-        }
-    };
-
-    const handleToolToggle = (toolId: number) => {
-        if (toolIds.includes(toolId)) {
-            setToolIds(toolIds.filter(id => id !== toolId));
-        } else {
-            setToolIds([...toolIds, toolId]);
         }
     };
 
@@ -448,22 +421,6 @@ export default function BuildingSettingsModal({ isOpen, onClose, buildingId, onS
                                 >{uiText("components.BuildingSettingsModal.text021")}</button>
                             </div>
                             <small data-i18n="components.BuildingSettingsModal.text022" className={styles.hint}>{uiText("components.BuildingSettingsModal.text022")}</small>
-                        </div>
-
-                        <div className={styles.field}>
-                            <label data-i18n="components.BuildingSettingsModal.text023">{uiText("components.BuildingSettingsModal.text023")}</label>
-                            <div className={styles.toolGrid}>
-                                {tools.map(t => (
-                                    <label key={t.TOOLID} className={styles.toolItem}>
-                                        <input
-                                            type="checkbox"
-                                            checked={toolIds.includes(t.TOOLID)}
-                                            onChange={() => handleToolToggle(t.TOOLID)}
-                                        />
-                                        <span>{t.TOOLNAME}</span>
-                                    </label>
-                                ))}
-                            </div>
                         </div>
 
                         <div className={styles.field}>

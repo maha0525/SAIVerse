@@ -129,7 +129,7 @@
 - [Beat 概念が実装に型として存在しない](../issues/beat_concept_not_typed_in_implementation.md)
 - [短期記憶 → 長期記憶の選別（システム通知を入口で止める）](../issues/short_term_to_long_term_memory_filtering.md)
 
-掃除候補（[`landscape.md`](landscape.md) §9）: Blueprint（テーブル残存・未運用）/ Emotion（未活用）/ task（ほぼ死亡）/ working_memory（実装死亡・Session へ）/ note_extractor（移行名残）/ ConversationManager（no-op）
+掃除候補（[`landscape.md`](landscape.md) §9）: Emotion（未活用）/ task（ほぼ死亡）/ working_memory（実装死亡・Session へ）/ note_extractor（移行名残）/ ConversationManager（no-op）
 
 ---
 

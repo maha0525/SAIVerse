@@ -961,6 +961,7 @@ async def upload_persona_file(
     from database.models import AddonPersonaConfig
     from sqlalchemy.dialects.sqlite import insert as sqlite_insert
     db = _get_session()
+    old_file_path: Optional[str] = None
     try:
         row = (
             db.query(AddonPersonaConfig)
@@ -976,6 +977,9 @@ async def upload_persona_file(
                 params = json.loads(row.params_json)
             except (json.JSONDecodeError, TypeError):
                 pass
+        prev_val = params.get(param_key)
+        if isinstance(prev_val, str) and prev_val:
+            old_file_path = prev_val
         params[param_key] = str(dest_file)
         params_str = json.dumps(params, ensure_ascii=False)
 
@@ -994,6 +998,21 @@ async def upload_persona_file(
         raise
     finally:
         db.close()
+
+    # 拡張子が変わる差し替え (例: ref_audio.wav → ref_audio.mp3) で旧ファイルが
+    # inputs 配下に孤立しないよう、同じディレクトリ内の旧パスだけ掃除する。
+    if old_file_path:
+        try:
+            old_path = Path(old_file_path).resolve()
+            dest_resolved = dest_file.resolve()
+            dir_resolved = dest_dir.resolve()
+            if old_path != dest_resolved and old_path.parent == dir_resolved and old_path.is_file():
+                old_path.unlink(missing_ok=True)
+                LOGGER.info("addon file replaced; removed previous file: %s", old_path)
+        except OSError as exc:
+            LOGGER.warning("failed to remove previous addon file %s: %s", old_file_path, exc)
+
+    await _reconnect_addon_mcp(addon_name)
 
     LOGGER.info(
         "addon file uploaded: addon=%s persona=%s key=%s size=%d path=%s",
@@ -1044,11 +1063,14 @@ async def get_persona_file(
         raise HTTPException(status_code=404, detail="File not found on disk")
 
     ct = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+    # 同名パスへの差し替え・削除後再アップロードでブラウザが旧ファイルのヘッダや
+    # 416 エラーをキャッシュしたまま再利用するのを防ぐため no-store を明示する。
     return FileResponse(
         path=str(path),
         media_type=ct,
         filename=path.name,
         content_disposition_type="inline",
+        headers={"Cache-Control": "no-store"},
     )
 
 
@@ -1093,6 +1115,9 @@ async def delete_persona_file(
         if p.exists():
             p.unlink()
             LOGGER.info("addon file deleted: %s", p)
+
+    if file_path is not None:
+        await _reconnect_addon_mcp(addon_name)
 
     return {"deleted": True}
 

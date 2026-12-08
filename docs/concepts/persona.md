@@ -37,7 +37,6 @@
 
 - コア: `persona/core.py`（`PersonaCore`、`current_building_id` 等）
 - DB: `ai` テーブル（`database/models.py`）
-- 生成テンプレート: `blueprint` テーブル（現状ほぼ未運用）
 - 作成: フロントエンド UI、または「創造の祭壇」建物で Genesis に依頼
 
 ## 関連概念

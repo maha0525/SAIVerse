@@ -5,7 +5,7 @@ import { t as uiText } from '@/i18n/core';
 import { useLocale } from '@/i18n/useLocale';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import styles from './WorldEditor.module.css';
-import { Layers, MapPin, Cpu, Box, FileText, Wrench, ArrowRight, BookOpen, Upload, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Layers, MapPin, Cpu, Box, ArrowRight, BookOpen, Upload, ChevronLeft, ChevronRight } from 'lucide-react';
 import ImageUpload from '../common/ImageUpload';
 import FileUpload from '../common/FileUpload';
 import ModelPicker from '../common/ModelPicker';
@@ -52,14 +52,6 @@ interface Building {
     ITEM_DISPLAY_LIMIT?: number | null;
 }
 
-interface Tool {
-    TOOLID: number;
-    TOOLNAME: string;
-    MODULE_PATH: string;
-    FUNCTION_NAME: string;
-    DESCRIPTION: string;
-}
-
 interface AI {
     AIID: string;
     AINAME: string;
@@ -88,15 +80,6 @@ interface Item {
     // We should probably rely on `get_item_details` equivalent or just exposing ItemLocation table.
     // For now, let's just edit ITEM table properties. Owner editing might require specialized API or editing ItemLocation.
     // `api/world/items` expects owner_kind/id.
-}
-
-interface Blueprint {
-    BLUEPRINT_ID: number;
-    NAME: string;
-    DESCRIPTION: string;
-    CITYID: number;
-    ENTITY_TYPE: string;
-    BASE_SYSTEM_PROMPT: string;
 }
 
 interface Playbook {
@@ -276,16 +259,13 @@ export default function WorldEditor() {
     // Data State — 各タブの一覧はページ送りで読む
     const cityList = useTableList<City>('city');
     const buildingList = useTableList<Building>('building');
-    const toolList = useTableList<Tool>('tool');
     const aiList = useTableList<AI>('ai');
     const itemList = useTableList<Item>('item');
-    const blueprintList = useTableList<Blueprint>('blueprint');
 
     // フォームの選択肢用。こちらは「全部そろっていること」が前提なので全件読む
     // (100 件で切れると、選べるはずの Building がリストから消える)
     const [cityOptions, setCityOptions] = useState<City[]>([]);
     const [buildingOptions, setBuildingOptions] = useState<Building[]>([]);
-    const [toolOptions, setToolOptions] = useState<Tool[]>([]);
     const [aiOptions, setAiOptions] = useState<AI[]>([]);
     const [bagOptions, setBagOptions] = useState<Item[]>([]);
 
@@ -305,8 +285,6 @@ export default function WorldEditor() {
     const [isDeletingBuilding, setIsDeletingBuilding] = useState(false);
     const [selectedAI, setSelectedAI] = useState<AI | null>(null);
     const [selectedItem, setSelectedItem] = useState<Item | null>(null);
-    const [selectedBlueprint, setSelectedBlueprint] = useState<Blueprint | null>(null);
-    const [selectedTool, setSelectedTool] = useState<Tool | null>(null);
     const [selectedPlaybook, setSelectedPlaybook] = useState<Playbook | null>(null);
 
     // Form & Action State
@@ -362,18 +340,15 @@ export default function WorldEditor() {
     // Load Data
     useEffect(() => {
         if (subTab === 'city') { cityList.load(0); }
-        if (subTab === 'building') { buildingList.load(0); loadCityOptions(); loadToolOptions(); loadAvailablePrompts(); }
+        if (subTab === 'building') { buildingList.load(0); loadCityOptions(); loadAvailablePrompts(); }
         if (subTab === 'ai') { aiList.load(0); loadCityOptions(); loadBuildingOptions(); loadModels(); }
         if (subTab === 'item') { itemList.load(0); loadBuildingOptions(); loadAiOptions(); loadBagOptions(); }
-        if (subTab === 'blueprint') { blueprintList.load(0); loadCityOptions(); loadBuildingOptions(); } // Buildings for spawn
-        if (subTab === 'tool') { toolList.load(0); }
         if (subTab === 'playbook') { loadPlaybooks(); }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [subTab]);
 
     const loadCityOptions = async () => { try { setCityOptions(await fetchAllTableRows<City>('city')); } catch (e) { console.error('loadCityOptions failed:', e); } };
     const loadBuildingOptions = async () => { try { setBuildingOptions(await fetchAllTableRows<Building>('building')); } catch (e) { console.error('loadBuildingOptions failed:', e); } };
-    const loadToolOptions = async () => { try { setToolOptions(await fetchAllTableRows<Tool>('tool')); } catch (e) { console.error('loadToolOptions failed:', e); } };
     const loadAiOptions = async () => { try { setAiOptions(await fetchAllTableRows<AI>('ai')); } catch (e) { console.error('loadAiOptions failed:', e); } };
     // Bag は「アイテムの入れ物になっているアイテム」なので、選択肢を作るには
     // 一覧の 1 ページではなく全アイテムから拾う必要がある
@@ -392,10 +367,9 @@ export default function WorldEditor() {
     const handleDeleteCity = async () => { if (confirm(uiText("components.settings.WorldEditor.text015")) && await apiCall(`/api/world/cities/${selectedCity!.CITYID}`, { method: 'DELETE' })) { setSelectedCity(null); setFormData({}); cityList.load(); } };
 
     // --- Building Handlers ---
-    // いま選ばれている Building の ID。紐付け表を読み切る前に別の Building を
-    // 選ぶと、先に投げた読みの応答が後から返って編集フォームを前の Building の
-    // 値で上書きしてしまう (そのまま保存すると、選んでいる Building に別の
-    // Building の設定が書かれる)。応答を当てる前にここと照合して、古い応答は捨てる。
+    // いま選ばれている Building の ID。削除の確認の数え上げを待つ間に別の Building を
+    // 選ぶと、先に投げた読みの応答が後から返って前の Building の確認を開いてしまう。
+    // 応答を当てる前にここと照合して、古い応答は捨てる。
     const selectedBuildingIdRef = useRef<string | null>(null);
     // アイテム・Playbook の選択にも同じ競合がある (速い選び直しで古い応答が
     // 新しい選択のフォームを上書きする)。同じ照合で古い応答を捨てる。
@@ -410,20 +384,13 @@ export default function WorldEditor() {
         if (b.EXTRA_PROMPT_FILES) {
             try { extraPrompts = JSON.parse(b.EXTRA_PROMPT_FILES); } catch (e) { console.error('Failed to parse EXTRA_PROMPT_FILES:', e); extraPrompts = []; }
         }
-        // 紐付け表は全件そろっていないと「チェックが外れている」という嘘の
-        // 表示になるので、ページ送りではなく最後まで読み切る
-        fetchAllTableRows<any>('building_tool_link').then(links => {
-            // 読んでいる間に別の Building へ移っていたら、この応答はもう古い
-            if (selectedBuildingIdRef.current !== b.BUILDINGID) return;
-            const ids = links.filter((l: any) => l.BUILDINGID === b.BUILDINGID).map((l: any) => l.TOOLID);
-            // auto_interval は旧 API の必須項目。入力欄は出さず、保存済みの値を保持する。
-            // item_display_limit は 0 も有効な値 (アイテムを様子に出さない部屋) なので
-            // `||` で潰さない。null = 設定なし = 既定の 10 個。
-            setFormData({ name: b.BUILDINGNAME, description: b.DESCRIPTION, capacity: b.CAPACITY, system_instruction: b.SYSTEM_INSTRUCTION, city_id: b.CITYID, auto_interval: b.AUTO_INTERVAL_SEC, tool_ids: ids, image_path: b.IMAGE_PATH || '', extra_prompt_files: extraPrompts, item_display_limit: b.ITEM_DISPLAY_LIMIT ?? null });
-        }).catch(e => console.error('load building_tool_link failed:', e));
+        // auto_interval は旧 API の必須項目。入力欄は出さず、保存済みの値を保持する。
+        // item_display_limit は 0 も有効な値 (アイテムを様子に出さない部屋) なので
+        // `||` で潰さない。null = 設定なし = 既定の 10 個。
+        setFormData({ name: b.BUILDINGNAME, description: b.DESCRIPTION, capacity: b.CAPACITY, system_instruction: b.SYSTEM_INSTRUCTION, city_id: b.CITYID, auto_interval: b.AUTO_INTERVAL_SEC, image_path: b.IMAGE_PATH || '', extra_prompt_files: extraPrompts, item_display_limit: b.ITEM_DISPLAY_LIMIT ?? null });
     };
     const handleCreateBuilding = async () => { if (await apiCall('/api/world/buildings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: formData.name, description: formData.description || "", capacity: formData.capacity || 1, system_instruction: formData.system_instruction || "", city_id: formData.city_id, building_id: formData.building_id || null }) })) { buildingList.load(); setFormData({}); } };
-    const handleUpdateBuilding = async () => { if (await apiCall(`/api/world/buildings/${selectedBuilding!.BUILDINGID}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...formData, tool_ids: formData.tool_ids || [] }) })) { buildingList.load(); } };
+    const handleUpdateBuilding = async () => { if (await apiCall(`/api/world/buildings/${selectedBuilding!.BUILDINGID}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(formData) })) { buildingList.load(); } };
     // 削除ボタン: まず何が残り何が一緒に消えるかを数えてもらい、確認の欄を開く
     // (その場で消さない)。会話の記録は残ることを伝えるだけで選ばせない (FLOW-15)。
     // 設置物は必ず一緒に消える。アイテムは「残す」(既定) か「一緒に消す」かを選ぶ。
@@ -552,28 +519,6 @@ export default function WorldEditor() {
         }
     };
 
-    // --- Blueprint Handlers ---
-    const handleBlueprintSelect = (bp: Blueprint) => {
-        setSelectedBlueprint(bp);
-        setFormData({ name: bp.NAME, description: bp.DESCRIPTION, city_id: bp.CITYID, entity_type: bp.ENTITY_TYPE, system_prompt: bp.BASE_SYSTEM_PROMPT });
-    };
-    const handleCreateBlueprint = async () => { if (await apiCall('/api/world/blueprints', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(formData) })) { blueprintList.load(); setFormData({}); } };
-    const handleUpdateBlueprint = async () => { if (await apiCall(`/api/world/blueprints/${selectedBlueprint!.BLUEPRINT_ID}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(formData) })) { blueprintList.load(); } };
-    const handleDeleteBlueprint = async () => { if (confirm(uiText("components.settings.WorldEditor.text019")) && await apiCall(`/api/world/blueprints/${selectedBlueprint!.BLUEPRINT_ID}`, { method: 'DELETE' })) { setSelectedBlueprint(null); setFormData({}); blueprintList.load(); } };
-    const handleSpawnBlueprint = async () => {
-        if (!selectedBlueprint || !formData.spawn_entity_name || !formData.spawn_building_name) return;
-        if (await apiCall(`/api/world/blueprints/${selectedBlueprint.BLUEPRINT_ID}/spawn`, {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ entity_name: formData.spawn_entity_name, building_name: formData.spawn_building_name })
-        })) { alert(uiText("components.settings.WorldEditor.text020")); }
-    };
-
-    // --- Tool Handlers ---
-    const handleToolSelect = (t: Tool) => { setSelectedTool(t); setFormData({ name: t.TOOLNAME, description: t.DESCRIPTION, module_path: t.MODULE_PATH, function_name: t.FUNCTION_NAME }); };
-    const handleCreateTool = async () => { if (await apiCall('/api/world/tools', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(formData) })) { toolList.load(); setFormData({}); } };
-    const handleUpdateTool = async () => { if (await apiCall(`/api/world/tools/${selectedTool!.TOOLID}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(formData) })) { toolList.load(); } };
-    const handleDeleteTool = async () => { if (confirm(uiText("components.settings.WorldEditor.text021")) && await apiCall(`/api/world/tools/${selectedTool!.TOOLID}`, { method: 'DELETE' })) { setSelectedTool(null); setFormData({}); toolList.load(); } };
-
     // --- Item Handlers ---
     const handleItemSelect = async (i: Item) => {
         setSelectedItem(i);
@@ -658,8 +603,6 @@ export default function WorldEditor() {
                 <button className={`${styles.tab} ${subTab === 'city' ? styles.active : ''}`} onClick={() => { setSubTab('city'); setSelectedCity(null); setFormData({}); }}><MapPin size={16} /> {uiText("components.settings.WorldEditor.label001")}</button>
                 <button className={`${styles.tab} ${subTab === 'building' ? styles.active : ''}`} onClick={() => { setSubTab('building'); setSelectedBuilding(null); selectedBuildingIdRef.current = null; setFormData({}); }}><Layers size={16} /> {uiText("components.settings.WorldEditor.label002")}</button>
                 <button data-i18n="components.settings.WorldEditor.text027" className={`${styles.tab} ${subTab === 'ai' ? styles.active : ''}`} onClick={() => { setSubTab('ai'); setSelectedAI(null); setFormData({}); }}><Cpu size={16} /> {uiText("components.settings.WorldEditor.text027")}</button>
-                <button className={`${styles.tab} ${subTab === 'blueprint' ? styles.active : ''}`} onClick={() => { setSubTab('blueprint'); setSelectedBlueprint(null); setFormData({ entity_type: 'ai' }); }}><FileText size={16} /> {uiText("components.settings.WorldEditor.label003")}</button>
-                <button data-i18n="components.settings.WorldEditor.text028" className={`${styles.tab} ${subTab === 'tool' ? styles.active : ''}`} onClick={() => { setSubTab('tool'); setSelectedTool(null); setFormData({}); }}><Wrench size={16} /> {uiText("components.settings.WorldEditor.text028")}</button>
                 <button data-i18n="components.settings.WorldEditor.text029" className={`${styles.tab} ${subTab === 'item' ? styles.active : ''}`} onClick={() => { setSubTab('item'); setSelectedItem(null); setFormData({ item_type: 'object', owner_kind: 'world' }); }}><Box size={16} /> {uiText("components.settings.WorldEditor.text029")}</button>
                 <button className={`${styles.tab} ${subTab === 'playbook' ? styles.active : ''}`} onClick={() => { setSubTab('playbook'); setSelectedPlaybook(null); setFormData({}); }}><BookOpen size={16} /> {uiText("components.settings.WorldEditor.label004")}</button>
             </div>
@@ -790,7 +733,6 @@ export default function WorldEditor() {
                                 </div>
                                 <small data-i18n="components.settings.WorldEditor.text062" style={{ color: '#666', fontSize: '0.8rem' }}>{uiText("components.settings.WorldEditor.text062")}</small>
                             </div>}
-                            {selectedBuilding && <div className={styles.field}><label data-i18n="components.settings.WorldEditor.text063">{uiText("components.settings.WorldEditor.text063")}</label><div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>{toolOptions.map(t => (<label key={t.TOOLID} style={{ background: '#f1f5f9', padding: '0.25rem' }}><input type="checkbox" checked={(formData.tool_ids || []).includes(t.TOOLID)} onChange={e => { const c = formData.tool_ids || []; if (e.target.checked) setFormData({ ...formData, tool_ids: [...c, t.TOOLID] }); else setFormData({ ...formData, tool_ids: c.filter((id: any) => id !== t.TOOLID) }); }} /> {t.TOOLNAME}</label>))}</div></div>}
                             {selectedBuilding && buildingDeletePreview && buildingDeletePreview.building_id === selectedBuilding.BUILDINGID
                                 ? renderBuildingDeleteConfirm(buildingDeletePreview)
                                 : renderFormActions(selectedBuilding, handleCreateBuilding, handleUpdateBuilding, handleDeleteBuilding)}
@@ -872,57 +814,6 @@ export default function WorldEditor() {
                                     <button data-i18n="components.settings.WorldEditor.text087" className={styles.primaryBtn} onClick={handleMoveAI}>{uiText("components.settings.WorldEditor.text087")}</button>
                                 </div>
                             </div>}
-                        </div>
-                    </div>
-                )}
-
-                {subTab === 'blueprint' && (
-                    <div className={styles.pane}>
-                        <div className={styles.list}>
-                            <h3 data-i18n="components.settings.WorldEditor.text088">{uiText("components.settings.WorldEditor.text088")}</h3>
-                            {blueprintList.rows.map(b => <div key={b.BLUEPRINT_ID} className={`${styles.item} ${selectedBlueprint?.BLUEPRINT_ID === b.BLUEPRINT_ID ? styles.selected : ''}`} onClick={() => handleBlueprintSelect(b)}>{b.NAME}</div>)}
-                            <Pagination list={blueprintList} onNavigate={() => { setSelectedBlueprint(null); setFormData({ entity_type: 'ai' }); }} />
-                            <button data-i18n="components.settings.WorldEditor.text089" className={styles.newBtn} onClick={() => { setSelectedBlueprint(null); setFormData({ entity_type: 'ai' }); }}>{uiText("components.settings.WorldEditor.text089")}</button>
-                        </div>
-                        <div className={styles.form}>
-                            <h3 data-i18n="components.settings.WorldEditor.text090 components.settings.WorldEditor.text091">{selectedBlueprint ? uiText("components.settings.WorldEditor.text090") : uiText("components.settings.WorldEditor.text091")}</h3>
-                            <Field label={uiText("components.settings.WorldEditor.text092")}><Input value={formData.name || ''} onChange={(e: any) => setFormData({ ...formData, name: e.target.value })} /></Field>
-                            <Field label={uiText("components.settings.WorldEditor.text093")}><Input value={formData.entity_type || 'ai'} onChange={(e: any) => setFormData({ ...formData, entity_type: e.target.value })} /></Field>
-                            <Field label={uiText("components.settings.WorldEditor.text094")}><Select value={formData.city_id || ''} onChange={(e: any) => setFormData({ ...formData, city_id: parseInt(e.target.value) })}>
-                                <option data-i18n="components.settings.WorldEditor.text095" value="">{uiText("components.settings.WorldEditor.text095")}</option>{cityOptions.map(c => <option key={c.CITYID} value={c.CITYID}>{c.CITYNAME || c.CITY_SLUG}</option>)}
-                            </Select></Field>
-                            <Field label={uiText("components.settings.WorldEditor.text096")}><TextArea style={{ minHeight: 200 }} value={formData.system_prompt || ''} onChange={(e: any) => setFormData({ ...formData, system_prompt: e.target.value })} /></Field>
-                            <Field label={uiText("components.settings.WorldEditor.text097")}><TextArea value={formData.description || ''} onChange={(e: any) => setFormData({ ...formData, description: e.target.value })} /></Field>
-                            {renderFormActions(selectedBlueprint, handleCreateBlueprint, handleUpdateBlueprint, handleDeleteBlueprint)}
-                            {selectedBlueprint && <div style={{ marginTop: '2rem', borderTop: '1px solid #eee', paddingTop: '1rem' }}>
-                                <h4 data-i18n="components.settings.WorldEditor.text098">{uiText("components.settings.WorldEditor.text098")}</h4>
-                                <Field label={uiText("components.settings.WorldEditor.text099")}><Input value={formData.spawn_entity_name || ''} onChange={(e: any) => setFormData({ ...formData, spawn_entity_name: e.target.value })} /></Field>
-                                <div className={styles.row}>
-                                    <Select value={formData.spawn_building_name || ''} onChange={(e: any) => setFormData({ ...formData, spawn_building_name: e.target.value })}>
-                                        <option data-i18n="components.settings.WorldEditor.text100" value="">{uiText("components.settings.WorldEditor.text100")}</option>{buildingOptions.map(b => <option key={b.BUILDINGID} value={b.BUILDINGNAME}>{b.BUILDINGNAME}</option>)}
-                                    </Select>
-                                    <button data-i18n="components.settings.WorldEditor.text101" className={styles.primaryBtn} onClick={handleSpawnBlueprint}>{uiText("components.settings.WorldEditor.text101")}</button>
-                                </div>
-                            </div>}
-                        </div>
-                    </div>
-                )}
-
-                {subTab === 'tool' && (
-                    <div className={styles.pane}>
-                        <div className={styles.list}>
-                            <h3 data-i18n="components.settings.WorldEditor.text102">{uiText("components.settings.WorldEditor.text102")}</h3>
-                            {toolList.rows.map(t => <div key={t.TOOLID} className={`${styles.item} ${selectedTool?.TOOLID === t.TOOLID ? styles.selected : ''}`} onClick={() => handleToolSelect(t)}>{t.TOOLNAME}</div>)}
-                            <Pagination list={toolList} onNavigate={() => { setSelectedTool(null); setFormData({}); }} />
-                            <button data-i18n="components.settings.WorldEditor.text103" className={styles.newBtn} onClick={() => { setSelectedTool(null); setFormData({}); }}>{uiText("components.settings.WorldEditor.text103")}</button>
-                        </div>
-                        <div className={styles.form}>
-                            <h3 data-i18n="components.settings.WorldEditor.text104 components.settings.WorldEditor.text105">{selectedTool ? uiText("components.settings.WorldEditor.text104") : uiText("components.settings.WorldEditor.text105")}</h3>
-                            <Field label={uiText("components.settings.WorldEditor.text106")}><Input value={formData.name || ''} onChange={(e: any) => setFormData({ ...formData, name: e.target.value })} /></Field>
-                            <Field label={uiText("components.settings.WorldEditor.text107")}><Input value={formData.module_path || ''} onChange={(e: any) => setFormData({ ...formData, module_path: e.target.value })} /></Field>
-                            <Field label={uiText("components.settings.WorldEditor.text108")}><Input value={formData.function_name || ''} onChange={(e: any) => setFormData({ ...formData, function_name: e.target.value })} /></Field>
-                            <Field label={uiText("components.settings.WorldEditor.text109")}><TextArea value={formData.description || ''} onChange={(e: any) => setFormData({ ...formData, description: e.target.value })} /></Field>
-                            {renderFormActions(selectedTool, handleCreateTool, handleUpdateTool, handleDeleteTool)}
                         </div>
                     </div>
                 )}

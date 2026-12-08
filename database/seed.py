@@ -21,7 +21,7 @@ load_saiverse_dotenv(Path(_project_root))
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from models import Base, User, City, AI, Building, BuildingOccupancyLog, Blueprint, Tool, Playbook
+from models import Base, User, City, AI, Building, BuildingOccupancyLog, Playbook
 from saiverse.i18n_utils import split_i18n_columns
 
 try:  # pragma: no cover - supports running as script or module
@@ -261,19 +261,6 @@ def _create_city_data(db, city_name: str, city_id: int, city_config: dict, usern
     logging.info(f"Added initial occupancy for city '{city_name}'.")
 
 
-def _create_tools(db, tools_config: list) -> None:
-    """Create default Tool records if none exist."""
-    if not db.query(Tool).first():
-        for t in tools_config:
-            db.add(Tool(
-                TOOLNAME=t["name"],
-                DESCRIPTION=t["description"],
-                MODULE_PATH=t["module_path"],
-                FUNCTION_NAME=t["function_name"],
-            ))
-        logging.info(f"Added {len(tools_config)} default tools.")
-
-
 # ---------------------------------------------------------------------------
 # Main seed function
 # ---------------------------------------------------------------------------
@@ -402,9 +389,6 @@ def populate_database(DB_PATH: Path) -> bool:
                 )
         else:
             logging.warning("Default user not found.")
-
-        # --- 8. Populate Tools ---
-        _create_tools(db, seed_data.get("default_tools", []))
 
         db.commit()
         logging.info("Database seeding completed successfully.")

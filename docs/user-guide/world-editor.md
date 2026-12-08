@@ -12,7 +12,7 @@ SAIVerseの世界を編集する「ワールドエディタ」の使い方を説
 
 ## タブ構成
 
-実 UI のサブタブは **City / Building / ペルソナ / Blueprint / ツール / アイテム / Playbook** の7つ。主なものを以下で説明する（Blueprint = ペルソナ生成テンプレート、Playbook = Playbook 管理、ツール = 下記の注記参照）。
+実 UI のサブタブは **City / Building / ペルソナ / アイテム / Playbook** の5つ。主なものを以下で説明する（Playbook = Playbook 管理）。Blueprint（ペルソナのひな形）タブとツールタブは 2026-11-29 に削除した（下記の注記参照）。
 
 ### Cities タブ
 
@@ -54,7 +54,7 @@ Buildingの管理。
 | システムプロンプト | 性格・背景設定 |
 | 説明 | ペルソナの説明 |
 
-> **ツールタブ / Building 紐付けについて**: ワールドエディタには「ツール」タブと Building へのツール紐付け UI（`BuildingToolLink`）が**残っているが、現在は実効性がない**——この紐付けではペルソナにツールは届かない。ペルソナに使わせるには Spell 化（`spell=True`）するか Playbook の TOOL ノードに置く（→ [ツールの追加](../developer-guide/adding-tools.md)）。
+> **ツールタブ / Building 紐付けについて**: ワールドエディタの「ツール」タブと、Building へのツール紐付けの欄（`BuildingToolLink`）は、ペルソナにツールを届けていなかったので 2026-11-29 に削除した。ペルソナに使わせるには Spell 化（`spell=True`）するか Playbook の TOOL ノードに置く（→ [ツールの追加](../developer-guide/adding-tools.md)）。
 
 ### Items タブ
 

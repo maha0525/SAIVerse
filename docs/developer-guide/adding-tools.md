@@ -125,7 +125,7 @@ def context_aware_tool() -> str:
 - **Spell 化する（最も手軽）**: schema に `spell=True` + `spell_display_name` を設定すると、ペルソナが平文応答から `/spell <ツール名> ...` で直接呼べるようになる。可視性・出し分けは `spell_visible` / `availability_check` / `building_ids` で制御する。→ [concepts/spell.md](../concepts/spell.md)
 - **Playbook の TOOL ノードで実行する**: Playbook に `action: "<ツール名>"` の TOOL ノードを置き、その Playbook を `run_playbook` Spell やメタ判断・`exec` から起動する。引数は Playbook 内の LLM ノードが決める。→ [Playbook 作成](./creating-playbooks.md)
 
-> ⚠️ 旧ドキュメントにあった「`BuildingToolLink` テーブルに紐付ける」「ワールドエディタで Building に紐付ける」方式は**現在使われていない**。ツールをペルソナに届ける経路は上記の Spell / Playbook の2つ。
+> ⚠️ 旧ドキュメントにあった「`BuildingToolLink` テーブルに紐付ける」「ワールドエディタで Building に紐付ける」方式は、読む処理が無いまま残っていたので **2026-11-29 に削除した**。ツールをペルソナに届ける経路は上記の Spell / Playbook の2つ。
 
 ## 反映
 

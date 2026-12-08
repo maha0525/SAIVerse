@@ -40,7 +40,6 @@ from database.models import (
     Building,
     BuildingMessage,
     BuildingOccupancyLog,
-    BuildingToolLink,
     Episode,
     ExecutionLedgerEntry,
     ExecutionOutboxItem,
@@ -363,7 +362,6 @@ class RenameTests(_RepairTestCase):
             Episode(EPISODE_ID="ep1", PERSONA_ID="p1_city_a", KIND="presence", STARTED_AT=1, BUILDING_ID=OLD),
             LLMUsageLog(PERSONA_ID="p1_city_a", BUILDING_ID=OLD, MODEL_ID="m", INPUT_TOKENS=1, OUTPUT_TOKENS=1),
             Playbook(name="room_playbook", scope="building", building_id=OLD, schema_json="{}", nodes_json="[]"),
-            BuildingToolLink(BUILDINGID=OLD, TOOLID=1),
             PersonaDayPlan(
                 persona_id="p1_city_a", plan_date="2026-09-01",
                 slots_json=json.dumps(
@@ -426,7 +424,6 @@ class RenameTests(_RepairTestCase):
             'SELECT "BUILDING_ID" FROM episodes',
             'SELECT "BUILDING_ID" FROM llm_usage_log',
             "SELECT building_id FROM playbooks",
-            'SELECT "BUILDINGID" FROM building_tool_link',
         ):
             with self.subTest(sql=sql):
                 self.assertEqual(self._scalar(sql), NEW)

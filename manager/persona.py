@@ -13,10 +13,8 @@ from saiverse.buildings import Building
 from database.models import (
     AI as AIModel,
     AddonPersonaConfig,
-    AiToolLink,
     Building as BuildingModel,
     BuildingOccupancyLog,
-    BuildingToolLink,
     FeedReadCursor,
     LineHeadSnapshot,
     PersonaBuildingState,
@@ -166,7 +164,6 @@ def purge_persona_state_rows(db, ai_id: str) -> Dict[str, int]:
     existing = set(inspect(db.connection()).get_table_names())
     targets = [
         (UserAiLink, UserAiLink.AIID == ai_id),
-        (AiToolLink, AiToolLink.AIID == ai_id),
         (PersonaSchedule, PersonaSchedule.PERSONA_ID == ai_id),
         # 受信箱は archived (処理済みの過去の記録) の行だけ残し、それ以外を消す。
         # 「pending だけ消す」と書くと、pending / archived 以外の値が増えたときに
@@ -1013,17 +1010,3 @@ class PersonaMixin:
         finally:
             db.close()
 
-    def get_linked_tool_ids(self, building_id: str) -> List[int]:
-        """Gets a list of tool IDs linked to a specific building."""
-        if not building_id:
-            return []
-        db = self.SessionLocal()
-        try:
-            links = (
-                db.query(BuildingToolLink.TOOLID)
-                .filter_by(BUILDINGID=building_id)
-                .all()
-            )
-            return [link[0] for link in links]
-        finally:
-            db.close()

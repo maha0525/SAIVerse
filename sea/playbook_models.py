@@ -536,7 +536,7 @@ class InputParam(BaseModel):
         default=None,
         description="Dynamic enum source in format 'collection:scope'. "
                     "Examples: 'playbooks:router_callable', 'buildings:current_city', "
-                    "'items:current_building', 'personas:current_city', 'tools:available'"
+                    "'items:current_building', 'personas:current_city'"
     )
 
     # UI display control

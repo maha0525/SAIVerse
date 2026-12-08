@@ -682,14 +682,12 @@ def main():
         expose_headers=["X-Total-Count"],
     )
 
-    if lan_mode:
-        from api.owner_auth import OwnerAuthMiddleware
+    # LAN に公開する起動では OwnerAuthMiddleware、公開していない起動では
+    # BrowserOriginMiddleware と、その外側の AllowedHostMiddleware (Host を
+    # 決まった名前だけに限る) を入れる。選び方は api/owner_auth.py に置く。
+    from api.owner_auth import add_request_guard_middleware
 
-        app.add_middleware(OwnerAuthMiddleware)
-    else:
-        from api.owner_auth import BrowserOriginMiddleware
-
-        app.add_middleware(BrowserOriginMiddleware)
+    add_request_guard_middleware(app, lan_mode=lan_mode, listen_host=listen_host)
 
     # Mount uploads directory for user-attached images FIRST (more specific path)
     # Access via /api/static/uploads/filename.png

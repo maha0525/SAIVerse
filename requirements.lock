@@ -19,6 +19,7 @@
 # security advisories (see docs/intent/dependency_management.md section 7).
 # 2026-11-18: filelock, langgraph (+sdk/checkpoint), opentelemetry-api/sdk,
 # pyasn1, pypdf, and soupsieve (>=3.11.5) moved to their fixed releases.
+# 2026-12-06: filelock moved to 4.3.3 for published security advisories.
 aiohappyeyeballs==2.6.1
     # via aiohttp
 aiohttp==3.14.5
@@ -99,8 +100,10 @@ feedparser==6.0.14
     # via -r requirements.txt
 feedparser-sgmllib==2.0.1
     # via feedparser
-filelock==4.2.12
-    # via huggingface-hub
+filelock==4.3.3
+    # via
+    #   -r requirements.txt
+    #   huggingface-hub
 flatbuffers==25.12.19
     # via onnxruntime
 frozenlist==1.8.0

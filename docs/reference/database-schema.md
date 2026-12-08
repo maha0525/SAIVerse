@@ -7,7 +7,7 @@ SAIVerse の全テーブル・カラム定義（自動生成）。SQLite。本�
 `~/.saiverse/user_data/database/saiverse.db`。概念的な位置づけは
 [concepts/](../concepts/README.md) 各ページを参照。
 
-**テーブル数**: 54
+**テーブル数**: 50
 
 ## addon_config
 
@@ -160,28 +160,6 @@ SAIVerse の全テーブル・カラム定義（自動生成）。SQLite。本�
 | `UPDATED_AT` | INTEGER | NOT NULL |  |
 | `FOLDED_RANGES_JSON` | TEXT | — |  |
 
-## tool
-
-| カラム | 型 | 制約 | 説明 |
-|---|---|---|---|
-| `TOOLID` | INTEGER | PK, NOT NULL |  |
-| `TOOLNAME` | VARCHAR(32) | NOT NULL |  |
-| `MODULE_PATH` | VARCHAR(255) | NOT NULL |  |
-| `FUNCTION_NAME` | VARCHAR(255) | NOT NULL, default='' |  |
-| `DESCRIPTION` | VARCHAR(1024) | NOT NULL, default='' |  |
-
-## blueprint
-
-| カラム | 型 | 制約 | 説明 |
-|---|---|---|---|
-| `BLUEPRINT_ID` | INTEGER | PK, NOT NULL |  |
-| `CITYID` | INTEGER | FK→city.CITYID, NOT NULL |  |
-| `NAME` | VARCHAR(255) | NOT NULL |  |
-| `ENTITY_TYPE` | VARCHAR(50) | NOT NULL, default='ai' |  |
-| `DESCRIPTION` | VARCHAR(1024) | NOT NULL, default='' |  |
-| `BASE_SYSTEM_PROMPT` | VARCHAR(4096) | NOT NULL, default='' |  |
-| `BASE_AVATAR` | VARCHAR(255) | — |  |
-
 ## execution_outbox
 
 | カラム | 型 | 制約 | 説明 |
@@ -314,13 +292,6 @@ SAIVerse の全テーブル・カラム定義（自動生成）。SQLite。本�
 | `USER_CONV_TIMEOUT_MINUTES` | INTEGER | — |  |
 | `LIFE_PURPOSE` | TEXT | — |  |
 
-## building_tool_link
-
-| カラム | 型 | 制約 | 説明 |
-|---|---|---|---|
-| `BUILDINGID` | VARCHAR(255) | PK, FK→building.BUILDINGID, NOT NULL |  |
-| `TOOLID` | INTEGER | PK, FK→tool.TOOLID, NOT NULL |  |
-
 ## fixture
 
 | カラム | 型 | 制約 | 説明 |
@@ -379,13 +350,6 @@ SAIVerse の全テーブル・カラム定義（自動生成）。SQLite。本�
 | `persona_id` | VARCHAR(255) | FK→ai.AIID, NOT NULL |  |
 | `params_json` | TEXT | NOT NULL |  |
 | `updated_at` | DATETIME | NOT NULL |  |
-
-## ai_tool_link
-
-| カラム | 型 | 制約 | 説明 |
-|---|---|---|---|
-| `AIID` | VARCHAR(255) | PK, FK→ai.AIID, NOT NULL |  |
-| `TOOLID` | INTEGER | PK, FK→tool.TOOLID, NOT NULL |  |
 
 ## building_messages
 

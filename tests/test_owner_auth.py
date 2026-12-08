@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import asyncio
+import logging
 import subprocess
+from pathlib import Path
 
-from fastapi import FastAPI
+import pytest
+from fastapi import FastAPI, WebSocket
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 import api.owner_auth as owner_auth
 from api.owner_auth import BrowserOriginMiddleware, OwnerAuthMiddleware, router
@@ -215,6 +220,305 @@ def test_browser_origin_rejects_untrusted_origin_sec_fetch_or_referer(monkeypatc
     assert client.get("/api/items", headers={"Origin": "https://evil.example"}).status_code == 200
 
 
+def _guarded_local_app(*, lan_mode: bool = False, listen_host: str = "127.0.0.1") -> FastAPI:
+    """main.py と同じ add_request_guard_middleware でミドルウェアを入れたアプリ。"""
+    app = FastAPI()
+
+    @app.get("/api/items")
+    def read_items():
+        return {"ok": True}
+
+    @app.post("/api/items")
+    def mutate_items():
+        return {"ok": True}
+
+    @app.websocket("/api/ws")
+    async def ws_endpoint(websocket: WebSocket):
+        await websocket.accept()
+        await websocket.send_text("hello")
+        await websocket.close()
+
+    owner_auth.add_request_guard_middleware(app, lan_mode=lan_mode, listen_host=listen_host)
+    return app
+
+
+def _no_tailscale(monkeypatch) -> None:
+    monkeypatch.setattr(owner_auth, "_self_tailscale_identity", lambda: (None, frozenset()))
+
+
+def test_allowed_host_accepts_loopback_names(monkeypatch) -> None:
+    _no_tailscale(monkeypatch)
+    monkeypatch.delenv("SAIVERSE_ALLOWED_ORIGINS", raising=False)
+    client = TestClient(_guarded_local_app(), base_url="http://127.0.0.1:8000")
+
+    for host in ("127.0.0.1:8000", "localhost:8000", "LOCALHOST", "127.0.0.1", "[::1]:8000", "[::1]"):
+        assert client.get("/api/items", headers={"Host": host}).status_code == 200, host
+        assert client.post("/api/items", headers={"Host": host}).status_code == 200, host
+
+    # 画面 (Next.js) の中継は Host をバックエンドの値に置き換え、Origin は画面のまま
+    assert client.post(
+        "/api/items",
+        headers={"Host": "127.0.0.1:8000", "Origin": "http://localhost:3000"},
+    ).status_code == 200
+
+    # websocket_connect は base_url を使わないので、URL を丸ごと渡す
+    with client.websocket_connect("ws://127.0.0.1:8000/api/ws") as websocket:
+        assert websocket.receive_text() == "hello"
+
+
+def test_allowed_host_rejects_unrelated_names_for_every_method(monkeypatch) -> None:
+    _no_tailscale(monkeypatch)
+    monkeypatch.delenv("SAIVERSE_ALLOWED_ORIGINS", raising=False)
+    client = TestClient(_guarded_local_app(), base_url="http://127.0.0.1:8000")
+
+    unrelated = "unrelated.example:8000"
+    response = client.get("/api/items", headers={"Host": unrelated})
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Request host is not allowed"}
+    assert client.post("/api/items", headers={"Host": unrelated}).status_code == 400
+    assert client.post(
+        "/api/items",
+        headers={"Host": unrelated, "Origin": f"http://{unrelated}"},
+    ).status_code == 400
+
+    with pytest.raises(WebSocketDisconnect) as excinfo:
+        with client.websocket_connect(f"ws://{unrelated}/api/ws") as websocket:
+            websocket.receive_text()
+    assert excinfo.value.code == 1008
+
+
+def test_allowed_host_rejects_missing_empty_and_malformed_host(monkeypatch) -> None:
+    _no_tailscale(monkeypatch)
+    monkeypatch.delenv("SAIVERSE_ALLOWED_ORIGINS", raising=False)
+    app = _guarded_local_app()
+    client = TestClient(app, base_url="http://127.0.0.1:8000")
+
+    for host in (
+        "",
+        "   ",
+        "localhost:notaport",
+        "[::1",
+        "::1",
+        "[localhost]:8000",
+        "user@localhost:8000",
+        "localhost/evil",
+        "127.0.0.1:8000 extra",
+    ):
+        assert client.get("/api/items", headers={"Host": host}).status_code == 400, repr(host)
+
+    # Host ヘッダーそのものが無いリクエスト (ASGI を直接呼ぶ)
+    sent: list[dict] = []
+
+    async def _receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def _send(message):
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/api/items",
+        "raw_path": b"/api/items",
+        "query_string": b"",
+        "root_path": "",
+        "headers": [],
+        "client": ("127.0.0.1", 50000),
+        "server": ("127.0.0.1", 8000),
+    }
+    asyncio.run(app(scope, _receive, _send))
+    assert sent[0]["type"] == "http.response.start"
+    assert sent[0]["status"] == 400
+
+
+def test_allowed_host_accepts_configured_origins_in_url_and_bare_forms(monkeypatch) -> None:
+    _no_tailscale(monkeypatch)
+    monkeypatch.setenv(
+        "SAIVERSE_ALLOWED_ORIGINS",
+        "http://city.local:3000, 192.168.1.10, https://[fd00::5]:3000",
+    )
+    client = TestClient(_guarded_local_app(), base_url="http://127.0.0.1:8000")
+
+    for host in ("city.local:8000", "CITY.LOCAL", "192.168.1.10:8000", "[fd00::5]:8000", "[fd00:0::5]"):
+        assert client.get("/api/items", headers={"Host": host}).status_code == 200, host
+        assert client.post("/api/items", headers={"Host": host}).status_code == 200, host
+
+    assert client.get("/api/items", headers={"Host": "other.local:8000"}).status_code == 400
+
+
+def test_allowed_host_accepts_own_tailscale_name_and_ips(monkeypatch) -> None:
+    monkeypatch.delenv("SAIVERSE_ALLOWED_ORIGINS", raising=False)
+    monkeypatch.setattr(
+        owner_auth,
+        "_self_tailscale_identity",
+        lambda: ("my-pc.tailnet-abc.ts.net", frozenset({"100.64.0.10", "fd7a:115c:a1e0::1"})),
+    )
+    client = TestClient(_guarded_local_app(), base_url="http://127.0.0.1:8000")
+
+    for host in (
+        "my-pc.tailnet-abc.ts.net:8000",
+        "MY-PC.tailnet-abc.ts.net",
+        "100.64.0.10:8000",
+        "[fd7a:115c:a1e0::1]:8000",
+        "[fd7a:115c:a1e0:0:0:0:0:1]:8000",
+    ):
+        assert client.get("/api/items", headers={"Host": host}).status_code == 200, host
+        assert client.post("/api/items", headers={"Host": host}).status_code == 200, host
+
+    for host in ("other-pc.tailnet-abc.ts.net:8000", "100.64.0.99:8000"):
+        assert client.get("/api/items", headers={"Host": host}).status_code == 400, host
+
+
+def test_allowed_host_accepts_listen_host() -> None:
+    names = owner_auth.allowed_request_host_names(("box.internal",))
+    assert "box.internal" in names
+    assert {"localhost", "127.0.0.1", "::1"} <= names
+
+
+def test_host_header_name_trims_only_spaces_and_tabs_and_rejects_control_characters() -> None:
+    assert owner_auth._host_header_name(" localhost:8000\t") == "localhost"
+    for raw in ("localhost\x0b", "\x0clocalhost", "local\x00host", "localhost\x7f", "localhost\n"):
+        assert owner_auth._host_header_name(raw) is None, repr(raw)
+
+
+def test_allowed_host_checks_forwarded_host_from_the_frontend_proxy(monkeypatch) -> None:
+    """画面のサーバーの中継は Host を置き換え、元の Host を X-Forwarded-Host で渡す。"""
+    monkeypatch.setattr(
+        owner_auth,
+        "_self_tailscale_identity",
+        lambda: ("saiverse-host.tail0000.ts.net", frozenset({"100.64.0.10"})),
+    )
+    monkeypatch.setenv("SAIVERSE_ALLOWED_ORIGINS", "http://lan-pc.example:3000")
+    client = TestClient(_guarded_local_app(), base_url="http://127.0.0.1:8000")
+    backend = {"Host": "127.0.0.1:8000"}
+
+    for forwarded in (
+        "localhost:3000",
+        "127.0.0.1:3000",
+        "[::1]:3000",
+        "saiverse-host.tail0000.ts.net",
+        "100.64.0.10:3000",
+        "lan-pc.example:3000",
+        "localhost:3000, 127.0.0.1:3000",
+        "",
+        " , ",
+    ):
+        headers = {**backend, "X-Forwarded-Host": forwarded}
+        assert client.get("/api/items", headers=headers).status_code == 200, repr(forwarded)
+
+    for forwarded in (
+        "unrelated.example:3000",
+        "unrelated.example",
+        "localhost:3000, unrelated.example:3000",
+        "unrelated.example:3000, localhost:3000",
+        "other-host.tail0000.ts.net",
+        "user@localhost:3000",
+        "localhost/evil",
+    ):
+        headers = {**backend, "X-Forwarded-Host": forwarded}
+        response = client.get("/api/items", headers=headers)
+        assert response.status_code == 400, repr(forwarded)
+        assert response.json() == {"detail": "Request host is not allowed"}
+        assert client.post("/api/items", headers=headers).status_code == 400, repr(forwarded)
+
+    with pytest.raises(WebSocketDisconnect) as excinfo:
+        with client.websocket_connect(
+            "ws://127.0.0.1:8000/api/ws",
+            headers={"X-Forwarded-Host": "unrelated.example:3000"},
+        ) as websocket:
+            websocket.receive_text()
+    assert excinfo.value.code == 1008
+
+
+def _call_asgi_get(app: FastAPI, headers: list[tuple[bytes, bytes]]) -> int:
+    sent: list[dict] = []
+
+    async def _receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def _send(message):
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/api/items",
+        "raw_path": b"/api/items",
+        "query_string": b"",
+        "root_path": "",
+        "headers": headers,
+        "client": ("127.0.0.1", 50000),
+        "server": ("127.0.0.1", 8000),
+    }
+    asyncio.run(app(scope, _receive, _send))
+    assert sent[0]["type"] == "http.response.start"
+    return sent[0]["status"]
+
+
+def test_allowed_host_rejects_repeated_host_and_checks_every_forwarded_header(monkeypatch) -> None:
+    _no_tailscale(monkeypatch)
+    monkeypatch.delenv("SAIVERSE_ALLOWED_ORIGINS", raising=False)
+    app = _guarded_local_app()
+
+    assert _call_asgi_get(app, [(b"host", b"127.0.0.1:8000")]) == 200
+    # Host が二つあるリクエストは、どちらが使われるかが後段で決まらないので断る
+    assert _call_asgi_get(app, [(b"host", b"127.0.0.1:8000"), (b"host", b"127.0.0.1:8000")]) == 400
+    assert _call_asgi_get(app, [(b"host", b"127.0.0.1:8000"), (b"Host", b"unrelated.example")]) == 400
+    # X-Forwarded-Host が複数のヘッダーに分かれていても、全部を確かめる
+    assert _call_asgi_get(
+        app,
+        [
+            (b"host", b"127.0.0.1:8000"),
+            (b"x-forwarded-host", b"localhost:3000"),
+            (b"X-Forwarded-Host", b"unrelated.example:3000"),
+        ],
+    ) == 400
+    assert _call_asgi_get(
+        app,
+        [
+            (b"host", b"127.0.0.1:8000"),
+            (b"x-forwarded-host", b"localhost:3000"),
+            (b"x-forwarded-host", b"127.0.0.1:3000"),
+        ],
+    ) == 200
+
+
+def test_rejected_host_warning_is_throttled_per_value(monkeypatch, caplog) -> None:
+    _no_tailscale(monkeypatch)
+    monkeypatch.delenv("SAIVERSE_ALLOWED_ORIGINS", raising=False)
+    client = TestClient(_guarded_local_app(), base_url="http://127.0.0.1:8000")
+
+    with caplog.at_level(logging.WARNING, logger=owner_auth.logger.name):
+        for _ in range(3):
+            client.get("/api/items", headers={"Host": "unrelated.example"})
+        client.get("/api/items", headers={"Host": "another.example"})
+
+    messages = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
+    assert sum("unrelated.example" in message for message in messages) == 1
+    assert sum("another.example" in message for message in messages) == 1
+
+
+def test_request_guard_middleware_depends_on_lan_mode() -> None:
+    local_classes = [m.cls for m in _guarded_local_app(lan_mode=False).user_middleware]
+    assert local_classes == [owner_auth.AllowedHostMiddleware, BrowserOriginMiddleware]
+
+    lan_classes = [m.cls for m in _guarded_local_app(lan_mode=True).user_middleware]
+    assert lan_classes == [OwnerAuthMiddleware]
+
+
+def test_main_installs_request_guards_through_shared_function() -> None:
+    source = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
+    assert "add_request_guard_middleware(app, lan_mode=lan_mode, listen_host=listen_host)" in source
+    assert "app.add_middleware(BrowserOriginMiddleware)" not in source
+    assert "app.add_middleware(OwnerAuthMiddleware)" not in source
+
+
 def test_self_tailscale_identity_reads_tailscale_status_json(monkeypatch) -> None:
     monkeypatch.setattr(owner_auth, "_tailscale_self_cache", None)
     captured_kwargs: dict[str, object] = {}
@@ -255,3 +559,84 @@ def test_self_tailscale_identity_reads_tailscale_status_json(monkeypatch) -> Non
 
     monkeypatch.setattr(subprocess, "run", _raise_missing)
     assert owner_auth._self_tailscale_identity() == (None, frozenset())
+
+
+def test_self_tailscale_identity_runs_one_lookup_for_concurrent_callers(monkeypatch) -> None:
+    """キャッシュが切れた瞬間に呼び出しが重なっても、tailscale コマンドは一度しか起動しない。"""
+    import threading
+    import time as time_module
+
+    stale = ("old-host.tail0000.ts.net", frozenset({"100.64.0.1"}))
+    expired_at = time_module.monotonic() - owner_auth._TAILSCALE_SELF_CACHE_TTL_SECONDS - 1
+    monkeypatch.setattr(owner_auth, "_tailscale_self_cache", (expired_at, stale))
+    started = threading.Event()
+    release = threading.Event()
+    calls: list[int] = []
+
+    def _slow_run(*args, **kwargs):
+        calls.append(1)
+        started.set()
+        assert release.wait(timeout=10)
+        return subprocess.CompletedProcess(
+            args=args[0],
+            returncode=0,
+            stdout='{"Self": {"DNSName": "new-host.tail0000.ts.net.", "TailscaleIPs": ["100.64.0.2"]}}',
+            stderr="",
+        )
+
+    monkeypatch.setattr(subprocess, "run", _slow_run)
+    results: list[tuple[str | None, frozenset[str]]] = []
+    refresher = threading.Thread(target=lambda: results.append(owner_auth._self_tailscale_identity()))
+    refresher.start()
+    try:
+        assert started.wait(timeout=10)
+        # 調べ直しの最中に来た呼び出しは、待たずに前の値を受け取る
+        for _ in range(5):
+            assert owner_auth._self_tailscale_identity() == stale
+    finally:
+        release.set()
+        refresher.join(timeout=10)
+
+    fresh = ("new-host.tail0000.ts.net", frozenset({"100.64.0.2"}))
+    assert results == [fresh]
+    assert owner_auth._self_tailscale_identity() == fresh
+    assert len(calls) == 1
+
+
+def test_self_tailscale_identity_first_lookup_is_shared_by_waiting_callers(monkeypatch) -> None:
+    """まだ一度も調べていないときに重なった呼び出しは、最初の一回の結果を待って受け取る。"""
+    import threading
+
+    monkeypatch.setattr(owner_auth, "_tailscale_self_cache", None)
+    started = threading.Event()
+    release = threading.Event()
+    calls: list[int] = []
+
+    def _slow_run(*args, **kwargs):
+        calls.append(1)
+        started.set()
+        assert release.wait(timeout=10)
+        return subprocess.CompletedProcess(
+            args=args[0],
+            returncode=0,
+            stdout='{"Self": {"DNSName": "first-host.tail0000.ts.net.", "TailscaleIPs": []}}',
+            stderr="",
+        )
+
+    monkeypatch.setattr(subprocess, "run", _slow_run)
+    results: list[tuple[str | None, frozenset[str]]] = []
+    threads = [
+        threading.Thread(target=lambda: results.append(owner_auth._self_tailscale_identity()))
+        for _ in range(4)
+    ]
+    for thread in threads:
+        thread.start()
+    try:
+        assert started.wait(timeout=10)
+    finally:
+        release.set()
+        for thread in threads:
+            thread.join(timeout=10)
+
+    assert results == [("first-host.tail0000.ts.net", frozenset())] * 4
+    assert len(calls) == 1

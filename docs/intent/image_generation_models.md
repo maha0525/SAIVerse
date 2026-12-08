@@ -1,7 +1,7 @@
 # Intent: 画像生成モデルの追加
 
 **ステータス**: 検証待ち (GPT Image 2.6 対応。隔離テストまで完了、実 API 生成は未確認)。
-Nano Banana 2.1 は 2026-10-09 にまはーの本番で確認済み。
+Nano Banana 2.1 は 2026-10-09、Nano Banana 3 は 2026-12-09 にまはーの実機で確認済み。
 
 ## 全体と不変条件
 
@@ -48,6 +48,18 @@ https://ai.google.dev/gemini-api/docs/models/gemini-nano-banana-2.1
   xhigh / max が 2.6 で素通しされ旧モデルが high へクランプされること、dispatch、
   fallback の並びを確認する。実 API での生成は未確認（検証待ち）。
 
+## Nano Banana 3
+
+- 2026-12-09 リリース。選択名 `nano_banana_3` を追加し、公式 ID `gemini-nano-banana-3` へ送る。
+- 既存 Nano Banana 2 / 2.1 の `generateContent` リクエスト・応答処理を再利用し、有料の `GEMINI_API_KEY` を必要とする。
+- 単価は 2.1 と同一（入力 $1.50 / テキスト・思考出力 $7.50 / 画像出力 $30.00 per 1M tokens、1K $0.0336 / 2K $0.0504 / 4K $0.113 / 8K $0.3402）。
+- 品質 low/medium/high は既存契約どおり 1K/2K/4K、xhigh/max も 4K を維持する。8K 出力や新パラメータ（透過背景・レイヤー分解・マスク編集・SVG レイヤー・アップスケール）は今回は対象外。
+- 方針: 既定値・Playbook の Nano Banana 枠・自動 fallback の先頭を `nano_banana_3` へ世代交代する。直後の fallback には同価格の `nano_banana_2_1` を置き、その後に `nano_banana_pro` → GPT Image 2.6 ... と続ける。`nano_banana_2_1` / `nano_banana_2` はツール側の明示指定互換として残す。
+
+公式仕様（2026-12-09 確認）:
+https://aistudio.google.com/docs/models/gemini-nano-banana-3
+https://aistudio.google.com/docs/pricing#gemini-nano-banana-3
+
 ## 検証の境界
 
 隔離テストでスキーマ・Playbook から選択可能なこと、選択名から SDK の正式 ID・
@@ -68,3 +80,4 @@ SDK 呼び出しは mock とし、実 API の生成品質・課金・本番保�
 - 2026-11-06: GPT Image 2.6 (flare / sunburst) 対応を追加。公式 docs の裏取りは済みで、
   隔離テストまで通した。実 API 生成は未確認のため検証待ち。
 - 2026-11-10 (v0.3.30 のリリース準備で記録テーブルを現況化): PR #451 が develop に入り、v0.3.30 の範囲に入った。記録テーブルの旧文面 — 次アクション「実装はブランチ feature/gpt-image-2-6 の PR #451 にあり、まだ develop に入っていない。次 = まはーが PR を確認し、実機で gpt_image_2_6_flare / sunburst の生成と xhigh / max の効きを確認する。」/ 誰待ち「まはー (PR 確認と実機確認)」。
+- 2026-12-09: まはーの依頼で Nano Banana 3 (`nano_banana_3` / `gemini-nano-banana-3`) 対応を追加。ライブ API (`GET /v1beta/models/gemini-nano-banana-3`) と公式価格・モデルページを確認のうえ、ツール・Playbook・隔離テストを更新。直後にまはーの実機で画像生成が通ることを確認済み（GPT Image 2.6 のみ引き続き検証待ち）。

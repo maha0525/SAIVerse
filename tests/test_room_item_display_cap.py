@@ -622,7 +622,7 @@ class BuildingSettingPlumbingTest(unittest.TestCase):
 
         service = SimpleNamespace(SessionLocal=self.SessionLocal)
         return lambda **kw: AdminService.update_building(
-            service, "b1", "工房", 4, "", "", 1, [], 10, **kw,
+            service, "b1", "工房", 4, "", "", 1, 10, **kw,
         )
 
     def _stored(self):
@@ -677,13 +677,13 @@ class BuildingSettingPlumbingTest(unittest.TestCase):
             building_map={"b1": building},
         )
         SAIVerseManager.update_building(
-            fake_self, "b1", "工房", 4, "", "", 1, [], 10, None, None, 7,
+            fake_self, "b1", "工房", 4, "", "", 1, 10, None, None, 7,
         )
         self.assertEqual(seen["args"][-1], 7)
         self.assertEqual(building.item_display_limit, 7)
 
         SAIVerseManager.update_building(
-            fake_self, "b1", "工房", 4, "", "", 1, [], 10,
+            fake_self, "b1", "工房", 4, "", "", 1, 10,
         )
         self.assertIs(seen["args"][-1], UNSET)
         self.assertEqual(building.item_display_limit, 7)  # 触られていない
@@ -704,7 +704,7 @@ class BuildingSettingPlumbingTest(unittest.TestCase):
         def _payload(**extra):
             return world_routes.BuildingUpdate(
                 name="工房", description="", capacity=4, system_instruction="",
-                city_id=1, tool_ids=[], auto_interval=10, **extra,
+                city_id=1, auto_interval=10, **extra,
             )
 
         world_routes.update_building("b1", _payload(), manager)

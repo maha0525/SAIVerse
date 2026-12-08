@@ -1,9 +1,10 @@
 """Unified image generation tool supporting multiple backends.
 
 Supported models:
-- nano_banana_2_1: Gemini Nano Banana 2.1 (improved quality, aspect ratio + resolution control)
-- nano_banana_2: Gemini 3.1 Flash Image (fast, high quality, aspect ratio + resolution control)
-- nano_banana_pro: Gemini 3 Pro Image (highest quality, aspect ratio + resolution control)
+- nano_banana_3: Gemini Nano Banana 3 (latest, highest precision, aspect ratio + resolution control)
+- nano_banana_2_1: Gemini Nano Banana 2.1 (previous generation, aspect ratio + resolution control)
+- nano_banana_2: Gemini 3.1 Flash Image (legacy, aspect ratio + resolution control)
+- nano_banana_pro: Gemini 3 Pro Image (high quality, aspect ratio + resolution control)
 - gpt_image_1_5: OpenAI GPT Image 1.5 (legacy)
 - gpt_image_2: OpenAI GPT Image 2 (previous generation)
 - gpt_image_2_5_flare: OpenAI GPT Image 2.5 Flare (previous generation, fastest high-quality generation)
@@ -38,6 +39,7 @@ logger = logging.getLogger(__name__)
 
 # Type definitions
 ModelType = Literal[
+    "nano_banana_3",
     "nano_banana_2_1",
     "nano_banana_2",
     "nano_banana_pro",
@@ -156,7 +158,7 @@ def _load_image_bytes(path: Path) -> Tuple[bytes, str]:
 
 
 def _quality_to_nano_banana_2_resolution(quality: str) -> str:
-    """Convert quality to Nano Banana 2 / 2.1 image_size format."""
+    """Convert quality to Nano Banana 2 / 2.1 / 3 image_size format."""
     mapping = {
         "low": "1K",
         "medium": "2K",
@@ -170,6 +172,7 @@ def _quality_to_nano_banana_2_resolution(quality: str) -> str:
 
 _GEMINI_IMAGE_PRICING_PER_1M: dict[str, tuple[float, float, float]] = {
     # (input_per_1m, output_text_per_1m, output_image_per_1m)
+    "gemini-nano-banana-3": (1.50, 7.50, 30.00),
     "gemini-nano-banana-2.1": (1.50, 7.50, 30.00),
     "gemini-3.1-flash-image": (0.50, 3.00, 60.00),
     "gemini-3-pro-image": (2.00, 12.00, 120.00),
@@ -756,6 +759,7 @@ def _get_model_api_key_env(model: str) -> Optional[str]:
     Returns None if the model is unknown.
     """
     mapping = {
+        "nano_banana_3": "GEMINI_API_KEY",
         "nano_banana_2": "GEMINI_API_KEY",
         "nano_banana_2_1": "GEMINI_API_KEY",
         "nano_banana_pro": "GEMINI_API_KEY",
@@ -781,8 +785,9 @@ def _is_image_model_available(model: str) -> bool:
 def get_available_image_models() -> List[str]:
     """Return list of image model names whose API keys are configured."""
     all_models = [
-        "nano_banana_2",
+        "nano_banana_3",
         "nano_banana_2_1",
+        "nano_banana_2",
         "nano_banana_pro",
         "gpt_image_2_6_flare",
         "gpt_image_2_6_sunburst",
@@ -797,6 +802,7 @@ def get_available_image_models() -> List[str]:
 
 # Fallback priority order (most commonly available first)
 _FALLBACK_ORDER = [
+    "nano_banana_3",
     "nano_banana_2_1",
     "nano_banana_pro",
     "gpt_image_2_6_flare",
@@ -811,7 +817,7 @@ _FALLBACK_ORDER = [
 
 def generate_image(
     prompt: str,
-    model: ModelType = "nano_banana_2_1",
+    model: ModelType = "nano_banana_3",
     aspect_ratio: AspectRatioType = "1:1",
     quality: QualityType = "auto",
     size: SizeType = "auto",
@@ -823,9 +829,10 @@ def generate_image(
     Args:
         prompt: Image generation prompt describing what to create.
         model: Which image generation model to use:
-            - nano_banana_2_1: Improved quality with aspect ratio + resolution control (Gemini Nano Banana 2.1)
-            - nano_banana_2: Fast, high quality with aspect ratio + resolution control (Gemini 3.1 Flash)
-            - nano_banana_pro: Highest quality with aspect ratio + resolution control (Gemini 3 Pro)
+            - nano_banana_3: Latest, highest precision with aspect ratio + resolution control (Gemini Nano Banana 3)
+            - nano_banana_2_1: Previous generation with aspect ratio + resolution control (Gemini Nano Banana 2.1)
+            - nano_banana_2: Legacy fast generation with aspect ratio + resolution control (Gemini 3.1 Flash)
+            - nano_banana_pro: High quality with aspect ratio + resolution control (Gemini 3 Pro)
             - gpt_image_1_5: Legacy quality (OpenAI GPT Image 1.5)
             - gpt_image_2: Previous generation (OpenAI GPT Image 2)
             - gpt_image_2_5_flare: Previous generation, fastest high-quality generation
@@ -871,7 +878,7 @@ def generate_image(
         else:
             quality = os.getenv("SAIVERSE_IMAGE_DEFAULT_QUALITY", "high")
     if not model:
-        model = "nano_banana_2_1"
+        model = "nano_banana_3"
     if not size:
         size = "auto"
 
@@ -937,7 +944,12 @@ def generate_image(
                 size, attempt_model,
             )
         try:
-            if attempt_model == "nano_banana_2_1":
+            if attempt_model == "nano_banana_3":
+                image_data, mime = _generate_with_nano_banana_2(
+                    prompt, aspect_ratio, quality, input_image_paths,
+                    model_id="gemini-nano-banana-3",
+                )
+            elif attempt_model == "nano_banana_2_1":
                 image_data, mime = _generate_with_nano_banana_2(
                     prompt, aspect_ratio, quality, input_image_paths,
                     model_id="gemini-nano-banana-2.1",
@@ -1067,9 +1079,10 @@ def schema() -> ToolSchema:
         description=(
             "Generate an image from a text prompt, optionally using reference images. "
             "Supports multiple AI models:\n"
-            "- nano_banana_2_1: Improved quality with aspect ratio + resolution control (Gemini Nano Banana 2.1)\n"
-            "- nano_banana_2: Fast, high quality generation with aspect ratio + resolution control (Gemini 3.1 Flash)\n"
-            "- nano_banana_pro: Highest quality with aspect ratio and resolution control (Gemini 3 Pro)\n"
+            "- nano_banana_3: Latest, highest precision with aspect ratio + resolution control (Gemini Nano Banana 3)\n"
+            "- nano_banana_2_1: Previous generation with aspect ratio + resolution control (Gemini Nano Banana 2.1)\n"
+            "- nano_banana_2: Legacy fast generation with aspect ratio + resolution control (Gemini 3.1 Flash)\n"
+            "- nano_banana_pro: High quality with aspect ratio and resolution control (Gemini 3 Pro)\n"
             "- gpt_image_2_6_flare: State of the art, fastest high-quality generation (OpenAI GPT Image 2.6 Flare)\n"
             "- gpt_image_2_6_sunburst: State of the art, best editing precision with reference images (OpenAI GPT Image 2.6 Sunburst)\n"
             "- gpt_image_2_5_flare: Previous generation, fastest high-quality generation (OpenAI GPT Image 2.5 Flare)\n"
@@ -1098,8 +1111,9 @@ def schema() -> ToolSchema:
                 "model": {
                     "type": "string",
                     "enum": [
-                        "nano_banana_2",
+                        "nano_banana_3",
                         "nano_banana_2_1",
+                        "nano_banana_2",
                         "nano_banana_pro",
                         "gpt_image_1_5",
                         "gpt_image_2",
@@ -1111,9 +1125,10 @@ def schema() -> ToolSchema:
                     ],
                     "description": (
                         "Image generation model: "
-                        "nano_banana_2_1 (improved quality, Gemini Nano Banana 2.1), "
-                        "nano_banana_2 (fast, high quality, Gemini 3.1 Flash), "
-                        "nano_banana_pro (a bit higher quality, Gemini 3 Pro), "
+                        "nano_banana_3 (latest, highest precision, Gemini Nano Banana 3), "
+                        "nano_banana_2_1 (previous generation, Gemini Nano Banana 2.1), "
+                        "nano_banana_2 (legacy fast generation, Gemini 3.1 Flash), "
+                        "nano_banana_pro (high quality, Gemini 3 Pro), "
                         "gpt_image_2_6_flare (state of the art, fastest high-quality generation, OpenAI GPT Image 2.6 Flare), "
                         "gpt_image_2_6_sunburst (state of the art, best editing precision with reference images, OpenAI GPT Image 2.6 Sunburst), "
                         "gpt_image_2_5_flare (previous generation, fastest high-quality generation, OpenAI GPT Image 2.5 Flare), "
@@ -1121,7 +1136,7 @@ def schema() -> ToolSchema:
                         "gpt_image_1_5 (legacy model), gpt_image_2 (previous generation), "
                         "grok_imagine (this can also create slightly NSFW images)"
                     ),
-                    "default": "nano_banana_2_1"
+                    "default": "nano_banana_3"
                 },
                 "aspect_ratio": {
                     "type": "string",

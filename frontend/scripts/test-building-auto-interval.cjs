@@ -261,13 +261,10 @@ function selectWorld(h, id) {
         cases++;
     }
 
-    // A late response for A must not replace B's retained interval.
+    // Selecting A and then B must leave B's retained interval in the form.
     const world = await openWorld();
-    const links = deferred();
-    world.queueRead('building_tool_link', links.promise);
     selectWorld(world, 'a');
     selectWorld(world, 'b');
-    await world.settle(); links.resolve([]);
     tree = await world.settle();
     assert.equal(input(tree, key(WORLD, 'text048')).props.value, 'Room b');
     await button(tree, key(WORLD, 'text024')).props.onClick();
@@ -289,12 +286,9 @@ function selectWorld(h, id) {
     assert.equal(Object.hasOwn(world.requests[1].body, 'auto_interval'), false);
     cases++;
 
-    // Discard an in-flight selection before its tool links arrive.
-    const abandoned = deferred();
-    world.queueRead('building_tool_link', abandoned.promise);
+    // Selecting A and then pressing "new building" must discard A's values.
     selectWorld(world, 'a');
     button(world.render(), key(WORLD, 'text045')).props.onClick();
-    abandoned.resolve([]);
     tree = await world.settle();
     assert.equal(input(tree, key(WORLD, 'text048')).props.value, '');
     assert.equal(all(tree, node => node.type === 'button' && text(node).includes(key(WORLD, 'text024'))).length, 0);
