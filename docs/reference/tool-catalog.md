@@ -32,7 +32,7 @@ SAIVerse に登録されている全ツールの一覧（自動生成）。概�
 | `game_create_subregion` | Create a SubRegion (an area such as a town, dungeon, or wilderness zone) inside the game Region you rule. SubRegions … | `name*`: string, `description*`: string | エリア作成 (GM) |
 | `game_move_party` | Move the whole party (all participants and yourself) to a building inside the game Region you rule. Use this when the… | `building_id*`: string | パーティー移動 (GM) |
 | `game_set_scene` | Change the current scene state of the game you rule (exploration / conversation / battle / shopping / rest, or a cust… | `scene*`: string | シーン変更 (GM) |
-| `generate_image` | Generate an image from a text prompt, optionally using reference images. Supports multiple AI models: - nano_banana_2… | `prompt*`: string, `model`: string, `aspect_ratio`: string, `quality`: string, `size`: string, `title`: string, `input_images`: array | — |
+| `generate_image` | Generate an image from a text prompt, optionally using reference images. Supports multiple AI models: - nano_banana_3… | `prompt*`: string, `model`: string, `aspect_ratio`: string, `quality`: string, `size`: string, `title`: string, `input_images`: array | — |
 | `get_building_messages` | Get new messages from building history that this persona hasn't seen yet. Adds them to persona history. | `building_id`: string | — |
 | `get_system_prompt` | Build and return the system prompt for the active persona, including world setting, persona info, and building context. | `building_id`: string, `include_inventory`: boolean, `include_building_items`: boolean, `include_available_playbooks`: boolean | — |
 | `get_task_summary` | Get a summary of the active persona's tasks including active and pending tasks. | `limit`: integer | — |
