@@ -22,9 +22,9 @@
 param(
     [string]$ProjectRoot = "",
     [string]$ArchivePath = "",
-    [string]$NodeVersion = "24.22.3",
-    # sha256 of node-v24.22.3-win-x64.zip from https://nodejs.org/dist/v24.22.3/SHASUMS256.txt
-    [string]$ExpectedSha256 = "e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f"
+    [string]$NodeVersion = "24.24.0",
+    # sha256 of node-v24.24.0-win-x64.zip from https://nodejs.org/dist/v24.24.0/SHASUMS256.txt
+    [string]$ExpectedSha256 = "97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc"
 )
 
 $ErrorActionPreference = "Stop"
