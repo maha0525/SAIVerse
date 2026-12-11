@@ -195,6 +195,9 @@ if ! python -m pip install -r requirements.lock; then
     exit 1
 fi
 echo "[OK] Pythonパッケージのインストール完了"
+# requirements.lock から外れた本体の部品を、既存の .venv (keep) からも掃除する
+# (例: orjson は .venv に残ると discord.py が自動で import する)。失敗しても止めない。
+python scripts/update_engine.py --remove-retired-packages || echo "[WARN] 使われなくなった Python パッケージの削除に失敗しました。このまま続けます。 / Could not remove retired Python packages; continuing."
 
 # --- 5b. Reinstall addon packages, then delete the old .venv ---
 # この回に新しい .venv を作った (create / renamed / resume) ときは --core-venv-recreated を

@@ -27,7 +27,7 @@ v0.3.25 の発行直後、[PR #415 の Codex レビュー](https://github.com/ma
 
 ## 3. 仕組み (出てくる名前と流れ)
 
-- **`update_dependencies`** (`scripts/update_engine.py`) — 更新のたびに、pip 自身の更新 → `requirements.lock` の導入 → 使われなくなったパッケージ (今は fastembed) の削除 → `pip check` → `npm ci` を順に行う関数。
+- **`update_dependencies`** (`scripts/update_engine.py`) — 更新のたびに、pip 自身の更新 → `requirements.lock` の導入 → 使われなくなったパッケージ (`RETIRED_CORE_PACKAGES`: fastembed・orjson 等) の削除 → `pip check` → `npm ci` を順に行う関数。
 - **子プロセス (`--install-dependencies`)** — 更新の途中で、ディスク上の新しい `update_engine.py` を別プロセスとして起動し、`update_dependencies` を実行させる仕組み (#414)。
 - **`--check-complete`** — start.bat / start.sh で本体を起動する前に行う検査。ディスク上の (= 新しい) `update_engine.py` で実行される。
 - **`.update_complete`** — 更新が最後まで済んだときに SAIVerse のフォルダへ書かれる完了記録ファイル。

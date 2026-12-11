@@ -1177,12 +1177,12 @@ def test_pip_upgrade_and_retired_removal_failures_do_not_fail_the_update(
 
 
 def test_retired_package_named_by_the_installed_lock_is_kept(tmp_path: Path) -> None:
-    """A rollback to a revision whose lock still lists a retired package installs
-    that lock; removing the package again would break the code rolled back to."""
+    """A rollback to a revision whose lock still lists all retired packages installs
+    that lock; removing those packages again would break the code rolled back to."""
     project = _make_project(tmp_path)
-    retired = update_engine.RETIRED_CORE_PACKAGES[0]
+    retired_lines = "\n".join(f"{name}==0.7.4" for name in update_engine.RETIRED_CORE_PACKAGES)
     (project / "requirements.lock").write_text(
-        f"pytest=={_INSTALLED_PYTEST}\n{retired}==0.7.4\n", encoding="utf-8"
+        f"pytest=={_INSTALLED_PYTEST}\n{retired_lines}\n", encoding="utf-8"
     )
     commands: list[list[str]] = []
 
@@ -1198,6 +1198,225 @@ def test_retired_package_named_by_the_installed_lock_is_kept(tmp_path: Path) -> 
     # The flow must have reached past the install for "kept" to mean anything.
     assert ["python", "-m", "pip", "install", "-r", "requirements.lock"] in commands
     assert not any(command[3:4] == ["uninstall"] for command in commands)
+
+
+def test_retired_packages_partial_rollback_keeps_only_locked_entries(tmp_path: Path) -> None:
+    """Rolling back to a revision that still pins one retired package (e.g. orjson)
+    but not another (e.g. fastembed) keeps only the locked one and uninstalls the rest."""
+    assert len(update_engine.RETIRED_CORE_PACKAGES) >= 2
+    project = _make_project(tmp_path)
+    kept = update_engine.RETIRED_CORE_PACKAGES[-1]
+    expected_removed = [
+        name for name in update_engine.RETIRED_CORE_PACKAGES if name != kept
+    ]
+    (project / "requirements.lock").write_text(
+        f"pytest=={_INSTALLED_PYTEST}\n{kept}==3.11.7\n", encoding="utf-8"
+    )
+    commands: list[list[str]] = []
+
+    def recording_run(command, *, cwd, label, timeout=900, check=True, encoding=None, env=None):  # type: ignore[no-untyped-def]
+        commands.append(list(command))
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    with patch.object(update_engine, "_run", side_effect=recording_run), patch.object(
+        update_engine.shutil, "which", return_value="npm"
+    ):
+        update_engine.update_dependencies(project, "python")
+
+    assert ["python", "-m", "pip", "uninstall", "-y", *expected_removed] in commands
+
+
+def test_remove_retired_packages_cli_skips_when_none_installed(tmp_path: Path) -> None:
+    """Fresh setup runs must not invoke pip uninstall when no retired package is installed."""
+    project = _make_project(tmp_path)
+    commands: list[list[str]] = []
+
+    def recording_run(command, *, cwd, label, timeout=900, check=True, encoding=None, env=None):  # type: ignore[no-untyped-def]
+        commands.append(list(command))
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    with patch.object(update_engine, "_run", side_effect=recording_run), patch.object(
+        update_engine, "_installed_versions", return_value={"pytest": _INSTALLED_PYTEST}
+    ):
+        rc = update_engine.remove_retired_packages_main(project)
+
+    assert rc == 0
+    assert commands == []
+
+
+def test_remove_retired_packages_cli_uninstalls_only_installed_non_locked(tmp_path: Path) -> None:
+    """Reused .venv (setup keep path) removes only the retired packages that are actually present."""
+    project = _make_project(tmp_path)
+    commands: list[list[str]] = []
+
+    def recording_run(command, *, cwd, label, timeout=900, check=True, encoding=None, env=None):  # type: ignore[no-untyped-def]
+        commands.append(list(command))
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    with patch.object(update_engine, "_run", side_effect=recording_run), patch.object(
+        update_engine,
+        "_installed_versions",
+        return_value={"pytest": _INSTALLED_PYTEST, "orjson": "3.11.7"},
+    ):
+        rc = update_engine.remove_retired_packages_main(project)
+
+    assert rc == 0
+    assert commands == [[update_engine.sys.executable, "-m", "pip", "uninstall", "-y", "orjson"]]
+
+
+def test_remove_retired_packages_cli_falls_back_when_metadata_unavailable(tmp_path: Path) -> None:
+    """When _installed_versions() returns None, fall back to removing all non-locked retired packages."""
+    project = _make_project(tmp_path)
+    commands: list[list[str]] = []
+
+    def recording_run(command, *, cwd, label, timeout=900, check=True, encoding=None, env=None):  # type: ignore[no-untyped-def]
+        commands.append(list(command))
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    with patch.object(update_engine, "_run", side_effect=recording_run), patch.object(
+        update_engine, "_installed_versions", return_value=None
+    ):
+        rc = update_engine.remove_retired_packages_main(project)
+
+    assert rc == 0
+    assert commands == [
+        [update_engine.sys.executable, "-m", "pip", "uninstall", "-y", *update_engine.RETIRED_CORE_PACKAGES]
+    ]
+
+
+def test_remove_retired_packages_cli_failure_is_non_fatal(tmp_path: Path, caplog) -> None:  # type: ignore[no-untyped-def]
+    """A failed uninstall in setup must warn and still return 0 so setup continues."""
+    project = _make_project(tmp_path)
+
+    def failing_run(command, *, cwd, label, timeout=900, check=True, encoding=None, env=None):  # type: ignore[no-untyped-def]
+        assert check is False
+        return MagicMock(returncode=1, stdout="", stderr="permission denied")
+
+    with caplog.at_level("WARNING", logger="saiverse.update"), patch.object(
+        update_engine, "_run", side_effect=failing_run
+    ), patch.object(
+        update_engine,
+        "_installed_versions",
+        return_value={"pytest": _INSTALLED_PYTEST, "orjson": "3.11.7"},
+    ):
+        rc = update_engine.remove_retired_packages_main(project)
+
+    assert rc == 0
+    assert any("permission denied" in r.getMessage() for r in caplog.records if r.levelname == "WARNING")
+
+
+def test_main_dispatches_remove_retired_packages() -> None:
+    with patch.object(update_engine, "remove_retired_packages_main", return_value=0) as mock_fn:
+        rc = update_engine.main([update_engine.REMOVE_RETIRED_PACKAGES_OPTION])
+    assert rc == 0
+    mock_fn.assert_called_once()
+
+
+def test_remove_retired_packages_cli_keeps_installed_package_when_locked(tmp_path: Path) -> None:
+    """Even when a retired package is installed, --remove-retired-packages keeps it if the lock still pins it."""
+    project = _make_project(tmp_path)
+    (project / "requirements.lock").write_text(
+        f"pytest=={_INSTALLED_PYTEST}\norjson==3.11.7\n", encoding="utf-8"
+    )
+    commands: list[list[str]] = []
+
+    def recording_run(command, *, cwd, label, timeout=900, check=True, encoding=None, env=None):  # type: ignore[no-untyped-def]
+        commands.append(list(command))
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    with patch.object(update_engine, "_run", side_effect=recording_run), patch.object(
+        update_engine,
+        "_installed_versions",
+        return_value={"pytest": _INSTALLED_PYTEST, "orjson": "3.11.7"},
+    ):
+        rc = update_engine.remove_retired_packages_main(project)
+
+    assert rc == 0
+    assert commands == []
+
+
+def test_retired_packages_are_skipped_for_legacy_requirements_txt(
+    tmp_path: Path, caplog
+) -> None:  # type: ignore[no-untyped-def]
+    """Pre-lock rollback installs requirements.txt (direct deps only), so retired
+    transitive packages like orjson must not be stripped during that rollback."""
+    project = _make_project(tmp_path)
+    commands: list[list[str]] = []
+
+    def recording_run(command, *, cwd, label, timeout=900, check=True, encoding=None, env=None):  # type: ignore[no-untyped-def]
+        commands.append(list(command))
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    with caplog.at_level("INFO", logger="saiverse.update"), patch.object(
+        update_engine, "_run", side_effect=recording_run
+    ), patch.object(update_engine.shutil, "which", return_value="npm"):
+        update_engine.update_dependencies(project, "python", update_engine.LEGACY_REQUIREMENTS)
+
+    assert ["python", "-m", "pip", "install", "-r", "requirements.txt"] in commands
+    assert not any(command[3:4] == ["uninstall"] for command in commands)
+    assert any("Skipping retired-package removal" in r.getMessage() for r in caplog.records)
+
+
+def test_retired_packages_logs_only_actually_uninstalled_packages(
+    tmp_path: Path, caplog
+) -> None:  # type: ignore[no-untyped-def]
+    """INFO log must report only packages pip actually uninstalled, never skipped ones."""
+    project = _make_project(tmp_path)
+
+    def uninstall_only_orjson(command, *, cwd, label, timeout=900, check=True, encoding=None, env=None):  # type: ignore[no-untyped-def]
+        if command[3:4] == ["uninstall"]:
+            return MagicMock(
+                returncode=0,
+                stdout=(
+                    "Found existing installation: orjson 3.11.7\n"
+                    "Uninstalling orjson-3.11.7:\n"
+                    "  Successfully uninstalled orjson-3.11.7\n"
+                ),
+                stderr="WARNING: Skipping fastembed as it is not installed.\n",
+            )
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    with caplog.at_level("INFO", logger="saiverse.update"), patch.object(
+        update_engine, "_run", side_effect=uninstall_only_orjson
+    ), patch.object(update_engine.shutil, "which", return_value="npm"):
+        update_engine.update_dependencies(project, "python")
+
+    info_messages = [r.getMessage() for r in caplog.records if r.levelname == "INFO"]
+    assert "[deps] Removed retired core packages: orjson-3.11.7" in info_messages
+    assert not any("fastembed" in m for m in info_messages)
+
+    caplog.clear()
+
+    def skip_all(command, *, cwd, label, timeout=900, check=True, encoding=None, env=None):  # type: ignore[no-untyped-def]
+        if command[3:4] == ["uninstall"]:
+            return MagicMock(
+                returncode=0,
+                stdout="",
+                stderr="WARNING: Skipping fastembed as it is not installed.\nWARNING: Skipping orjson as it is not installed.\n",
+            )
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    with caplog.at_level("INFO", logger="saiverse.update"), patch.object(
+        update_engine, "_run", side_effect=skip_all
+    ), patch.object(update_engine.shutil, "which", return_value="npm"):
+        update_engine.update_dependencies(project, "python")
+
+    assert not any(
+        "Removed retired core packages" in r.getMessage()
+        for r in caplog.records
+        if r.levelname == "INFO"
+    )
+
+
+def test_setup_scripts_invoke_remove_retired_packages() -> None:
+    """Both setup.bat and setup.sh must clean retired packages after pip install -r requirements.lock."""
+    repo_root = Path(update_engine.__file__).resolve().parent.parent
+    for rel in ("setup.bat", "setup.sh"):
+        text = (repo_root / rel).read_text(encoding="utf-8")
+        lock_pos = text.find("pip install -r requirements.lock")
+        opt_pos = text.find(update_engine.REMOVE_RETIRED_PACKAGES_OPTION)
+        assert lock_pos != -1 and opt_pos != -1, f"{rel} missing retired-package cleanup"
+        assert opt_pos > lock_pos, f"{rel} must run {update_engine.REMOVE_RETIRED_PACKAGES_OPTION} after requirements.lock"
 
 
 def test_retired_packages_are_kept_when_the_requirements_cannot_be_read_back(

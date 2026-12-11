@@ -278,6 +278,10 @@ python -m pip install --upgrade pip >nul 2>nul
 python -m pip install -r requirements.lock
 if errorlevel 1 goto :pip_failed
 echo [OK] Python packages installed
+REM Remove core packages that left requirements.lock (for example orjson, which
+REM discord.py auto-imports if left in a reused .venv). Non-fatal if it fails.
+python scripts\update_engine.py --remove-retired-packages
+if errorlevel 1 echo [WARN] Could not remove retired Python packages; continuing.
 
 REM --- 5b. Reinstall addon packages, then delete the old .venv ---
 REM When this run created a new .venv (create / renamed / resume),
