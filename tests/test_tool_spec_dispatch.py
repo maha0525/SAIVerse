@@ -16,6 +16,7 @@ from llm_clients.nvidia_nim import NvidiaNIMClient
 from llm_clients.ollama import OllamaClient
 from llm_clients.openai import OpenAIClient
 from llm_clients.openai_codex import OpenAICodexClient
+from llm_clients.openai_responses import OpenAIResponsesClient
 from llm_clients.xai import XAIClient, _convert_tools
 from sea.runtime import SEARuntime
 from tools.adapters.gemini import to_gemini
@@ -60,7 +61,7 @@ def bare_client(client_class):
 
 
 @pytest.mark.parametrize("client_class", [
-    OpenAIClient, AnthropicClient, OllamaClient, NvidiaNIMClient, OpenAICodexClient, XAIClient,
+    OpenAIClient, OpenAIResponsesClient, AnthropicClient, OllamaClient, NvidiaNIMClient, OpenAICodexClient, XAIClient,
 ])
 def test_all_dict_consumers_receive_openai_specs(client_class):
     client = bare_client(client_class)
@@ -107,10 +108,22 @@ def test_gemini_combines_only_selected_declarations():
     assert len(request.model_dump(mode="json")["tools"][0]["function_declarations"]) == 2
 
 
-@pytest.mark.parametrize("client_class", [OpenAICodexClient, GeminiClient])
+@pytest.mark.parametrize("client_class", [OpenAICodexClient, OpenAIResponsesClient, GeminiClient])
 @pytest.mark.parametrize("names", [(), ("missing",)])
 def test_empty_selection_does_not_add_tools(client_class, names):
     assert build_spec(bare_client(client_class), names) == []
+
+
+def test_openai_responses_body_keeps_tools_selected_by_runtime():
+    client = OpenAIResponsesClient("synthetic-responses", api_key="synthetic-key")
+    body = client._build_body(
+        [{"role": "user", "content": "Synthetic serializer input"}],
+        tools=build_spec(client),
+    )
+    assert [tool["name"] for tool in body["tools"]] == ["first", "second"]
+    assert body["tools"][0]["parameters"]["properties"]["value"]["type"] == "string"
+    assert body["tool_choice"] == "auto"
+    assert client._http_client is None
 
 
 def test_codex_body_keeps_tools_selected_by_runtime():

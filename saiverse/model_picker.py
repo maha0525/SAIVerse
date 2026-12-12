@@ -52,6 +52,7 @@ _FIXED_GROUP_LABELS = {
 FIXED_GROUP_ORDER: tuple[str, ...] = (
     REFLEX_GROUP,
     "anthropic",
+    "openai_responses",
     "openai",
     "openai_codex",
     GEMINI_PAID_GROUP,

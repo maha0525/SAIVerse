@@ -11543,9 +11543,13 @@
     "ja": "Anthropic",
     "en": "Anthropic"
   },
-  "components.common.ModelPicker.groupOpenai": {
+  "components.common.ModelPicker.groupOpenaiResponses": {
     "ja": "OpenAI",
     "en": "OpenAI"
+  },
+  "components.common.ModelPicker.groupOpenai": {
+    "ja": "OpenAI (Chat Completions)",
+    "en": "OpenAI (Chat Completions)"
   },
   "components.common.ModelPicker.groupOpenaiCodex": {
     "ja": "OpenAI (Codex)",
