@@ -138,13 +138,18 @@ OpenAI の Responses API（`openai_codex` および後続で正規移行する `
   - `_Job` に `generation: int = 0`、`_MessageState` に `generation: int = 0`・`abort_event: threading.Event` を持たせ、新設 `_ResetJob(message_id, pulse_id, generation)` をキュー投入する。
   - **`reset_message_stream(message_id, pulse_id)`（フック側スレッド）**:
     1. ロック下で `new_gen = generations[msg_id] + 1`、`generations[msg_id] = new_gen`、`_preempt_next_gen[msg_id] = new_gen`。
-    2. 実行中 `abort_event` があれば `.set()`（flow control 待機 `abort_event.wait(timeout=...)` を即解除し、次チャンクで中断）。
+    2. 実行中 `abort_event` があれば `.set()`（音声を送り出すペースの調整・音声合成・スピーカーへの書き込みで待っている処理が、すぐに待つのをやめる）。
     3. `emit_addon_event("saiverse-voice-tts", "audio_preempt", message_id=message_id, data={"pulse_id": pulse_id, "reason": "phase_final_answer"})` を即発火。
     4. `_ResetJob(message_id, pulse_id, new_gen)` を `_queue` へ投入。
   - **ワーカー単一スレッド側（`_run` / `_process` / `_play_streaming`）**:
     - `_ResetJob` を受け取ったら、残存している `state.generation < job.generation` のアイドル `_MessageState` を `_teardown_message_state` で確実に解体（`sd_stream` / `audio_stream` / `pcm_stream` クローズ、旧 `collected` 破棄）。
     - `_process` 入口で `job.generation < current_gen` なら即スキップ。また `state` が旧 generation のまま残っていれば先に teardown する。
-    - `_play_streaming` 内では各チャンク前・flow control `state.abort_event.wait(timeout=...)` 後・書き込み前で `state.abort_event.is_set()` を確認し、中断検知時は `synthesize_stream` ジェネレータを `.close()` し `_teardown_message_state` して **`True` を返す**（非ストリーミングフォールバックへ落とさない・`notify_no_audio` を出さない）。
+    - 音声合成は、全エンジン共通の `tools/speak/engine/interruptible.py` を通して呼ぶ。合成を別スレッドで動かし、`abort_event` が立ったらワーカーだけがすぐに先へ進む。各エンジンの側には打ち切りの処理を持たせない（エンジンと待ちの種類ごとに個別に対処すると、必ず漏れが残る）。
+    - ワーカーが先へ進んだ後も別スレッドに残っている合成処理では、エンジンから制御が戻った時点で、接続を閉じる・子プロセスの残りの応答を読み捨てる、という後始末をして終了する。**同じエンジンを同時に二つの合成で使わない**ため、この後始末が終わるまで次の合成を始めない。依頼ごとに独立した接続を使うクラウドのエンジン（`concurrent_requests = True`）では、待たずに次を始める。
+    - したがって最終回答の声が出るまでの時間は、クラウドのエンジンでは途中経過の合成に左右されない。モデルが一つしかないローカルの GPT-SoVITS / Irodori と外部 GPT-SoVITS サーバーでは、途中だった一文の合成が終わるまで待つ（途中経過の声はその前に止まっている）。
+    - ストリーミング再生（`_play_streaming`）が打ち切られたときは、スピーカーと配信を閉じる処理（`_teardown_message_state`）を行ったうえで **`True` を返す**。一括合成でのやり直しはせず、「この吹き出しに音声は無い」という画面への知らせ（`notify_no_audio`）も出さない。
+    - 打ち切りのときの `_teardown_message_state` は、MP3 の配信を閉じて消し、PCM の配信は開いたまま、送り終えていない音だけを捨てる。StackChan は一つの `message_id` の音声を一度しか受け取り始めないので、PCM の配信を閉じると最終回答の声が届かない。最終回答の声が一度も流れないまま発話が終わったときは、その時点で PCM の配信を閉じる。
+    - 打ち切りのたびに増える番号（`generation`）が最新かの確認と、`audio_ready` / `audio_completed` の送信は、番号を増やす側と同じロックの中で行う。古い声の知らせが、画面に声を止めさせる知らせ（`audio_preempt`）の後に出ないようにするため。
     - `_preempt_next_gen` は `_notify_stream_ready` と非ストリーミング `_notify_audio_ready` の**双方**で `job.generation >= preempt_gen` のとき消費して `data["preempt"] = True` を付与し、さらに全終端経路（`notify_no_audio`・`_finalize_message_state`・非ストリーミング完了・エラー終了）で確実にクリアしてリークを防ぐ。
     - 非ストリーミング経路でも `engine.synthesize()` 復帰後に `job.generation < current_gen` なら即破棄する。
 - **`tools/speak/audio_stream.py` & `api_routes.py`**:
@@ -173,3 +178,4 @@ OpenAI の Responses API（`openai_codex` および後続で正規移行する `
 - 2026-12-12: まはーとの設計相談で、OpenAI Responses API の正規移行（案 B-1、GPT-6 以降限定）の前段として、Codex 式 3 段階 Phase UI・Spell ループの同一 Pulse 視覚グルーピング（折りたたまない）・ルームビューフキダシ＆TTS 打ち切り切り替えを第 1 弾として切り出す方針が確定。
 - 2026-12-12: Entry-Gate レビュー (`APPROVE WITH REVISIONS`) を実施し、C1〜C6・I1〜I6・M1〜M3（`voice-tts` 単一スレッド所有＋世代管理、非ストリーミング `preempt` 網羅、`message_id` 限定打ち切り、`phase` 先行 yield、軽量ハイブリッド打ち切り判定、`</user_only>\n\n` 表示整合検証、React 安定キー＋遷移エッジ制御、RoomView 余韻時間対応）をすべて本 intent に取り込んで実装着工。
 - 2026-12-12: SAIVerse・`saiverse-voice-tts` 両リポジトリで実装と全テストを完了。Exit-Gate コードレビュー指摘 10 件（Important 4・Minor 6）を解消し、再検収で `APPROVE` を取得。PR 1 を起票して実機検証待ちへ移行。
+- 2026-12-13: `saiverse-voice-tts` 側を作り直した。初版では「合成を待つ間ワーカーが止まる」という同じ指摘に、エンジンと待ちの種類ごとに個別に対処していたため、8 回レビューしても指摘が無くならなかった。打ち切りの処理を `interruptible.py` の一か所に移し、クラウドと外部 GPT-SoVITS のエンジンは元の実装に戻した（§4.5）。作り直しの途中で、初版では PCM の配信を閉じていたため StackChan に最終回答の声が届かないことと、打ち切りの 3 秒後にローカルの合成プロセスを落としてモデルを読み込み直していたことも分かり、あわせて直した。
