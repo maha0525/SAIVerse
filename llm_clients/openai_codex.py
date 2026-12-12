@@ -1450,6 +1450,10 @@ class OpenAICodexClient(LLMClient):
             * `dict {"type": "thinking", "content": str}` — reasoning summary or
               detail delta. SEA's streaming consumer picks these up as
               streaming_thinking events.
+            * `dict {"type": "phase", "phase": "commentary" | "final_answer" | None}` —
+              output message phase transition, emitted before any message-boundary
+              separator newline so downstream TTS / UI consumers see the new phase
+              before the separator.
             * `("__done__", state_dict)` — sentinel emitted exactly once at the
               very end, with everything aggregators need:
                   text, function_calls, reasoning_summary_text,
@@ -1504,6 +1508,7 @@ class OpenAICodexClient(LLMClient):
         chunk_ids: List[Optional[str]] = []
         completed_ids: List[str] = []
         phases_ok = True
+        emitted_phase: Optional[str] = None
 
         def _note_message(item: Dict[str, Any], *, added: bool) -> None:
             """Only output_item.added registers a message id. A later item with
@@ -1554,6 +1559,9 @@ class OpenAICodexClient(LLMClient):
                     # として同じ境界規則を適用する (added が届かない形への備え。
                     # added 経由で改行を入れた直後は末尾が改行なので二重にならない)。
                     item_id = event.get("item_id") or ""
+                    if item_id in msg_phases and msg_phases[item_id] != emitted_phase:
+                        emitted_phase = msg_phases[item_id]
+                        yield {"type": "phase", "phase": emitted_phase}
                     if item_id and last_delta_item_id and item_id != last_delta_item_id:
                         if delta_buffer and not delta_buffer[-1].endswith("\n"):
                             delta_buffer.append("\n")
@@ -1580,6 +1588,9 @@ class OpenAICodexClient(LLMClient):
                     phases_ok = False
                 if done_text.startswith(part_streamed) and len(done_text) > len(part_streamed):
                     missing = done_text[len(part_streamed):]
+                    if done_item_id in msg_phases and msg_phases[done_item_id] != emitted_phase:
+                        emitted_phase = msg_phases[done_item_id]
+                        yield {"type": "phase", "phase": emitted_phase}
                     _attribute(done_item_id)
                     delta_buffer.append(missing)
                     yield missing
@@ -1602,16 +1613,21 @@ class OpenAICodexClient(LLMClient):
             elif event_type == "response.output_item.added":
                 item = event.get("item") or {}
                 if item.get("type") == "message":
+                    message_index += 1
+                    _note_message(item, added=True)
+                    item_phase = _normalize_phase(item.get("phase"))
+                    if item_phase != emitted_phase:
+                        emitted_phase = item_phase
+                        yield {"type": "phase", "phase": item_phase}
                     # 2 つ目以降のメッセージの始まり。既に流した本文が改行で
                     # 終わっていなければ区切りの改行を流す (先頭メッセージの
-                    # 前には入れない)。
+                    # 前には入れない)。phase 切替より後に流すことで、句読点の無い
+                    # commentary が境界改行で不要な TTS 発火を起こすのを防ぐ。
                     if delta_buffer and not delta_buffer[-1].endswith("\n"):
                         delta_buffer.append("\n")
                         chunk_ids.append(None)
                         yield "\n"
                     delta_consumed = len(delta_buffer)
-                    message_index += 1
-                    _note_message(item, added=True)
                 elif item.get("type") == "function_call":
                     item_id = item.get("id") or ""
                     pending_calls[item_id] = {
@@ -1691,12 +1707,24 @@ class OpenAICodexClient(LLMClient):
             ]
         else:
             final_text = _join_message_texts(message_texts)
-            if final_text:
-                yield final_text
             # Delta-less: the texts come from done (keyed by item_id) or
             # completed output items; each must name a message known from added.
             source_ids = list(done_texts) if done_texts else completed_ids
             pieces = list(zip(source_ids, message_texts))
+            if final_text:
+                emitted_so_far = ""
+                for src_id, msg_text in pieces:
+                    if not msg_text:
+                        continue
+                    src_phase = msg_phases.get(src_id)
+                    if src_phase != emitted_phase:
+                        emitted_phase = src_phase
+                        yield {"type": "phase", "phase": src_phase}
+                    if emitted_so_far and not emitted_so_far.endswith("\n"):
+                        emitted_so_far += "\n"
+                        yield "\n"
+                    emitted_so_far += msg_text
+                    yield msg_text
         # Group the text per message in stream order (separator newlines are
         # left out). A message whose text resumes after another message's
         # text, or text naming an unknown message, means no split is reported.

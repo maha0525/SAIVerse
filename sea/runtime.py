@@ -1437,6 +1437,14 @@ class SEARuntime:
             # _output_phases is left in state: SAY writes only the building
             # history and does not change state["last"], so a later SPEAK /
             # MEMORIZE / THINK that stores the same text still needs the split.
+            raw_output_phases = state.get("_output_phases")
+            display_output_phases = None
+            if raw_output_phases:
+                from llm_clients.output_phases import prepare_display_output_phases
+
+                display_output_phases = prepare_display_output_phases(
+                    raw_output_phases, text, wrap_spells=True,
+                )
             auto_recall_text = state.pop("_auto_recall_text", None)
             pulse_id = state.get("_pulse_id")
             metadata_key = getattr(node_def, "metadata_key", None)
@@ -1468,6 +1476,8 @@ class SEARuntime:
             activity_trace = state.get("_activity_trace")
             if activity_trace:
                 msg_metadata["activity_trace"] = list(activity_trace)
+            if display_output_phases:
+                msg_metadata["output_phases"] = display_output_phases
 
             eff_bid = self._effective_building_id(persona, building_id)
             building_msg = self._emit_say(persona, eff_bid, text, pulse_id=pulse_id, metadata=msg_metadata if msg_metadata else None, event_callback=event_callback)
@@ -1485,6 +1495,8 @@ class SEARuntime:
                     say_event["reasoning"] = reasoning_text
                 if activity_trace:
                     say_event["activity_trace"] = list(activity_trace)
+                if display_output_phases:
+                    say_event["output_phases"] = display_output_phases
                 event_callback(say_event)
 
             # Debug: log speak_content at end of say node
@@ -2192,8 +2204,22 @@ class SEARuntime:
     def _withdraw_speak_placeholder(self, persona: Any, building_id: str, message_id: str) -> bool:
         return self._emitters.withdraw_speak_placeholder(persona, building_id, message_id)
 
-    def _emit_sub_speak(self, persona: Any, building_id: str, message_id: str, sub_text: str, sub_seq: int, pulse_id: Optional[str] = None) -> None:
-        self._emitters.emit_sub_speak(persona, building_id, message_id, sub_text, sub_seq, pulse_id=pulse_id)
+    def _emit_sub_speak(
+        self,
+        persona: Any,
+        building_id: str,
+        message_id: str,
+        sub_text: str,
+        sub_seq: int,
+        pulse_id: Optional[str] = None,
+        *,
+        phase: Optional[str] = None,
+        reset_stream: bool = False,
+    ) -> None:
+        self._emitters.emit_sub_speak(
+            persona, building_id, message_id, sub_text, sub_seq,
+            pulse_id=pulse_id, phase=phase, reset_stream=reset_stream,
+        )
 
     def _emit_speak_finalize(
         self,

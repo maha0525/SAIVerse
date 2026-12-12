@@ -152,6 +152,7 @@ function createHarness(component, props = {}, relativePath = path.relative) {
                 useMovementNoticeAutoScroll() {},
             };
             if (name === '@/lib/messageMarkdown') return { prepareMessageMarkdown: value => value };
+            if (name === '@/lib/messagePhases') return load(path.join(source, 'lib/messagePhases.ts'));
             if (name === '@/lib/movementNotices') return { shouldShowMovementMessage: () => true };
             // Room view (docs/intent/screen_avatar.md): narrow layout, no room details.
             if (name === '@/lib/roomViewPlacement') return {

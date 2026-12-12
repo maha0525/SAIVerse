@@ -185,6 +185,57 @@ function preemptCurrentPulse(reason: string): void {
     });
 }
 
+/**
+ * 特定の `message_id` の音声だけを停止・キュー除去する (Phase 切替の
+ * `audio_preempt` / `preempt: true` 用)。
+ *
+ * 同一 `pulse_id` 内の別 Beat (例: スペル前の Beat 1 が再生中に Beat 2 が
+ * commentary → final_answer へ切り替わった場合) を絶対に巻き添えにしない。
+ */
+export function stopAudioForMessage(
+    messageId: string | undefined,
+    reason = "stop_audio",
+    options?: { advanceQueue?: boolean },
+): { stoppedCurrent: boolean; droppedQueued: number } {
+    if (!messageId) {
+        return { stoppedCurrent: false, droppedQueued: 0 };
+    }
+    const advanceQueue = options?.advanceQueue !== false;
+    let droppedQueued = 0;
+    for (let i = playbackQueue.length - 1; i >= 0; i--) {
+        if (playbackQueue[i].messageId === messageId) {
+            const [removed] = playbackQueue.splice(i, 1);
+            removed.resolve();
+            droppedQueued += 1;
+        }
+    }
+    let stoppedCurrent = false;
+    if (currentItem !== null && currentItem.messageId === messageId) {
+        stoppedCurrent = true;
+        currentItem.resolve();
+        currentItem = null;
+        clearWatchdog();
+        const audio = sharedAudio;
+        if (audio !== null) {
+            audio.pause();
+            audio.src = "";
+        }
+        if (advanceQueue) {
+            // キューが空なら notifyPlaybackChange() で null を通知し、
+            // ルームビューの口パク・再生中状態を確実に解除する。
+            void startNext();
+        }
+    }
+    if (stoppedCurrent || droppedQueued > 0) {
+        diag(`stopAudioForMessage msg=${shortMsg(messageId)} (${reason})`, {
+            stoppedCurrent,
+            droppedQueued,
+            remainingQueue: playbackQueue.length,
+        });
+    }
+    return { stoppedCurrent, droppedQueued };
+}
+
 // ---------- 動作トレース用 debug log --------------------
 // queue 進行・preempt 発動・ended/error 等の挙動を追えるようにする。
 // console.debug なので Chrome DevTools の Console 「Default levels」 では
@@ -324,6 +375,7 @@ function onCurrentError(_ev: Event): void {
         armWatchdog();
         audio.src = retry.url;
         audio.play().catch((err) => {
+            if (currentItem !== retry) return;
             const msg = err instanceof Error ? err.message : String(err);
             currentItem = null;
             clearWatchdog();
@@ -465,6 +517,7 @@ export const playAudioExecutor: ClientActionExecutor = async (ctx) => {
     // addon が play_audio を使うケース) では undefined のまま、 その場合は
     // FIFO に倒れる (= 既存再生を切らない保守動作)。
     const pulseId = event.data?.pulse_id as string | undefined;
+    const preemptSameMessage = event.data?.preempt === true;
 
     // executor の Promise は queue item が完了 (= ended / error / watchdog /
     // preempt) した時点で settle する。 preempt 経路でも resolve() を呼ぶ
@@ -488,15 +541,39 @@ export const playAudioExecutor: ClientActionExecutor = async (ctx) => {
             preemptCurrentPulse(
                 `new pulse=${pulseId ?? "?"} differs from current=${currentItem?.pulseId ?? "?"}`,
             );
+            playbackQueue.push(item);
+        } else if (preemptSameMessage && event.message_id) {
+            // 同一メッセージ内の Phase 切替 (commentary → final_answer):
+            // 対象 message_id のみ停止・除去し、同 pulse の先行 Beat は壊さない。
+            const { stoppedCurrent } = stopAudioForMessage(
+                event.message_id,
+                "preempt flag",
+                { advanceQueue: false },
+            );
+            if (stoppedCurrent) {
+                playbackQueue.unshift(item);
+            } else {
+                playbackQueue.push(item);
+            }
+        } else {
+            playbackQueue.push(item);
         }
 
-        playbackQueue.push(item);
         diag(`enqueue msg=${shortMsg(item.messageId)} url=${firstUrl}`, {
             currentItemMsg: currentItem ? shortMsg(currentItem.messageId) : null,
             queueLengthAfter: playbackQueue.length,
             pulseId: pulseId ?? null,
+            preempt: preemptSameMessage,
         });
         // 再生中でなければすぐ開始。 再生中なら ended 後に startNext が呼ばれる。
         void startNext();
     });
+};
+
+export const stopAudioExecutor: ClientActionExecutor = async (ctx) => {
+    const reason =
+        typeof ctx.event.data?.reason === "string"
+            ? ctx.event.data.reason
+            : "audio_preempt";
+    stopAudioForMessage(ctx.event.message_id, reason);
 };

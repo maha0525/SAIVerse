@@ -538,7 +538,7 @@ def test_public_generation_paths_return_the_same_single_answer(streaming, monkey
     finalized = []
     monkeypatch.setattr(client, "_finalize", lambda state, tools: finalized.append(state))
     if streaming:
-        result = "".join(client.generate_stream([]))
+        result = "".join(c for c in client.generate_stream([]) if isinstance(c, str))
     else:
         result = client.generate([])
     assert result == "一度だけの返事"
