@@ -858,6 +858,7 @@ class OpenAIResponsesClient(LLMClient):
                 resp,
                 log=LOG,
                 redact_fn=lambda text: _redact_api_key(text, self._api_key),
+                require_terminal_event=True,
             ):
                 if isinstance(chunk, tuple) and chunk and chunk[0] == "__done__":
                     state = chunk[1]
@@ -874,9 +875,12 @@ class OpenAIResponsesClient(LLMClient):
             except Exception:  # noqa: BLE001
                 pass
 
-        if state is None:
+        if state is None or state.get("terminal_event") not in (
+            "response.completed",
+            "response.incomplete",
+        ):
             raise ServerError(
-                "OpenAI Responses SSE stream ended without a terminal state"
+                "OpenAI Responses SSE stream ended without a terminal event"
             )
 
         self._finalize(state, tools_spec if use_tools else None)
@@ -998,6 +1002,7 @@ class OpenAIResponsesClient(LLMClient):
                 resp,
                 log=LOG,
                 redact_fn=lambda text: _redact_api_key(text, self._api_key),
+                require_terminal_event=True,
             ):
                 if isinstance(chunk, tuple) and chunk and chunk[0] == "__done__":
                     state = chunk[1]
@@ -1018,9 +1023,12 @@ class OpenAIResponsesClient(LLMClient):
             except Exception:  # noqa: BLE001
                 pass
 
-        if state is None:
+        if state is None or state.get("terminal_event") not in (
+            "response.completed",
+            "response.incomplete",
+        ):
             raise ServerError(
-                "OpenAI Responses SSE stream ended without a terminal state"
+                "OpenAI Responses SSE stream ended without a terminal event"
             )
 
         self._finalize(state, tools_spec if use_tools else None)

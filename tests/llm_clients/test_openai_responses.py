@@ -1135,3 +1135,76 @@ def test_429_billing_or_quota_type_is_not_retried(monkeypatch):
         client.generate([{"role": "user", "content": "Hi"}])
     assert attempts["count"] == 1
 
+
+def test_premature_sse_eof_without_terminal_event_raises_in_generate_and_stream():
+    partial_events = [
+        {"type": "response.created", "response": {"id": "resp_1", "status": "in_progress"}},
+        {"type": "response.output_item.added", "item": {"id": "m1", "type": "message", "phase": "final_answer"}},
+        {"type": "response.output_text.delta", "item_id": "m1", "delta": "途中までの返答"},
+    ]
+
+    # generate(): must raise ServerError and not record zero usage / partial phases
+    client_sync = _make_mock_client(lambda req: httpx.Response(200, content=_sse_bytes(partial_events)))
+    with pytest.raises(ServerError, match="terminal event"):
+        client_sync.generate([{"role": "user", "content": "Hi"}])
+    assert client_sync.consume_usage() is None
+    assert client_sync.consume_output_phases() is None
+    assert client_sync.consume_reasoning() == []
+
+    # generate_stream(): yields partial chunks as they arrive, then raises ServerError at EOF
+    client_stream = _make_mock_client(lambda req: httpx.Response(200, content=_sse_bytes(partial_events)))
+    received: List[Any] = []
+    with pytest.raises(ServerError, match="terminal event"):
+        for chunk in client_stream.generate_stream([{"role": "user", "content": "Hi"}]):
+            received.append(chunk)
+    assert "途中までの返答" in received
+    assert client_stream.consume_usage() is None
+    assert client_stream.consume_output_phases() is None
+    assert client_stream.consume_reasoning() == []
+
+
+@pytest.mark.parametrize("raw_body", [b"", b"data: [DONE]\n\n"])
+def test_empty_or_done_only_sse_without_terminal_event_raises_server_error(raw_body):
+    client = _make_mock_client(lambda req: httpx.Response(200, content=raw_body))
+    with pytest.raises(ServerError, match="terminal event"):
+        client.generate([{"role": "user", "content": "Hi"}])
+    assert client.consume_usage() is None
+
+    with pytest.raises(ServerError, match="terminal event"):
+        list(client.generate_stream([{"role": "user", "content": "Hi"}]))
+    assert client.consume_usage() is None
+
+
+def test_premature_sse_eof_after_function_call_does_not_commit_tool_detection():
+    events = [
+        {
+            "type": "response.output_item.added",
+            "item": {"id": "fc1", "type": "function_call", "call_id": "call_cut", "name": "lookup", "arguments": ""},
+        },
+        {
+            "type": "response.output_item.done",
+            "item": {"id": "fc1", "type": "function_call", "call_id": "call_cut", "name": "lookup", "arguments": '{"q":"x"}'},
+        },
+    ]
+    tools = [{
+        "type": "function",
+        "function": {"name": "lookup", "parameters": {"type": "object", "properties": {"q": {"type": "string"}}}},
+    }]
+    client = _make_mock_client(lambda req: httpx.Response(200, content=_sse_bytes(events)))
+    with pytest.raises(ServerError, match="terminal event"):
+        client.generate([{"role": "user", "content": "Call tool"}], tools=tools)
+    assert client.consume_tool_detection() is None
+    assert client.consume_usage() is None
+
+
+def test_top_level_sse_error_event_maps_to_typed_llm_error():
+    events = [
+        {"type": "response.created", "response": {"id": "resp_err", "status": "in_progress"}},
+        {"type": "error", "code": "rate_limit_exceeded", "message": "Too many requests"},
+    ]
+    client = _make_mock_client(lambda req: httpx.Response(200, content=_sse_bytes(events)))
+    with pytest.raises(RateLimitError):
+        client.generate([{"role": "user", "content": "Hi"}])
+    assert client.consume_usage() is None
+
+

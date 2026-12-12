@@ -481,6 +481,7 @@ def iter_responses_chunks(
     log: logging.Logger,
     diagnostics: Any = None,
     redact_fn: Optional[Callable[[str], str]] = None,
+    require_terminal_event: bool = False,
 ) -> Iterator[Any]:
     """Process a Responses API SSE stream into SAIVerse stream chunks + terminal state.
 
@@ -532,6 +533,27 @@ def iter_responses_chunks(
     usage_cache_write = 0
     incomplete_reason: Optional[str] = None
     terminal_output_recorded = False
+    terminal_event: Optional[str] = None
+
+    def _raise_stream_failed(raw_error: Any) -> None:
+        if isinstance(raw_error, dict):
+            error_dict: Dict[str, Any] = {
+                k: (redact_fn(v) if redact_fn and isinstance(v, str) else v)
+                for k, v in raw_error.items()
+            }
+        elif raw_error is None:
+            error_dict = {}
+        else:
+            text_err = str(raw_error)
+            error_dict = {"message": redact_fn(text_err) if redact_fn else text_err}
+        raw_error_text = str(error_dict)
+        safe_error = (redact_fn(raw_error_text) if redact_fn else raw_error_text)[:1000]
+        raise ResponsesStreamFailedError(
+            error_dict,
+            safe_text=safe_error,
+            code=error_dict.get("code") if isinstance(error_dict.get("code"), str) else None,
+            error_type=error_dict.get("type") if isinstance(error_dict.get("type"), str) else None,
+        )
 
     def _consume_terminal_response(response_obj: Dict[str, Any]) -> None:
         nonlocal usage_input, usage_output, usage_cached, usage_cache_write
@@ -696,6 +718,7 @@ def iter_responses_chunks(
                 }
 
         elif event_type in ("response.completed", "response.incomplete"):
+            terminal_event = event_type
             response_obj = event.get("response") or {}
             if isinstance(response_obj, dict):
                 if event_type == "response.incomplete" and not response_obj.get("status"):
@@ -707,24 +730,19 @@ def iter_responses_chunks(
             raw_error = (
                 response_obj.get("error") if isinstance(response_obj, dict) else None
             )
-            if isinstance(raw_error, dict):
-                error_dict: Dict[str, Any] = {
-                    k: (redact_fn(v) if redact_fn and isinstance(v, str) else v)
-                    for k, v in raw_error.items()
+            _raise_stream_failed(raw_error)
+
+        elif event_type == "error":
+            raw_error = (
+                event.get("error")
+                if isinstance(event.get("error"), dict)
+                else {
+                    k: event[k]
+                    for k in ("code", "message", "param")
+                    if k in event and event[k] is not None
                 }
-            elif raw_error is None:
-                error_dict = {}
-            else:
-                text_err = str(raw_error)
-                error_dict = {"message": redact_fn(text_err) if redact_fn else text_err}
-            raw_error_text = str(error_dict)
-            safe_error = (redact_fn(raw_error_text) if redact_fn else raw_error_text)[:1000]
-            raise ResponsesStreamFailedError(
-                error_dict,
-                safe_text=safe_error,
-                code=error_dict.get("code") if isinstance(error_dict.get("code"), str) else None,
-                error_type=error_dict.get("type") if isinstance(error_dict.get("type"), str) else None,
             )
+            _raise_stream_failed(raw_error)
 
     stream_text = "".join(delta_buffer)
     if done_texts:
@@ -745,7 +763,7 @@ def iter_responses_chunks(
         final_text = join_message_texts(message_texts)
         source_ids = list(done_texts) if done_texts else completed_ids
         pieces = list(zip(source_ids, message_texts))
-        if final_text:
+        if final_text and not (require_terminal_event and terminal_event is None):
             emitted_so_far = ""
             for src_id, msg_text in pieces:
                 if not msg_text:
@@ -818,6 +836,7 @@ def iter_responses_chunks(
             "output_phases": output_phases,
             "incomplete_reason": incomplete_reason,
             "refusal_text": "\n".join(deduped_refusals),
+            "terminal_event": terminal_event,
         },
     )
 
