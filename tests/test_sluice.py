@@ -4156,6 +4156,20 @@ class SluiceInputEstimateTest(unittest.TestCase):
                 "model": "media-gemini-audio", "provider": "gemini",
                 "supports_audio": True,
             },
+            "media-openai-av": {
+                "model": "media-openai-av", "provider": "openai",
+                "protocol": "openai_compat",
+                "supports_images": True,
+                "supports_audio": True,
+                "supports_video": True,
+            },
+            "media-nim-av": {
+                "model": "media-nim-av", "provider": "nvidia_nim",
+                "protocol": "nvidia_nim",
+                "supports_images": True,
+                "supports_audio": True,
+                "supports_video": True,
+            },
             "media-ollama": {"model": "media-ollama", "provider": "ollama"},
         })
         sys_a, sys_v, usr_a, usr_v, legacy = (
@@ -4181,6 +4195,10 @@ class SluiceInputEstimateTest(unittest.TestCase):
             "media-ollama": all_notes,
             "media-gemini": self._notes([usr_a, usr_v]),
             "media-gemini-audio": self._notes([usr_v]),
+            # openai_compat with supports_audio/video embeds user media and keeps notes only for non-user roles.
+            "media-openai-av": self._notes([sys_a, sys_v]),
+            # nvidia_nim does not wire supports_audio/video; all roles remain notes.
+            "media-nim-av": all_notes,
         }
         # 旧形式の images の項目は type が audio でも画像として数える。画像を送らない
         # Ollama では 0、枠に入る Gemini・OpenAI 互換では埋め込み 1 枚。
@@ -4189,6 +4207,8 @@ class SluiceInputEstimateTest(unittest.TestCase):
             "media-ollama": 0,
             "media-gemini": estimate_image_tokens("gemini"),
             "media-gemini-audio": estimate_image_tokens("gemini"),
+            "media-openai-av": self.OPENAI_IMAGE,
+            "media-nim-av": estimate_image_tokens("nvidia_nim"),
         }
         for model, media in cases.items():
             with self.subTest(model=model):

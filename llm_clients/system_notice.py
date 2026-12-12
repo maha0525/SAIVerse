@@ -503,6 +503,19 @@ def unresolved_system_notice_images(
     return unresolved_system_notice_media(metadata, attachments, "image")
 
 
+def with_system_notice_media_notes(
+    text: str, metadata: Any, kinds: Tuple[str, ...], *, passphrase: str,
+) -> str:
+    """system のまま届ける通知の本文 ``text`` の後ろに、``kinds`` の各メディアの説明を一行ずつ足す。
+
+    ファイルが消えていても通知ごと落ちないよう、ファイルの有無を問わず metadata から
+    並べる (:func:`system_notice_media_notes`)。``passphrase`` はその送信の head の合言葉。
+    """
+    for note in system_notice_media_notes(metadata, kinds, passphrase=passphrase):
+        text = f"{text}\n{note}" if text else note
+    return text
+
+
 def with_system_notice_image_notes(text: str, metadata: Any, *, passphrase: str) -> str:
     """system のまま届ける通知の本文 ``text`` の後ろに、metadata の各画像の説明を一行ずつ足す。
 
@@ -511,10 +524,7 @@ def with_system_notice_image_notes(text: str, metadata: Any, *, passphrase: str)
     消えていても通知ごと落ちない。``passphrase`` はその送信の head の合言葉
     (:func:`system_notice_media_note`)。
     """
-    for att in system_notice_image_entries(metadata):
-        note = system_notice_image_note(att, metadata, passphrase=passphrase)
-        text = f"{text}\n{note}" if text else note
-    return text
+    return with_system_notice_media_notes(text, metadata, ("image",), passphrase=passphrase)
 
 
 def is_presented_system_notice(msg: Any) -> bool:
@@ -679,4 +689,5 @@ __all__ = [
     "unresolved_system_notice_images",
     "unresolved_system_notice_media",
     "with_system_notice_image_notes",
+    "with_system_notice_media_notes",
 ]

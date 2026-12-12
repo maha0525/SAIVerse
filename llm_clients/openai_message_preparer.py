@@ -5,17 +5,35 @@ import base64
 import logging
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from saiverse.media_utils import iter_image_media, load_image_bytes_for_llm
+from saiverse.media_utils import (
+    iter_audio_media,
+    iter_image_media,
+    iter_video_media,
+    load_audio_for_openai_compat,
+    load_image_bytes_for_llm,
+    load_video_bytes_for_llm,
+)
 
 from .utils import (
     attachment_limit_is_off,
+    audio_summary_note,
     content_to_text,
     image_summary_note,
     parse_attachment_limit,
     select_embedded_attachment_keys,
+    video_summary_note,
 )
 
 ALLOWED_FIELDS = {"role", "content", "name", "tool_calls", "tool_call_id"}
+# Static per-file ceiling for base64-encoded inline audio/video payloads.
+# Meta Model API enforces a 50 MB inline limit; keeping a 45 MiB safety margin
+# prevents HTTP 400/413 failures while remaining deterministic across turns so
+# prompt prefix caching is never invalidated.
+_MAX_INLINE_MEDIA_B64_BYTES = 45 * 1024 * 1024
+
+
+def _b64_encoded_size(raw_bytes: int) -> int:
+    return ((raw_bytes + 2) // 3) * 4
 
 
 def is_empty_message(msg: Dict[str, Any]) -> bool:
@@ -89,6 +107,53 @@ def scan_message_metadata(
     return attachment_cache, skip_summary_indices, exempt_indices, allowed_attachment_keys
 
 
+def _scan_audio_video_metadata(
+    messages: List[Any],
+    *,
+    supports_audio: bool,
+    supports_video: bool,
+) -> Tuple[
+    Dict[int, List[Dict[str, Any]]],
+    Dict[int, List[Dict[str, Any]]],
+    Set[int],
+    Set[int],
+]:
+    """Collect audio/video attachments and per-kind summary skip flags.
+
+    Only populated for kinds where this client claims native support: for
+    unsupported kinds, ``LLMClient._inject_unsupported_media_summaries`` has
+    already appended textual notes before ``prepare_openai_messages`` runs.
+    """
+    audio_cache: Dict[int, List[Dict[str, Any]]] = {}
+    video_cache: Dict[int, List[Dict[str, Any]]] = {}
+    skip_audio_indices: Set[int] = set()
+    skip_video_indices: Set[int] = set()
+
+    if not supports_audio and not supports_video:
+        return audio_cache, video_cache, skip_audio_indices, skip_video_indices
+
+    for idx, msg in enumerate(messages):
+        if not isinstance(msg, dict):
+            continue
+        metadata = msg.get("metadata")
+        if not isinstance(metadata, dict):
+            continue
+        if supports_audio:
+            if metadata.get("__skip_audio_summary__"):
+                skip_audio_indices.add(idx)
+            audio_items = iter_audio_media(metadata)
+            if audio_items:
+                audio_cache[idx] = audio_items
+        if supports_video:
+            if metadata.get("__skip_video_summary__"):
+                skip_video_indices.add(idx)
+            video_items = iter_video_media(metadata)
+            if video_items:
+                video_cache[idx] = video_items
+
+    return audio_cache, video_cache, skip_audio_indices, skip_video_indices
+
+
 def normalize_message_role(
     role: Any,
     convert_system_to_user: bool,
@@ -119,27 +184,38 @@ def build_message_content_with_attachments(
     skip_summary: bool,
     allowed_attachment_keys: Optional[Set[Tuple[int, int]]],
     message_index: int,
+    audio_attachments: Optional[List[Dict[str, Any]]] = None,
+    video_attachments: Optional[List[Dict[str, Any]]] = None,
+    supports_audio: bool = False,
+    supports_video: bool = False,
+    skip_audio_summary: bool = False,
+    skip_video_summary: bool = False,
     notice_metadata: Any = None,
     unresolved_notice_images: Optional[List[Dict[str, Any]]] = None,
+    unresolved_notice_audio: Optional[List[Dict[str, Any]]] = None,
+    unresolved_notice_video: Optional[List[Dict[str, Any]]] = None,
     passphrase: str = "",
     notice_tagged: bool = False,
 ) -> Any:
-    """Build content with image embedding or textual summaries.
+    """Build content with image/audio/video embedding or textual summaries.
 
     ``notice_metadata`` is set (to the message metadata) for a system notice
     tagged into a user message (llm_clients/system_notice.is_presented_system_notice).
-    Its images that are not embedded become
-    :func:`llm_clients.system_notice.system_notice_image_note` (stored summary
-    or URI only, never generated on the spot), and ``unresolved_notice_images``
-    (images whose file cannot be read) are described the same way instead of
+    Its media that are not embedded become
+    :func:`llm_clients.system_notice.system_notice_media_note` (stored summary
+    or URI only, never generated on the spot), and ``unresolved_notice_*``
+    (media whose file cannot be read) are described the same way instead of
     disappearing. When ``notice_tagged`` (the notice went through
-    ``present_system_notices`` and became a tagged
-    user message), the notes are part of the notice, so they go inside the
-    passphrase tag (:func:`llm_clients.system_notice.tag_presented_system_notice`).
-    The tagged text always carries a note for every image in the metadata
-    (:func:`llm_clients.system_notice.system_notice_media_notes`), whether or
-    not the image could be embedded, so it does not change with file
-    availability; embedded image parts follow the tagged text.
+    ``present_system_notices`` and became a tagged user message), the notes are
+    part of the notice, so they go inside the passphrase tag
+    (:func:`llm_clients.system_notice.tag_presented_system_notice`).
+    The tagged text always carries a note for every entry of each kind owned by
+    the preparer (``image``, plus ``audio`` when ``supports_audio``, plus
+    ``video`` when ``supports_video`` — unsupported audio/video kinds were
+    already appended to the notice body by ``LLMClient._inject_unsupported_media_summaries``
+    before ``present_system_notices`` snapshotted it), whether or not the file
+    could be embedded, so it does not change with file availability; embedded
+    media parts follow the tagged text.
 
     ``passphrase`` is this request's head passphrase. A summary generated here
     for an ordinary message is appended after the passphrase masking of
@@ -148,20 +224,24 @@ def build_message_content_with_attachments(
     """
     from .system_notice import (
         redact_passphrase,
-        system_notice_image_note,
+        system_notice_media_note,
         system_notice_media_notes,
         tag_presented_system_notice,
     )
 
-    unresolved = list(unresolved_notice_images or [])
-    if not attachments and not unresolved:
+    audio_list = list(audio_attachments or []) if supports_audio else []
+    video_list = list(video_attachments or []) if supports_video else []
+    unresolved_img = list(unresolved_notice_images or [])
+    unresolved_aud = list(unresolved_notice_audio or []) if supports_audio else []
+    unresolved_vid = list(unresolved_notice_video or []) if supports_video else []
+    if not (attachments or audio_list or video_list or unresolved_img or unresolved_aud or unresolved_vid):
         return original_content
 
     is_notice = notice_metadata is not None
 
-    def _note_for(att: Dict[str, Any]) -> str:
+    def _note_for_image(att: Dict[str, Any]) -> str:
         if is_notice:
-            return system_notice_image_note(att, notice_metadata, passphrase=passphrase)
+            return system_notice_media_note(att, notice_metadata, "image", passphrase=passphrase)
         return redact_passphrase(
             image_summary_note(
                 att["path"],
@@ -172,17 +252,49 @@ def build_message_content_with_attachments(
             passphrase,
         )
 
+    def _note_for_audio(att: Dict[str, Any]) -> str:
+        if is_notice:
+            return system_notice_media_note(att, notice_metadata, "audio", passphrase=passphrase)
+        return redact_passphrase(
+            audio_summary_note(
+                str(att["path"]),
+                att["mime_type"],
+                att.get("uri", str(att.get("path", "unknown"))),
+                skip_summary=skip_audio_summary,
+            ),
+            passphrase,
+        )
+
+    def _note_for_video(att: Dict[str, Any]) -> str:
+        if is_notice:
+            return system_notice_media_note(att, notice_metadata, "video", passphrase=passphrase)
+        return redact_passphrase(
+            video_summary_note(
+                str(att["path"]),
+                att["mime_type"],
+                att.get("uri", str(att.get("path", "unknown"))),
+                skip_summary=skip_video_summary,
+            ),
+            passphrase,
+        )
+
+    preparer_notice_kinds = tuple(
+        kind
+        for kind, owned in (("image", True), ("audio", supports_audio), ("video", supports_video))
+        if owned
+    )
+
     text = content_to_text(original_content)
     if is_notice and notice_tagged:
-        # 説明の文はタグの中へ入れる。タグの中の本文は、画像を埋め込めたかどうかに
-        # かかわらず「元の本文 + 全部の画像の説明の文」で固定する — 埋め込みの
-        # 成否 (ファイルの読み込み・サイズ) で本文が変わると、同じ記録から組む
+        # 説明の文はタグの中へ入れる。タグの中の本文は、メディアを埋め込めたかどうかに
+        # かかわらず「元の本文 + preparer が受け持つ種別の説明の文」で固定する — 埋め込みの
+        # 成否 (ファイルの読み込み・サイズ・変換) で本文が変わると、同じ記録から組む
         # 送信本文が揺れて前方一致が割れる (不変条件 6)。説明と埋め込みの重複は
-        # 受け入れる。説明の文は metadata の記述だけから metadata の並びの順に組む
-        # (ファイルが読めない画像の説明も同じ位置に入る)。埋め込めた画像は部品
-        # なのでタグで包めず、タグ付きの本文の後ろに続く。
-        notes = system_notice_media_notes(notice_metadata, ("image",), passphrase=passphrase)
-        image_parts: List[Dict[str, Any]] = []
+        # 受け入れる。非対応の音声・動画は present_system_notices より前に
+        # LLMClient._inject_unsupported_media_summaries が元の本文へ足し済みなので、
+        # ここでは preparer_notice_kinds だけを組み、二重注入しない。
+        notes = system_notice_media_notes(notice_metadata, preparer_notice_kinds, passphrase=passphrase)
+        media_parts: List[Dict[str, Any]] = []
         for att_idx, att in enumerate(attachments):
             embedded = None
             if supports_images and role == "user" and (
@@ -191,18 +303,33 @@ def build_message_content_with_attachments(
             ):
                 embedded = _image_url_part(att, max_image_bytes)
             if embedded is not None:
-                image_parts.append(embedded)
+                media_parts.append(embedded)
+        if supports_audio and role == "user":
+            for att in audio_list:
+                embedded = _audio_input_part(att)
+                if embedded is not None:
+                    media_parts.append(embedded)
+        if supports_video and role == "user":
+            for att in video_list:
+                embedded = _video_url_part(att)
+                if embedded is not None:
+                    media_parts.append(embedded)
         tagged = tag_presented_system_notice(notice_metadata, notes, passphrase)
-        if image_parts:
-            return [{"type": "text", "text": tagged}, *image_parts]
+        if media_parts:
+            return [{"type": "text", "text": tagged}, *media_parts]
         return tagged
 
-    if supports_images and role == "user":
+    uses_multimodal_parts = role == "user" and (
+        (supports_images and bool(attachments))
+        or (supports_audio and bool(audio_list))
+        or (supports_video and bool(video_list))
+    )
+    if uses_multimodal_parts:
         parts: List[Dict[str, Any]] = []
         if text:
             parts.append({"type": "text", "text": text})
         for att_idx, att in enumerate(attachments):
-            should_embed = (
+            should_embed = supports_images and (
                 allowed_attachment_keys is None
                 or (message_index, att_idx) in allowed_attachment_keys
             )
@@ -211,18 +338,42 @@ def build_message_content_with_attachments(
                 if embedded is not None:
                     parts.append(embedded)
                     continue
-            parts.append({"type": "text", "text": _note_for(att)})
-        for entry in unresolved:
-            parts.append({"type": "text", "text": _note_for(entry)})
+            parts.append({"type": "text", "text": _note_for_image(att)})
+        for entry in unresolved_img:
+            parts.append({"type": "text", "text": _note_for_image(entry)})
+        for att in audio_list:
+            embedded = _audio_input_part(att)
+            if embedded is not None:
+                parts.append(embedded)
+            else:
+                parts.append({"type": "text", "text": _note_for_audio(att)})
+        for entry in unresolved_aud:
+            parts.append({"type": "text", "text": _note_for_audio(entry)})
+        for att in video_list:
+            embedded = _video_url_part(att)
+            if embedded is not None:
+                parts.append(embedded)
+            else:
+                parts.append({"type": "text", "text": _note_for_video(att)})
+        for entry in unresolved_vid:
+            parts.append({"type": "text", "text": _note_for_video(entry)})
         return parts if parts else text
 
     note_lines: List[str] = []
     if text:
         note_lines.append(text)
     for att in attachments:
-        note_lines.append(_note_for(att))
-    for entry in unresolved:
-        note_lines.append(_note_for(entry))
+        note_lines.append(_note_for_image(att))
+    for entry in unresolved_img:
+        note_lines.append(_note_for_image(entry))
+    for att in audio_list:
+        note_lines.append(_note_for_audio(att))
+    for entry in unresolved_aud:
+        note_lines.append(_note_for_audio(entry))
+    for att in video_list:
+        note_lines.append(_note_for_video(att))
+    for entry in unresolved_vid:
+        note_lines.append(_note_for_video(entry))
     return "\n".join(note_lines)
 
 
@@ -254,10 +405,84 @@ def _image_url_part(att: Dict[str, Any], max_image_bytes: Optional[int]) -> Opti
     return None
 
 
+def _audio_input_part(att: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """音声を埋め込む ``input_audio`` 部品 (読み込み・変換失敗やサイズ超過時は None)。"""
+    data, audio_format = load_audio_for_openai_compat(att["path"], att["mime_type"])
+    if not data or audio_format not in ("mp3", "wav"):
+        logging.warning(
+            "Audio file could not be loaded or converted for OpenAI-compat, falling back to summary: %s",
+            att.get("uri") or att.get("path"),
+        )
+        return None
+    b64_size = _b64_encoded_size(len(data))
+    if b64_size > _MAX_INLINE_MEDIA_B64_BYTES:
+        logging.warning(
+            "Audio attachment exceeds inline limit (%d b64 bytes > %d), falling back to summary: %s",
+            b64_size, _MAX_INLINE_MEDIA_B64_BYTES, att.get("uri") or att.get("path"),
+        )
+        return None
+    b64 = base64.b64encode(data).decode("ascii")
+    logging.debug(
+        "[openai_prep] audio att=%s orig_mime=%s format=%s raw_bytes=%d b64_len=%d",
+        att.get("uri") or att.get("path"),
+        att.get("mime_type"),
+        audio_format,
+        len(data),
+        len(b64),
+    )
+    return {
+        "type": "input_audio",
+        "input_audio": {
+            "data": b64,
+            "format": audio_format,
+        },
+    }
+
+
+def _video_url_part(att: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """動画を埋め込む ``video_url`` 部品 (非 MP4・読み込み失敗・サイズ超過時は None)。"""
+    data, effective_mime = load_video_bytes_for_llm(att["path"], att["mime_type"])
+    if not data or not effective_mime:
+        logging.warning(
+            "Video file not found or unreadable, falling back to summary: %s",
+            att.get("uri") or att.get("path"),
+        )
+        return None
+    base_mime = effective_mime.split(";", 1)[0].strip().lower()
+    if base_mime != "video/mp4":
+        logging.warning(
+            "Video attachment has unsupported OpenAI-compat mime '%s' (expected video/mp4), "
+            "falling back to summary: %s",
+            effective_mime, att.get("uri") or att.get("path"),
+        )
+        return None
+    b64_size = _b64_encoded_size(len(data))
+    if b64_size > _MAX_INLINE_MEDIA_B64_BYTES:
+        logging.warning(
+            "Video attachment exceeds inline limit (%d b64 bytes > %d), falling back to summary: %s",
+            b64_size, _MAX_INLINE_MEDIA_B64_BYTES, att.get("uri") or att.get("path"),
+        )
+        return None
+    b64 = base64.b64encode(data).decode("ascii")
+    logging.debug(
+        "[openai_prep] video att=%s effective_mime=%s raw_bytes=%d b64_len=%d",
+        att.get("uri") or att.get("path"),
+        base_mime,
+        len(data),
+        len(b64),
+    )
+    return {
+        "type": "video_url",
+        "video_url": {"url": f"data:{base_mime};base64,{b64}"},
+    }
+
+
 def prepare_openai_messages(
     messages: List[Any],
     *,
     supports_images: bool,
+    supports_audio: bool = False,
+    supports_video: bool = False,
     max_image_bytes: Optional[int] = None,
     max_image_embeds: Optional[int] = None,
     convert_system_to_user: bool = False,
@@ -302,17 +527,23 @@ def prepare_openai_messages(
         is_head_system_message,
         is_presented_system_notice,
         present_system_notices,
-        system_notice_image_entries,
         system_notice_indices,
+        system_notice_media_entries,
         system_notice_passphrase,
-        unresolved_system_notice_images,
-        with_system_notice_image_notes,
+        unresolved_system_notice_media,
+        with_system_notice_media_notes,
+    )
+
+    preparer_notice_kinds = tuple(
+        kind
+        for kind, owned in (("image", True), ("audio", supports_audio), ("video", supports_video))
+        if owned
     )
 
     # その送信の head の合言葉 (head の無い列では空)。present_system_notices の後で
     # 本文へ足す説明の文・要約を伏せるのに使う。
     passphrase = system_notice_passphrase(messages)
-    # system のまま送る途中のシステム通知の位置 (画像を説明の文に置き換える)。
+    # system のまま送る途中のシステム通知の位置 (メディアを説明の文に置き換える)。
     direct_notice_indices: Set[int] = set()
     # 列が present_system_notices を通ったか — タグ化した
     # 通知の説明の文をタグの中へ入れて包み直せるのはこのときだけ。
@@ -341,6 +572,11 @@ def prepare_openai_messages(
         supports_images=supports_images,
         max_image_bytes=max_image_bytes,
     )
+    audio_cache, video_cache, skip_audio_indices, skip_video_indices = _scan_audio_video_metadata(
+        messages,
+        supports_audio=supports_audio,
+        supports_video=supports_video,
+    )
 
     prepared: List[Any] = []
     seen_non_system = False
@@ -351,37 +587,58 @@ def prepare_openai_messages(
             continue
 
         attachments = attachment_cache.get(idx, [])
-        # タグ化した通知の画像のうち、ファイルが読めないもの (下で説明の文にする)
+        audio_attachments = audio_cache.get(idx, [])
+        video_attachments = video_cache.get(idx, [])
+        # タグ化した通知のメディアのうち、ファイルが読めないもの (下で説明の文にする)
         unresolved_notice_images: List[Dict[str, Any]] = []
+        unresolved_notice_audio: List[Dict[str, Any]] = []
+        unresolved_notice_video: List[Dict[str, Any]] = []
         notice_metadata: Any = None
         if idx in direct_notice_indices:
-            if system_notice_image_entries(msg.get("metadata")):
-                # system のまま送る通知は文字しか持てない。画像は空判定より前に
-                # 説明の文として本文へ足す — 本文が空で画像だけの通知も、画像の
-                # ファイルが消えた通知も落とさない。説明は保存済みの要約か URI
-                # だけで、その場では生成しない (生成の成否で送信本文が揺れない
-                # ように — llm_clients/system_notice.py の system_notice_image_note)。
+            if any(system_notice_media_entries(msg.get("metadata"), kind) for kind in preparer_notice_kinds):
+                # system のまま送る通知は文字しか持てない。メディアは空判定より前に
+                # 説明の文として本文へ足す — 本文が空でメディアだけの通知も、ファイルが
+                # 消えた通知も落とさない。説明は保存済みの要約か URI だけで、その場では
+                # 生成しない (生成の成否で送信本文が揺れないように — 不変条件 6)。
                 msg = {
                     **msg,
-                    "content": with_system_notice_image_notes(
-                        content_to_text(msg.get("content") or ""), msg.get("metadata"),
+                    "content": with_system_notice_media_notes(
+                        content_to_text(msg.get("content") or ""),
+                        msg.get("metadata"),
+                        preparer_notice_kinds,
                         passphrase=passphrase,
                     ),
                 }
             attachments = []
+            audio_attachments = []
+            video_attachments = []
         elif is_presented_system_notice(msg):
             notice_metadata = msg.get("metadata")
-            unresolved_notice_images = unresolved_system_notice_images(
-                notice_metadata, attachments,
+            unresolved_notice_images = unresolved_system_notice_media(
+                notice_metadata, attachments, "image",
             )
+            if supports_audio:
+                unresolved_notice_audio = unresolved_system_notice_media(
+                    notice_metadata, audio_attachments, "audio",
+                )
+            if supports_video:
+                unresolved_notice_video = unresolved_system_notice_media(
+                    notice_metadata, video_attachments, "video",
+                )
 
-        # 本文の空の user でも、画像を持っていれば画像だけの発言として残す
-        # (画像か画像の説明が下の build_message_content_with_attachments で入る)
-        keeps_images = msg.get("role") == "user" and bool(
-            attachments or unresolved_notice_images
+        has_unresolved_notice_media = bool(
+            unresolved_notice_images or unresolved_notice_audio or unresolved_notice_video
         )
+        # 本文が空でもメディアを持っていれば発言として残す:
+        # - user は画像/音声/動画または読めない通知メディアがあれば残す
+        # - 非 user でも音声/動画があれば要約注記として残す (supports_audio=False 時の
+        #   LLMClient._inject_unsupported_media_summaries および sea/sluice.py と整合)
+        keeps_media = (
+            msg.get("role") == "user"
+            and bool(attachments or audio_attachments or video_attachments or has_unresolved_notice_media)
+        ) or bool(audio_attachments or video_attachments)
 
-        if is_empty_message(msg) and not keeps_images:
+        if is_empty_message(msg) and not keeps_media:
             logging.debug("Skipping empty message with role=%s", msg.get("role"))
             continue
 
@@ -396,6 +653,8 @@ def prepare_openai_messages(
 
         metadata = msg.get("metadata")
         skip_summary = idx in skip_summary_indices
+        skip_audio_summary = idx in skip_audio_indices
+        skip_video_summary = idx in skip_video_indices
 
         clean_msg: Dict[str, Any] = {}
         for field in ALLOWED_FIELDS:
@@ -415,19 +674,40 @@ def prepare_openai_messages(
             if kept:
                 clean_msg["metadata"] = kept
 
-        if is_empty_message(clean_msg) and not keeps_images:
+        if is_empty_message(clean_msg) and not keeps_media:
             logging.debug("Skipping empty cleaned message with role=%s", role)
             continue
 
         if converted_content is not None:
-            clean_msg["content"] = converted_content
+            if audio_attachments or video_attachments:
+                extra_notes = build_message_content_with_attachments(
+                    role="system",
+                    original_content=msg.get("content"),
+                    attachments=[],
+                    supports_images=False,
+                    max_image_bytes=None,
+                    skip_summary=skip_summary,
+                    allowed_attachment_keys=None,
+                    message_index=idx,
+                    audio_attachments=audio_attachments,
+                    video_attachments=video_attachments,
+                    supports_audio=supports_audio,
+                    supports_video=supports_video,
+                    skip_audio_summary=skip_audio_summary,
+                    skip_video_summary=skip_video_summary,
+                    passphrase=passphrase,
+                    notice_tagged=False,
+                )
+                clean_msg["content"] = f"<system>\n{content_to_text(extra_notes or '')}\n</system>"
+            else:
+                clean_msg["content"] = converted_content
             prepared.append(clean_msg)
             continue
 
         if role != "system":
             seen_non_system = True
 
-        if not attachments and not unresolved_notice_images:
+        if not (attachments or audio_attachments or video_attachments or has_unresolved_notice_media):
             prepared.append(clean_msg)
             continue
 
@@ -440,8 +720,16 @@ def prepare_openai_messages(
             skip_summary=skip_summary,
             allowed_attachment_keys=allowed_attachment_keys,
             message_index=idx,
+            audio_attachments=audio_attachments,
+            video_attachments=video_attachments,
+            supports_audio=supports_audio,
+            supports_video=supports_video,
+            skip_audio_summary=skip_audio_summary,
+            skip_video_summary=skip_video_summary,
             notice_metadata=notice_metadata,
             unresolved_notice_images=unresolved_notice_images,
+            unresolved_notice_audio=unresolved_notice_audio,
+            unresolved_notice_video=unresolved_notice_video,
             passphrase=passphrase,
             notice_tagged=notices_presented,
         )
