@@ -91,11 +91,23 @@ def _convert_to_llm_error(err: Exception, context: str = "API call") -> LLMError
     return openai_errors.convert_to_llm_error(err, context)
 
 
-def _prepare_openai_messages(messages: List[Any], *, supports_images: bool, max_image_bytes: Optional[int] = None, max_image_embeds: Optional[int] = None, convert_system_to_user: bool = False, reasoning_passback_field: Optional[str] = None) -> List[Any]:
+def _prepare_openai_messages(
+    messages: List[Any],
+    *,
+    supports_images: bool,
+    supports_audio: bool = False,
+    supports_video: bool = False,
+    max_image_bytes: Optional[int] = None,
+    max_image_embeds: Optional[int] = None,
+    convert_system_to_user: bool = False,
+    reasoning_passback_field: Optional[str] = None,
+) -> List[Any]:
     """Backward-compatible wrapper for OpenAI message preparation."""
     return prepare_openai_messages(
         messages=messages,
         supports_images=supports_images,
+        supports_audio=supports_audio,
+        supports_video=supports_video,
         max_image_bytes=max_image_bytes,
         max_image_embeds=max_image_embeds,
         convert_system_to_user=convert_system_to_user,
@@ -267,6 +279,8 @@ class OpenAIClient(LLMClient):
         model: str = "gpt-4.1",
         *,
         supports_images: bool = False,
+        supports_audio: bool = False,
+        supports_video: bool = False,
         api_key: Optional[str] = None,
         base_url: Optional[str] = None,
         api_key_env: Optional[str] = None,
@@ -281,7 +295,11 @@ class OpenAIClient(LLMClient):
         default_headers: Optional[Dict[str, str]] = None,
         openai_compat_options: Optional[Dict[str, bool]] = None,
     ) -> None:
-        super().__init__(supports_images=supports_images)
+        super().__init__(
+            supports_images=supports_images,
+            supports_audio=supports_audio,
+            supports_video=supports_video,
+        )
         key_env = api_key_env or "OPENAI_API_KEY"
         api_key = api_key or os.getenv(key_env)
         if not api_key:
@@ -348,7 +366,7 @@ class OpenAIClient(LLMClient):
         self._llama_server_config: Optional[Dict[str, Any]] = None
 
     def _prepare_messages(self, messages: List[Any]) -> List[Any]:
-        """Prepare messages with this client's image/role settings.
+        """Prepare messages with this client's media/role settings.
 
         Every request path (including NIM's raw-HTTP structured output) goes
         through here, so one path cannot quietly apply different settings.
@@ -356,6 +374,8 @@ class OpenAIClient(LLMClient):
         return _prepare_openai_messages(
             messages,
             supports_images=self.supports_images,
+            supports_audio=self.supports_audio,
+            supports_video=self.supports_video,
             max_image_bytes=self.max_image_bytes,
             max_image_embeds=self.max_image_embeds,
             convert_system_to_user=self.convert_system_to_user,

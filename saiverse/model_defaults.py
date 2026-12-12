@@ -85,11 +85,11 @@ MODEL_ROLE_DESCRIPTIONS: Dict[str, Dict[str, str]] = {
     },
     "audio_summary_model": {
         "label": "音声要約モデル",
-        "description": "ユーザー添付音声の要約生成用モデル（Gemini系のみ対応）",
+        "description": "ユーザー添付音声の要約生成用モデル（音声対応モデル: Gemini・Meta Muse 等）",
     },
     "video_summary_model": {
         "label": "動画要約モデル",
-        "description": "ユーザー添付動画の要約生成用モデル（Gemini系のみ対応）",
+        "description": "ユーザー添付動画の要約生成用モデル（動画対応モデル: Gemini・Meta Muse 等）",
     },
     "reflex_judgment_model": {
         "label": "反射判断",

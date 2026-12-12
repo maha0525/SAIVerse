@@ -20,6 +20,14 @@ MODELS = {
     # Contributor mode: Meta may train on the content in exchange for the lower price.
     "meta-muse-spark-1.3-contributor": ("muse-spark-1.3-contributor", 0.10, 0.002, 0.20),
 }
+ALL_META_MUSE_MODELS = (
+    "meta-muse-wonder-1.0",
+    "meta-muse-spark-1.3",
+    "meta-muse-spark-1.3-contributor",
+    "meta-muse-ember-1.1",
+    "meta-muse-ember-1.0",
+    "meta-muse-ember-1.0-long",
+)
 KEY = "synthetic-meta-key"
 TOOL = {
     "type": "function",
@@ -196,6 +204,8 @@ def test_catalog_resolves_meta_provider_and_pricing(isolated, config_key):
     assert cfg["api_key_env"] == "META_API_KEY"
     assert cfg["context_length"] == 1048576
     assert cfg["supports_images"] is True
+    assert cfg["supports_audio"] is True
+    assert cfg["supports_video"] is True
     assert cfg["convert_system_to_user"] is True
     assert cfg["supports_structured_output"] is True
     # Meta rejects a request with more than 50 images (HTTP 400).
@@ -312,3 +322,105 @@ def test_provider_api_reports_meta_key(isolated, monkeypatch):
         assert info["api_key_configured"] is False
         monkeypatch.setenv("META_API_KEY", KEY)
         assert api.get("/api/providers/meta").json()["api_key_configured"] is True
+
+
+@pytest.mark.parametrize("config_key", ALL_META_MUSE_MODELS)
+def test_all_meta_muse_models_enable_audio_and_video(isolated, monkeypatch, config_key):
+    monkeypatch.setenv("META_API_KEY", KEY)
+    cfg = model_configs.get_model_config(config_key)
+    assert cfg["supports_audio"] is True
+    assert cfg["supports_video"] is True
+    client = factory.get_llm_client(config_key, cfg["provider"], cfg["context_length"], cfg)
+    assert client.supports_images is True
+    assert client.supports_audio is True
+    assert client.supports_video is True
+
+
+@pytest.mark.parametrize("config_key", sorted(MODELS))
+def test_generate_and_stream_send_native_audio_and_video_parts(make_client, tmp_path, config_key):
+    import base64
+
+    (tmp_path / "audio").mkdir(exist_ok=True)
+    (tmp_path / "video").mkdir(exist_ok=True)
+    mp3 = tmp_path / "audio" / "voice.mp3"
+    mp3.write_bytes(b"ID3\x03\x00\x00\x00\x00\x00\x00synthetic-mp3")
+    mp4 = tmp_path / "video" / "clip.mp4"
+    mp4.write_bytes(b"\x00\x00\x00\x18ftypmp42synthetic-mp4")
+
+    msgs = [
+        {"role": "system", "content": "synthetic leading system"},
+        {
+            "role": "user",
+            "content": "describe media",
+            "metadata": {
+                "media": [
+                    {"type": "audio", "path": str(mp3), "mime_type": "audio/mpeg", "uri": "saiverse://audio/voice.mp3"},
+                    {"type": "video", "path": str(mp4), "mime_type": "video/mp4", "uri": "saiverse://video/clip.mp4"},
+                ],
+            },
+        },
+    ]
+
+    client, requests = make_client(config_key)
+    assert client.generate(msgs, tools=[]) == "ok"
+    assert "".join(client.generate_stream(msgs, tools=[])) == "ok"
+    assert len(requests) == 2
+
+    expected_b64_mp3 = base64.b64encode(mp3.read_bytes()).decode("ascii")
+    expected_b64_mp4 = base64.b64encode(mp4.read_bytes()).decode("ascii")
+    for _req, body in requests:
+        user_content = body["messages"][1]["content"]
+        assert user_content == [
+            {"type": "text", "text": "describe media"},
+            {"type": "input_audio", "input_audio": {"data": expected_b64_mp3, "format": "mp3"}},
+            {"type": "video_url", "video_url": {"url": f"data:video/mp4;base64,{expected_b64_mp4}"}},
+        ]
+
+
+def test_legacy_ogg_audio_converts_once_and_reuses_cached_mp3_for_meta(make_client, tmp_path):
+    from unittest.mock import patch
+    from saiverse.ffmpeg_runner import is_ffmpeg_available, normalize_audio, run_ffmpeg
+    from saiverse.media_utils import openai_audio_cache_path
+
+    if not is_ffmpeg_available():
+        pytest.skip("bundled ffmpeg not available")
+
+    (tmp_path / "audio").mkdir(exist_ok=True)
+    wav = tmp_path / "src.wav"
+    rc, _, err = run_ffmpeg(["-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", str(wav)])
+    assert rc == 0, err
+    ogg = tmp_path / "audio" / "legacy.ogg"
+    ok, err = normalize_audio(wav, ogg, max_duration=300.0)
+    assert ok, err
+
+    msgs = [
+        {"role": "system", "content": "synthetic leading system"},
+        {
+            "role": "user",
+            "content": "listen to legacy ogg",
+            "metadata": {
+                "media": [{
+                    "type": "audio",
+                    "path": str(ogg),
+                    "mime_type": "audio/ogg",
+                    "uri": "saiverse://audio/legacy.ogg",
+                }],
+            },
+        },
+    ]
+
+    client, requests = make_client("meta-muse-spark-1.3")
+    assert client.generate(msgs, tools=[]) == "ok"
+    sidecar = openai_audio_cache_path(ogg)
+    assert sidecar.exists()
+
+    # Second turn reuses cached sidecar without invoking ffmpeg and sends identical base64.
+    with patch("saiverse.ffmpeg_runner.convert_audio_to_mp3", side_effect=AssertionError("must reuse cache")):
+        assert client.generate(msgs, tools=[]) == "ok"
+
+    assert len(requests) == 2
+    part_turn1 = requests[0][1]["messages"][1]["content"][1]
+    part_turn2 = requests[1][1]["messages"][1]["content"][1]
+    assert part_turn1["type"] == "input_audio"
+    assert part_turn1["input_audio"]["format"] == "mp3"
+    assert part_turn1 == part_turn2

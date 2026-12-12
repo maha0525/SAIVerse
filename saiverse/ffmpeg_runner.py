@@ -104,12 +104,36 @@ def probe_duration(path: Path) -> Optional[float]:
     return hours * 3600 + minutes * 60 + seconds
 
 
+def _audio_encode_args(output_path: Path) -> list[str]:
+    """出力拡張子に応じた音声エンコード引数を返す。"""
+    suffix = output_path.suffix.lower()
+    if suffix in {".ogg", ".oga", ".opus"}:
+        return [
+            "-c:a", "libopus",
+            "-b:a", "24k",
+            "-ac", "1",
+            "-ar", "16000",
+        ]
+    if suffix != ".mp3":
+        LOGGER.warning(
+            "normalize_audio: unexpected output extension %r for %s; encoding as MP3",
+            suffix, output_path,
+        )
+    return [
+        "-c:a", "libmp3lame",
+        "-b:a", "32k",
+        "-ac", "1",
+        "-ar", "16000",
+        "-f", "mp3",
+    ]
+
+
 def normalize_audio(input_path: Path, output_path: Path, *, max_duration: float = 300.0) -> Tuple[bool, str]:
-    """音声ファイルを opus 24kbps モノラル 16kHz ogg に正規化する。
+    """音声ファイルを正規化する (`.mp3` は libmp3lame 32kbps、`.ogg` は libopus 24kbps、いずれもモノラル 16kHz)。
 
     Args:
         input_path: 入力ファイル
-        output_path: 出力ファイル (.ogg 推奨)
+        output_path: 出力ファイル (`.mp3` 推奨。`.ogg` 指定時は OGG Opus で出力)
         max_duration: 上限秒数 (デフォルト 5 分)。超過時は失敗を返す
 
     Returns:
@@ -128,10 +152,7 @@ def normalize_audio(input_path: Path, output_path: Path, *, max_duration: float 
         "-y",  # overwrite output
         "-i", str(input_path),
         "-vn",  # no video stream
-        "-c:a", "libopus",
-        "-b:a", "24k",
-        "-ac", "1",  # mono
-        "-ar", "16000",  # 16kHz
+        *_audio_encode_args(output_path),
         str(output_path),
     ]
     returncode, _stdout, stderr = run_ffmpeg(args, timeout=180)
@@ -143,8 +164,36 @@ def normalize_audio(input_path: Path, output_path: Path, *, max_duration: float 
     return True, ""
 
 
+def convert_audio_to_mp3(input_path: Path, output_path: Path) -> Tuple[bool, str]:
+    """保存済み音声ファイル (レガシー OGG 等) を MP3 32kbps モノラル 16kHz へ変換する。
+
+    アップロード時の長さ上限チェックは行わず、既に保存済みの音声をそのまま変換する。
+    """
+    if not input_path.exists():
+        return False, f"input file does not exist: {input_path}"
+
+    args = [
+        "-y",
+        "-i", str(input_path),
+        "-vn",
+        "-c:a", "libmp3lame",
+        "-b:a", "32k",
+        "-ac", "1",
+        "-ar", "16000",
+        "-f", "mp3",
+        str(output_path),
+    ]
+    returncode, _stdout, stderr = run_ffmpeg(args, timeout=180)
+    if returncode != 0:
+        LOGGER.warning("convert_audio_to_mp3 failed (rc=%d): %s", returncode, stderr[-500:])
+        return False, f"ffmpeg returned {returncode}: {stderr.strip()[-200:]}"
+    if not output_path.exists() or output_path.stat().st_size == 0:
+        return False, "ffmpeg produced no output file"
+    return True, ""
+
+
 def normalize_video(input_path: Path, output_path: Path, *, max_duration: float = 90.0) -> Tuple[bool, str]:
-    """動画ファイルを 480p 1FPS + opus 24kbps モノラル 16kHz mp4 に正規化する。
+    """動画ファイルを 480p 1FPS + AAC 32kbps モノラル 16kHz mp4 に正規化する。
 
     Args:
         input_path: 入力ファイル
@@ -172,9 +221,9 @@ def normalize_video(input_path: Path, output_path: Path, *, max_duration: float 
         "-c:v", "libx264",
         "-crf", "28",
         "-preset", "fast",
-        # audio: opus 24kbps mono 16kHz
-        "-c:a", "libopus",
-        "-b:a", "24k",
+        # audio: AAC 32kbps mono 16kHz (standard MP4 audio track for Meta / Gemini / browsers)
+        "-c:a", "aac",
+        "-b:a", "32k",
         "-ac", "1",
         "-ar", "16000",
         # mp4 container with faststart for streaming
@@ -196,5 +245,6 @@ __all__ = [
     "run_ffmpeg",
     "probe_duration",
     "normalize_audio",
+    "convert_audio_to_mp3",
     "normalize_video",
 ]

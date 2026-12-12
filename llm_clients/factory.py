@@ -303,11 +303,20 @@ def get_llm_client(model: str, provider: str, context_length: int, config: Dict 
             llama_server_base = config.get("base_url", "http://127.0.0.1:8080/v1")
             get_server_manager().ensure_running(llama_server_base, config)
 
+        supports_audio = bool(config.get("supports_audio", False)) if isinstance(config, dict) else False
+        supports_video = bool(config.get("supports_video", False)) if isinstance(config, dict) else False
+
         logging.debug(
             "Creating OpenAI client for model '%s' with kwargs: %s",
             api_model, _loggable_kwargs(extra_kwargs),
         )
-        client = OpenAIClient(api_model, supports_images=supports_images, **extra_kwargs)
+        client = OpenAIClient(
+            api_model,
+            supports_images=supports_images,
+            supports_audio=supports_audio,
+            supports_video=supports_video,
+            **extra_kwargs,
+        )
         if llama_server_base is not None:
             # 毎リクエスト前に ensure_running を通す (idle 停止からの自動復帰)
             client.bind_llama_server(llama_server_base, config)

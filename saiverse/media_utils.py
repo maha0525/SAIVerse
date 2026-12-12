@@ -41,10 +41,69 @@ SUPPORTED_LLM_AUDIO_MIME = {
     "audio/wav", "audio/mp3", "audio/mpeg", "audio/aiff",
     "audio/aac", "audio/ogg", "audio/flac",
 }
+_AUDIO_EXT_TO_MIME = {
+    ".mp3": "audio/mpeg",
+    ".ogg": "audio/ogg",
+    ".oga": "audio/ogg",
+    ".opus": "audio/ogg",
+    ".wav": "audio/wav",
+    ".flac": "audio/flac",
+    ".aac": "audio/aac",
+    ".m4a": "audio/mp4",
+    ".aiff": "audio/aiff",
+    ".aif": "audio/aiff",
+    ".webm": "audio/webm",
+}
+_AUDIO_MIME_TO_EXT = {
+    "audio/mpeg": ".mp3",
+    "audio/mp3": ".mp3",
+    "audio/ogg": ".ogg",
+    "audio/opus": ".ogg",
+    "audio/wav": ".wav",
+    "audio/x-wav": ".wav",
+    "audio/flac": ".flac",
+    "audio/x-flac": ".flac",
+    "audio/aac": ".aac",
+    "audio/mp4": ".m4a",
+    "audio/m4a": ".m4a",
+    "audio/aiff": ".aiff",
+    "audio/x-aiff": ".aiff",
+    "audio/webm": ".webm",
+}
+_NON_OPENAI_AUDIO_SUFFIXES = frozenset({
+    ".ogg", ".oga", ".opus", ".flac", ".aac", ".m4a", ".aiff", ".aif", ".webm",
+})
+_AUDIO_CONVERT_LOCKS_GUARD = threading.Lock()
+_AUDIO_CONVERT_LOCKS: Dict[str, threading.Lock] = {}
 SUPPORTED_LLM_VIDEO_MIME = {
     "video/mp4", "video/mpeg", "video/quicktime", "video/avi",
     "video/x-flv", "video/mpg", "video/webm", "video/wmv", "video/3gpp",
 }
+
+
+def guess_audio_mime_type(path: Any, fallback: str = "audio/mpeg") -> str:
+    """Resolve an audio MIME type from the filename extension without trusting Windows registry quirks."""
+    suffix = Path(str(path)).suffix.lower() if path else ""
+    if suffix in _AUDIO_EXT_TO_MIME:
+        return _AUDIO_EXT_TO_MIME[suffix]
+    guessed = mimetypes.guess_type(str(path))[0] if path else None
+    if guessed and guessed.startswith("audio/"):
+        return guessed
+    return fallback
+
+
+def _base_mime_type(mime_type: Optional[str]) -> str:
+    """Return the lowercase type/subtype without trailing MIME parameters (e.g. '; codecs=opus')."""
+    return (mime_type or "").split(";", 1)[0].strip().lower()
+
+
+def audio_extension_for_mime(mime_type: Optional[str], fallback: str = ".mp3") -> str:
+    """Resolve a canonical audio filename extension from a MIME type."""
+    normalized = _base_mime_type(mime_type)
+    if normalized in _AUDIO_MIME_TO_EXT:
+        return _AUDIO_MIME_TO_EXT[normalized]
+    guessed = mimetypes.guess_extension(normalized) if normalized else None
+    return guessed or fallback
 SUMMARY_SUFFIX = ".summary.txt"
 # ユーザーがチャットに添付した文書の本文を、添付した時点で発言の
 # metadata["documents"] の各項目 (``text``) へ写すときの上限の文字数
@@ -945,7 +1004,12 @@ def _iter_typed_media(
             )
             continue
 
-        mime_type = item.get("mime_type") or mimetypes.guess_type(str(path))[0] or fallback_mime
+        mime_type = item.get("mime_type")
+        if not mime_type:
+            if type_key == "audio":
+                mime_type = guess_audio_mime_type(path, fallback=fallback_mime)
+            else:
+                mime_type = mimetypes.guess_type(str(path))[0] or fallback_mime
         results.append(
             {
                 "uri": uri or str(path),
@@ -1097,11 +1161,11 @@ def load_audio_bytes_for_llm(
 ) -> Tuple[Optional[bytes], Optional[str]]:
     """Return (bytes, effective_mime) for audio LLM consumption.
 
-    Audio files are expected to already be normalized (opus 24kbps mono 16kHz ogg).
-    No format conversion is performed here; if the declared mime is unsupported,
-    the raw bytes are returned with a warning.
+    Audio files are normalized on upload (MP3 32kbps mono 16kHz for new uploads,
+    or legacy OGG Opus 24kbps). No format conversion is performed here; if the
+    declared mime is unsupported, the raw bytes are returned with a warning.
     """
-    target_mime = (mime_type or "audio/ogg").lower()
+    target_mime = _base_mime_type(mime_type) or guess_audio_mime_type(path, fallback="audio/ogg")
     try:
         data = path.read_bytes()
     except OSError:
@@ -1114,15 +1178,208 @@ def load_audio_bytes_for_llm(
     return data, target_mime
 
 
+def _detect_audio_container(header: bytes) -> Optional[str]:
+    """Identify audio container from leading magic bytes when unambiguous."""
+    if len(header) >= 4 and header[:4] == b"OggS":
+        return "ogg"
+    if len(header) >= 4 and header[:4] == b"fLaC":
+        return "flac"
+    if len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WAVE":
+        return "wav"
+    if len(header) >= 12 and header[:4] == b"FORM" and header[8:12] in (b"AIFF", b"AIFC"):
+        return "aiff"
+    if len(header) >= 4 and header[:4] == b"\x1a\x45\xdf\xa3":
+        return "webm"
+    if len(header) >= 8 and header[4:8] == b"ftyp":
+        return "mp4"
+    if len(header) >= 3 and header[:3] == b"ID3":
+        return "mp3"
+    # AAC ADTS sync word: 12-bit 0xFFF with layer bits == 00.
+    if len(header) >= 2 and header[0] == 0xFF and (header[1] & 0xF6) == 0xF0:
+        return "aac"
+    # MPEG audio frame sync (excludes layer bits == 00 which matches AAC ADTS).
+    if len(header) >= 2 and header[0] == 0xFF and (header[1] & 0xE0) == 0xE0 and (header[1] & 0x06) != 0x00:
+        return "mp3"
+    return None
+
+
+def _get_audio_convert_lock(path: Path) -> threading.Lock:
+    key = _file_identity(path)
+    with _AUDIO_CONVERT_LOCKS_GUARD:
+        lock = _AUDIO_CONVERT_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _AUDIO_CONVERT_LOCKS[key] = lock
+        return lock
+
+
+_NON_DIRECT_AUDIO_CONTAINERS = frozenset({"ogg", "flac", "aiff", "webm", "mp4", "aac"})
+
+
+def _openai_direct_audio_format(path: Path, mime_type: str, header: bytes) -> Optional[str]:
+    """Return ``'mp3'`` or ``'wav'`` if *path* can be sent directly to OpenAI-compat ``input_audio``, else None."""
+    suffix = path.suffix.lower()
+    detected = _detect_audio_container(header)
+    mime_lower = _base_mime_type(mime_type)
+
+    if suffix in _NON_OPENAI_AUDIO_SUFFIXES:
+        return None
+    if suffix == ".mp3":
+        if detected in _NON_DIRECT_AUDIO_CONTAINERS:
+            return None
+        if detected == "wav":
+            return "wav"
+        return "mp3"
+    if suffix == ".wav":
+        if detected in _NON_DIRECT_AUDIO_CONTAINERS:
+            return None
+        if detected == "mp3":
+            return "mp3"
+        return "wav"
+
+    # Unknown or generic extension: prefer container magic over declared MIME.
+    if detected in ("mp3", "wav"):
+        return detected
+    if detected is not None:
+        return None
+    if mime_lower in ("audio/mpeg", "audio/mp3"):
+        return "mp3"
+    if mime_lower in ("audio/wav", "audio/x-wav"):
+        return "wav"
+    return None
+
+
+def openai_audio_cache_path(path: Path) -> Path:
+    """Sidecar path for an on-demand MP3 conversion of a non-MP3/WAV audio file (e.g. ``foo.ogg.mp3``)."""
+    return path.with_name(f"{path.name}.mp3")
+
+
+def load_audio_for_openai_compat(
+    path: Path, mime_type: str = "",
+) -> Tuple[Optional[bytes], Optional[str]]:
+    """Return ``(bytes, format)`` with ``format`` in ``{'mp3', 'wav'}`` for OpenAI-compat ``input_audio``.
+
+    MP3 and WAV files are read directly without touching disk. Other formats
+    (such as legacy ``.ogg`` recordings) are transcoded once via bundled ffmpeg
+    to a persistent sidecar file ``<path.name>.mp3`` using an atomic replace so
+    repeated turns send identical bytes and preserve prompt prefix caching.
+    """
+    import tempfile
+
+    try:
+        with path.open("rb") as stream:
+            header = stream.read(16)
+    except OSError:
+        LOGGER.warning("Failed to read audio header for OpenAI-compat: %s", path)
+        return None, None
+
+    direct_fmt = _openai_direct_audio_format(path, mime_type, header)
+    if direct_fmt is not None:
+        try:
+            data = path.read_bytes()
+        except OSError:
+            LOGGER.warning("Failed to read audio bytes for OpenAI-compat: %s", path)
+            return None, None
+        if not data:
+            LOGGER.warning("Audio file is empty: %s", path)
+            return None, None
+        return data, direct_fmt
+
+    sidecar = openai_audio_cache_path(path)
+    lock = _get_audio_convert_lock(path)
+    with lock:
+        try:
+            source_st = path.stat()
+        except OSError:
+            LOGGER.warning("Audio file disappeared before conversion: %s", path)
+            return None, None
+
+        try:
+            if sidecar.exists():
+                sidecar_st = sidecar.stat()
+                if sidecar_st.st_size > 0 and sidecar_st.st_mtime_ns >= source_st.st_mtime_ns:
+                    return sidecar.read_bytes(), "mp3"
+        except OSError:
+            LOGGER.warning("Failed to read cached MP3 sidecar %s; regenerating", sidecar)
+
+        from .ffmpeg_runner import convert_audio_to_mp3, is_ffmpeg_available
+
+        if not is_ffmpeg_available():
+            LOGGER.warning(
+                "ffmpeg is unavailable; cannot convert %s to MP3 for OpenAI-compat audio input",
+                path,
+            )
+            return None, None
+
+        tmp_path: Optional[Path] = None
+        can_cache_beside = True
+        try:
+            with tempfile.NamedTemporaryFile(
+                prefix=f".{sidecar.name}.",
+                suffix=".tmp.mp3",
+                dir=str(sidecar.parent),
+                delete=False,
+            ) as tf:
+                tmp_path = Path(tf.name)
+        except OSError as exc:
+            can_cache_beside = False
+            LOGGER.warning(
+                "Cannot write MP3 cache beside %s (%s); converting in temporary directory",
+                path, exc,
+            )
+
+        if not can_cache_beside:
+            with tempfile.TemporaryDirectory() as tmp_dir:
+                fallback_out = Path(tmp_dir) / "converted.mp3"
+                ok, err = convert_audio_to_mp3(path, fallback_out)
+                if not ok:
+                    LOGGER.warning("Audio conversion to MP3 failed for %s: %s", path, err)
+                    return None, None
+                try:
+                    data = fallback_out.read_bytes()
+                except OSError:
+                    LOGGER.warning("Failed to read one-shot converted MP3 for %s", path)
+                    return None, None
+                return (data, "mp3") if data else (None, None)
+
+        assert tmp_path is not None
+        try:
+            ok, err = convert_audio_to_mp3(path, tmp_path)
+            if not ok:
+                LOGGER.warning("Audio conversion to MP3 failed for %s: %s", path, err)
+                return None, None
+            try:
+                data = tmp_path.read_bytes()
+            except OSError as exc:
+                LOGGER.warning("Failed to read converted MP3 temp file for %s: %s", path, exc)
+                return None, None
+            if not data:
+                LOGGER.warning("Converted MP3 was empty for %s", path)
+                return None, None
+            try:
+                os.replace(tmp_path, sidecar)
+                tmp_path = None
+            except OSError as exc:
+                LOGGER.warning("Failed to persist MP3 sidecar %s (%s); returning converted bytes", sidecar, exc)
+            return data, "mp3"
+        finally:
+            if tmp_path is not None:
+                try:
+                    if tmp_path.exists():
+                        tmp_path.unlink()
+                except OSError:
+                    pass
+
+
 def load_video_bytes_for_llm(
     path: Path, mime_type: str
 ) -> Tuple[Optional[bytes], Optional[str]]:
     """Return (bytes, effective_mime) for video LLM consumption.
 
-    Video files are expected to already be normalized (480p+1FPS+opus mp4).
+    Video files are expected to already be normalized (480p+1FPS mp4).
     No format conversion is performed here.
     """
-    target_mime = (mime_type or "video/mp4").lower()
+    target_mime = _base_mime_type(mime_type) or "video/mp4"
     try:
         data = path.read_bytes()
     except OSError:
@@ -1136,12 +1393,12 @@ def load_video_bytes_for_llm(
 
 
 def store_audio_bytes(
-    data: bytes, mime_type: str = "audio/ogg", *, source: str = "uploaded"
+    data: bytes, mime_type: str = "audio/mpeg", *, source: str = "uploaded"
 ) -> Tuple[Dict[str, str], Path]:
     """Store binary audio data and return metadata and path."""
     dest_dir = _ensure_audio_dir()
-    mime_type = (mime_type or "audio/ogg").lower()
-    ext = mimetypes.guess_extension(mime_type) or ".ogg"
+    mime_type = _base_mime_type(mime_type) or "audio/mpeg"
+    ext = audio_extension_for_mime(mime_type, fallback=".mp3")
     filename = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid4().hex}{ext}"
     dest_path = dest_dir / filename
     try:

@@ -238,11 +238,11 @@ API 全エンドポイントの一覧（自動生成）。すべて `/api` 配�
 | GET | `/api/media/documents/{filename}` | Serve an uploaded document. |
 | GET | `/api/media/images/{filename}` | Serve an uploaded image. |
 | POST | `/api/media/upload` | Upload an image file. Resizes to max 768px long edge for LLM optimization. |
-| POST | `/api/media/upload-audio` | Upload an audio file. Normalizes to opus 24kbps mono 16kHz ogg via ffmpeg. |
+| POST | `/api/media/upload-audio` | Upload an audio file. Normalizes to MP3 32kbps mono 16kHz via ffmpeg. |
 | POST | `/api/media/upload-document` | Upload a text document file. |
 | POST | `/api/media/upload-file` | Upload any file (image, audio, video, or document). Auto-detects type and returns |
 | POST | `/api/media/upload-hires` | Upload an image without LLM-oriented downscaling. |
-| POST | `/api/media/upload-video` | Upload a video file. Normalizes to 1FPS 480p + opus 24kbps mono 16kHz mp4 via ffmpeg. |
+| POST | `/api/media/upload-video` | Upload a video file. Normalizes to 1FPS 480p + AAC 32kbps mono 16kHz mp4 via ffmpeg. |
 | GET | `/api/media/video/{filename}` | Serve a normalized video file. |
 
 ## oauth

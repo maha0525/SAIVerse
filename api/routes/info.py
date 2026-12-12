@@ -649,7 +649,8 @@ def get_item_content(item_id: str, thumb: int = 0, manager = Depends(get_manager
 
     elif item_type == "audio":
         # Serve the audio file directly. ItemModal uses this URL as <audio src=...>.
-        return FileResponse(path, media_type="audio/ogg")
+        from saiverse.media_utils import guess_audio_mime_type
+        return FileResponse(path, media_type=guess_audio_mime_type(path))
 
     elif item_type == "video":
         # Serve the video file directly. ItemModal uses this URL as <video src=...>.
