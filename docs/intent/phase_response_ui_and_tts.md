@@ -148,7 +148,7 @@ OpenAI の Responses API（`openai_codex` および後続で正規移行する `
     - ワーカーが先へ進んだ後も別スレッドに残っている合成処理では、エンジンから制御が戻った時点で、接続を閉じる・子プロセスの残りの応答を読み捨てる、という後始末をして終了する。**同じエンジンを同時に二つの合成で使わない**ため、この後始末が終わるまで次の合成を始めない。依頼ごとに独立した接続を使うクラウドのエンジン（`concurrent_requests = True`）では、待たずに次を始める。
     - したがって最終回答の声が出るまでの時間は、クラウドのエンジンでは途中経過の合成に左右されない。モデルが一つしかないローカルの GPT-SoVITS / Irodori と外部 GPT-SoVITS サーバーでは、途中だった一文の合成が終わるまで待つ（途中経過の声はその前に止まっている）。
     - ストリーミング再生（`_play_streaming`）が打ち切られたときは、スピーカーと配信を閉じる処理（`_teardown_message_state`）を行ったうえで **`True` を返す**。一括合成でのやり直しはせず、「この吹き出しに音声は無い」という画面への知らせ（`notify_no_audio`）も出さない。
-    - 打ち切りのときの `_teardown_message_state` は、MP3 の配信を閉じて消し、PCM の配信は開いたまま、送り終えていない音だけを捨てる。StackChan は一つの `message_id` の音声を一度しか受け取り始めないので、PCM の配信を閉じると最終回答の声が届かない。最終回答の声が一度も流れないまま発話が終わったときは、その時点で PCM の配信を閉じる。
+    - 打ち切りのときの `_teardown_message_state` は、MP3 の配信を閉じて消し、PCM の配信は開いたまま、送り終えていない音だけを捨てる。StackChan は一つの `message_id` の音声を一度しか受け取り始めないので、PCM の配信を閉じると最終回答の声が届かない。PCM の配信は、一文の合成が失敗したときも閉じず、発話が終わったときに閉じる。StackChan アドオンが既に gateway へ送った途中経過の声（数秒ぶん）は取り消せず、鳴り終わってから切り替わる。
     - 打ち切りのたびに増える番号（`generation`）が最新かの確認と、`audio_ready` / `audio_completed` の送信は、番号を増やす側と同じロックの中で行う。古い声の知らせが、画面に声を止めさせる知らせ（`audio_preempt`）の後に出ないようにするため。
     - `_preempt_next_gen` は `_notify_stream_ready` と非ストリーミング `_notify_audio_ready` の**双方**で `job.generation >= preempt_gen` のとき消費して `data["preempt"] = True` を付与し、さらに全終端経路（`notify_no_audio`・`_finalize_message_state`・非ストリーミング完了・エラー終了）で確実にクリアしてリークを防ぐ。
     - 非ストリーミング経路でも `engine.synthesize()` 復帰後に `job.generation < current_gen` なら即破棄する。
