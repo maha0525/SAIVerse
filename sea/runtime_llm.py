@@ -3247,6 +3247,8 @@ async def _consume_pipeline_stream(
         if not _has_voiceable_content(voiceable):
             return
         if current_phase == "final_answer" and saw_commentary_tts and not preempted_to_final:
+            if not _final_answer_ready_to_preempt(fragment):
+                return
             _trigger_final_preempt()
         _dispatch_sub_speak(fragment)
         if current_phase == "commentary":

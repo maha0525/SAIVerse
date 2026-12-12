@@ -468,6 +468,76 @@ async def test_punctuated_unclosed_in_heart_in_final_answer_does_not_leak_or_pre
     assert "答えだよ。" in calls2[2].args[3]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "final_chunks",
+    [
+        ["……"],            # EOF residual ellipsis only
+        ["……。"],          # sentence boundary punctuation only
+        ["---\n", "***"],  # markdown symbols with boundary + EOF residual
+    ],
+)
+async def test_symbol_only_final_answer_does_not_preempt_commentary(final_chunks):
+    stream = [
+        {"type": "phase", "phase": "commentary"},
+        "調べてくるね。",
+        {"type": "phase", "phase": "final_answer"},
+        "\n",
+        *final_chunks,
+    ]
+    runtime = MagicMock()
+    runtime._effective_building_id.return_value = "b1"
+    await _consume_pipeline_stream(
+        iter(stream),
+        runtime=runtime,
+        persona=SimpleNamespace(persona_id="p1"),
+        building_id="b1",
+        node_def=SimpleNamespace(id="llm"),
+        state={"_pulse_id": "pulse-1"},
+        pipeline_msg_id="msg-1",
+        sub_seq_start=0,
+        cancellation_token=None,
+        event_callback=None,
+        emit_building_id="b1",
+    )
+    calls = runtime._emit_sub_speak.call_args_list
+    assert len(calls) == 1
+    assert calls[0].args[3] == "調べてくるね。"
+    assert all(not c.kwargs.get("reset_stream") for c in calls)
+
+
+@pytest.mark.asyncio
+async def test_symbol_prefix_then_voiceable_final_answer_preempts_once_on_body():
+    stream = [
+        {"type": "phase", "phase": "commentary"},
+        "調べてくるね。",
+        {"type": "phase", "phase": "final_answer"},
+        "\n",
+        "……。\n",
+        "見つかったよ。",
+    ]
+    runtime = MagicMock()
+    runtime._effective_building_id.return_value = "b1"
+    await _consume_pipeline_stream(
+        iter(stream),
+        runtime=runtime,
+        persona=SimpleNamespace(persona_id="p1"),
+        building_id="b1",
+        node_def=SimpleNamespace(id="llm"),
+        state={"_pulse_id": "pulse-1"},
+        pipeline_msg_id="msg-1",
+        sub_seq_start=0,
+        cancellation_token=None,
+        event_callback=None,
+        emit_building_id="b1",
+    )
+    calls = runtime._emit_sub_speak.call_args_list
+    assert len(calls) == 3
+    assert calls[0].args[3] == "調べてくるね。"
+    assert calls[1].kwargs.get("reset_stream") is True
+    assert calls[2].args[3] == "見つかったよ。"
+
+
 # ---------------------------------------------------------------------------
 # 4. RuntimeEmitters: emit_sub_speak reset_stream & non-streaming voice filter
 # ---------------------------------------------------------------------------
