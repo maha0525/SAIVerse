@@ -60,8 +60,18 @@ import { useActiveClientTab } from '@/hooks/useActiveClientTab';
 import { useClientActions } from '@/hooks/useClientActions';
 import { ActiveClientIndicator } from '@/components/ActiveClientIndicator';
 import AddonBubbleButtons, { BubbleButtonDef } from '@/components/AddonBubbleButtons';
+import PhaseWorkDetails from '@/components/PhaseWorkDetails';
 import SystemAlertBanner from '@/components/SystemAlertBanner';
 import HistoryContinuation from '@/components/HistoryContinuation';
+import {
+    appendStreamingPhaseChunk,
+    coerceOutputPhases,
+    computePulseChainFlags,
+    normalizePhaseKind,
+    OutputPhaseEntry,
+    selectRoomViewCaptionText,
+    splitDisplayPhases,
+} from '@/lib/messagePhases';
 
 // Allow className on HTML elements used by thinking blocks (<details>, <div>, <summary>)
 const sanitizeSchema = {
@@ -172,6 +182,8 @@ interface Message {
     avatar?: string;
     sender?: string;
     persona_id?: string; // assistant メッセージで発話ペルソナを識別 (アドオン bubble button context 等で使用)
+    pulse_id?: string; // 同一 Pulse の連続 Beat 視覚グルーピング用
+    output_phases?: OutputPhaseEntry[]; // Phase 分け応答 (commentary / final_answer)
     images?: MessageImage[];
     audios?: MessageImage[];   // 音声添付。MessageImage と同じ {url, mime_type} 形式を流用
     videos?: MessageImage[];   // 動画添付
@@ -229,7 +241,11 @@ interface Message {
     // Streaming state
     _streaming?: boolean;
     _streamingThinking?: string;
+    _streamingPhases?: OutputPhaseEntry[];
     _activities?: ActivityEntry[];
+    // Stable React key for live-streamed bubbles so assigning DB `id` later
+    // via `speak_persisted` / `syncAfterResponse` never unmounts/remounts the card.
+    _clientKey?: string;
     // Pulse identifier — groups say + activity events from the same pulse together
     _pulse_id?: string;
     // 生成中の吹き出しを作ったペルソナ。sender は表示名なので同名のペルソナを
@@ -237,6 +253,12 @@ interface Message {
     // 吹き出しだけ」を消すための同定に使う
     // (docs/issues/pulse_beats_merge_into_single_record.md)。
     _persona_id?: string;
+}
+
+let _clientBubbleSeq = 0;
+function nextClientBubbleKey(): string {
+    _clientBubbleSeq += 1;
+    return `stream-${_clientBubbleSeq}`;
 }
 
 interface ActivityEntry {
@@ -398,7 +420,7 @@ export default function Home() {
 
     // アドオンSSEイベント購読：audio_ready など非同期完了イベントを受信してメタデータを更新
     useAddonEvents(useCallback((event) => {
-        if (event.message_id && event.data) {
+        if (event.message_id && event.data && event.event !== 'audio_preempt') {
             updateAddonMetadata((prev) => ({
                 ...prev,
                 [event.message_id!]: {
@@ -769,11 +791,17 @@ export default function Home() {
     // 使わない。発話が続いている間 (終わった後の待ちの間を含む) だけ出す。
     const roomViewCaptionContent = useMemo(() => {
         if (!showRoomOverlay || !roomViewSwitch.utteranceActive) return undefined;
-        if (streamingSpeech) return streamingSpeech.content;
-        if (audioSpeech?.content) return audioSpeech.content;
+        if (streamingSpeech) return selectRoomViewCaptionText(streamingSpeech);
+        if (audioSpeech) {
+            const caption = selectRoomViewCaptionText(audioSpeech);
+            if (caption) return caption;
+        }
         for (let i = messages.length - 1; i >= 0; i--) {
             const m = messages[i];
-            if (m.role === 'assistant' && !m.isError && m.content) return m.content;
+            if (m.role === 'assistant' && !m.isError && m.content) {
+                const caption = selectRoomViewCaptionText(m);
+                if (caption) return caption;
+            }
         }
         return undefined;
     }, [showRoomOverlay, roomViewSwitch.utteranceActive, streamingSpeech, audioSpeech, messages]);
@@ -1236,12 +1264,18 @@ export default function Home() {
                             && typeof entry.msg.interrupted === 'boolean'
                             ? { interrupted: entry.msg.interrupted }
                             : {};
+                        const syncedPhases = coerceOutputPhases(entry.msg.output_phases);
+                        const syncedPulseId = entry.msg.pulse_id || local.pulse_id || local._pulse_id;
                         result[i] = {
                             ...local,
                             ...serverInterrupted,
                             id: entry.msg.id,
+                            content: (!local._streaming && entry.msg.content) ? entry.msg.content : local.content,
                             avatar: entry.msg.avatar || local.avatar,
                             sender: entry.msg.sender || local.sender,
+                            ...(syncedPulseId && { pulse_id: syncedPulseId }),
+                            output_phases: syncedPhases ?? local.output_phases,
+                            ...(!local._streaming && { _streamingPhases: undefined }),
                             images: entry.msg.images || local.images,
                             audios: entry.msg.audios || local.audios,
                             videos: entry.msg.videos || local.videos,
@@ -2616,10 +2650,11 @@ export default function Home() {
                                 const actAvatarUrl = event.persona_avatar || (event.persona_id ? `/api/chat/persona/${event.persona_id}/avatar` : undefined);
                                 return [...prev, {
                                     role: 'assistant' as const, content: '', _streaming: true,
+                                    _clientKey: nextClientBubbleKey(),
                                     sender: event.persona_name || undefined,
                                     avatar: actAvatarUrl,
                                     _activities: [entry], timestamp: new Date().toISOString(),
-                                    ...(evtPulseId && { _pulse_id: evtPulseId }),
+                                    ...(evtPulseId && { pulse_id: evtPulseId, _pulse_id: evtPulseId }),
                                     ...(evtPersonaId && { _persona_id: evtPersonaId }),
                                 }];
                             });
@@ -2633,6 +2668,7 @@ export default function Home() {
                             const recallBody = rawContent.trim();
                             if (recallBody) {
                                 const arAvatarUrl = event.persona_avatar || (event.persona_id ? `/api/chat/persona/${event.persona_id}/avatar` : undefined);
+                                const arPulseId: string | undefined = event.pulse_id || undefined;
                                 setMessages(prev => {
                                     // 別の部屋の Beat の想起 — この部屋の吹き出しには触らない
                                     if (isOtherBuildingEvent) return prev;
@@ -2650,14 +2686,17 @@ export default function Home() {
                                         return [...prev.slice(0, -1), {
                                             ...last,
                                             auto_recall: recallBody,
+                                            ...(arPulseId && !last._pulse_id && { pulse_id: arPulseId, _pulse_id: arPulseId }),
                                             ...(evtPersonaId && !last._persona_id && { _persona_id: evtPersonaId }),
                                         }];
                                     }
                                     return [...prev, {
                                         role: 'assistant' as const, content: '', _streaming: true,
+                                        _clientKey: nextClientBubbleKey(),
                                         sender: event.persona_name || undefined,
                                         avatar: arAvatarUrl,
                                         auto_recall: recallBody, timestamp: new Date().toISOString(),
+                                        ...(arPulseId && { pulse_id: arPulseId, _pulse_id: arPulseId }),
                                         ...(evtPersonaId && { _persona_id: evtPersonaId }),
                                     }];
                                 });
@@ -2689,7 +2728,7 @@ export default function Home() {
                                     return [...prev.slice(0, -1), {
                                         ...last,
                                         _streamingThinking: (last._streamingThinking || '') + event.content,
-                                        ...(evtPulseId && !last._pulse_id && { _pulse_id: evtPulseId }),
+                                        ...(evtPulseId && !last._pulse_id && { pulse_id: evtPulseId, _pulse_id: evtPulseId }),
                                         ...(evtPersonaId && !last._persona_id && { _persona_id: evtPersonaId }),
                                     }];
                                 } else {
@@ -2700,8 +2739,9 @@ export default function Home() {
                                         avatar: avatarUrl,
                                         timestamp: new Date().toISOString(),
                                         _streaming: true,
+                                        _clientKey: nextClientBubbleKey(),
                                         _streamingThinking: event.content,
-                                        ...(evtPulseId && { _pulse_id: evtPulseId }),
+                                        ...(evtPulseId && { pulse_id: evtPulseId, _pulse_id: evtPulseId }),
                                         ...(evtPersonaId && { _persona_id: evtPersonaId }),
                                     }];
                                 }
@@ -2712,19 +2752,29 @@ export default function Home() {
                             // Streaming: append chunk to last message or create new one
                             const avatarUrl = event.persona_avatar || (event.persona_id ? `/api/chat/persona/${event.persona_id}/avatar` : undefined);
                             const evtPulseId: string | undefined = event.pulse_id || undefined;
+                            const evtPhase = normalizePhaseKind(event.phase);
                             setMessages(prev => {
                                 // 別の部屋で進んでいる Beat の本文は、この部屋には出さない
                                 // (replied の簿記は上で済ませてある)
                                 if (isOtherBuildingEvent) return prev;
                                 const last = prev[prev.length - 1];
                                 if (last && last.role === 'assistant' && last._streaming) {
+                                    const nextPhases =
+                                        evtPhase !== null || last._streamingPhases
+                                            ? appendStreamingPhaseChunk(last._streamingPhases, event.content, evtPhase)
+                                            : undefined;
                                     return [...prev.slice(0, -1), {
                                         ...last,
                                         content: last.content + event.content,
-                                        ...(evtPulseId && !last._pulse_id && { _pulse_id: evtPulseId }),
+                                        ...(nextPhases && { _streamingPhases: nextPhases }),
+                                        ...(evtPulseId && !last._pulse_id && { pulse_id: evtPulseId, _pulse_id: evtPulseId }),
                                         ...(evtPersonaId && !last._persona_id && { _persona_id: evtPersonaId }),
                                     }];
                                 } else {
+                                    const initialPhases =
+                                        evtPhase !== null
+                                            ? appendStreamingPhaseChunk(undefined, event.content, evtPhase)
+                                            : undefined;
                                     return [...prev, {
                                         role: 'assistant',
                                         content: event.content,
@@ -2732,7 +2782,9 @@ export default function Home() {
                                         avatar: avatarUrl,
                                         timestamp: new Date().toISOString(),
                                         _streaming: true,
-                                        ...(evtPulseId && { _pulse_id: evtPulseId }),
+                                        _clientKey: nextClientBubbleKey(),
+                                        ...(initialPhases && { _streamingPhases: initialPhases }),
+                                        ...(evtPulseId && { pulse_id: evtPulseId, _pulse_id: evtPulseId }),
                                         ...(evtPersonaId && { _persona_id: evtPersonaId }),
                                     }];
                                 }
@@ -2804,18 +2856,25 @@ export default function Home() {
                                 pendingReflexNoticeRef.current.delete(scRfKey);
                                 scReflexFallback = true;
                             }
-                            // Mark streaming message as complete, finalize reasoning, activities, and images
+                            const scOutputPhases = coerceOutputPhases(event.output_phases ?? scMeta?.output_phases);
+                            const scPulseId: string | undefined = event.pulse_id || undefined;
+                            const scContent: string | undefined =
+                                typeof event.content === 'string' && event.content ? event.content : undefined;
+                            // Mark streaming message as complete, finalize reasoning, activities, phases, and images
                             setMessages(prev => {
                                 // 別の部屋の Beat の確定で、この部屋の下書きの
                                 // 吹き出しを確定させない
                                 if (isOtherBuildingEvent) return prev;
                                 const last = prev[prev.length - 1];
                                 if (last && last._streaming) {
-                                    const { _streaming, _streamingThinking, _activities, ...rest } = last;
+                                    const { _streaming, _streamingThinking, _streamingPhases, _activities, ...rest } = last;
                                     const reasoning = event.reasoning || _streamingThinking || undefined;
                                     return [...prev.slice(0, -1), {
                                         ...rest,
+                                        ...(scContent && { content: scContent }),
                                         reasoning,
+                                        ...(scOutputPhases && { output_phases: scOutputPhases }),
+                                        ...(scPulseId && { pulse_id: scPulseId, _pulse_id: scPulseId }),
                                         ...((_activities && _activities.length > 0) && { activity_trace: _activities }),
                                         ...(streamCompleteImages && { images: streamCompleteImages }),
                                         // 注記は同じ話者の吹き出しにだけ貼る。同室で二人が
@@ -2915,6 +2974,7 @@ export default function Home() {
                             const sayReasoning = event.reasoning || undefined;
                             const sayActivityTrace = event.activity_trace || undefined;
                             const sayPulseId: string | undefined = event.pulse_id || undefined;
+                            const sayOutputPhases = coerceOutputPhases(event.output_phases ?? sayMeta?.output_phases);
                             // 「ふと浮かんだ記憶」は、その Beat の記録に載って届く。
                             // ライブの auto_recall イベントで貼った内容があっても、
                             // Beat の切れ目の streaming_discard が吹き出しごと捨てる
@@ -2952,14 +3012,17 @@ export default function Home() {
                                         ...(sayReasoning && { reasoning: sayReasoning }),
                                         ...(sayActivityTrace && { activity_trace: sayActivityTrace }),
                                         ...(sayAutoRecall && { auto_recall: sayAutoRecall }),
+                                        ...(sayOutputPhases && { output_phases: sayOutputPhases }),
+                                        _streamingPhases: undefined,
                                         ...(sayReflexFallback && { _reflexFallback: true }),
-                                        ...(sayPulseId && { _pulse_id: sayPulseId }),
+                                        ...(sayPulseId && { pulse_id: sayPulseId, _pulse_id: sayPulseId }),
                                         ...(evtPersonaId && { persona_id: evtPersonaId }),
                                     }];
                                 }
                                 return [...prev, {
                                     role: 'assistant',
                                     id: event.message_id || undefined,
+                                    _clientKey: nextClientBubbleKey(),
                                     content: event.content,
                                     sender: event.persona_name || 'Assistant',
                                     avatar: avatarUrl,
@@ -2969,8 +3032,9 @@ export default function Home() {
                                     ...(sayReasoning && { reasoning: sayReasoning }),
                                     ...(sayActivityTrace && { activity_trace: sayActivityTrace }),
                                     ...(sayAutoRecall && { auto_recall: sayAutoRecall }),
+                                    ...(sayOutputPhases && { output_phases: sayOutputPhases }),
                                     ...(sayReflexFallback && { _reflexFallback: true }),
-                                    ...(sayPulseId && { _pulse_id: sayPulseId }),
+                                    ...(sayPulseId && { pulse_id: sayPulseId, _pulse_id: sayPulseId }),
                                     // 誰の発言かを吹き出し自身に持たせる。連続する
                                     // Beat の吹き出しで顔と名前を省く判定 (下の
                                     // messages.map) と、アドオンのボタンが使う。
@@ -3188,7 +3252,7 @@ export default function Home() {
                                     if (!last.content) {
                                         return prev.slice(0, -1);
                                     }
-                                    const { _streaming, _streamingThinking, _activities, ...rest } = last;
+                                    const { _streaming, _streamingThinking, _streamingPhases, _activities, ...rest } = last;
                                     return [...prev.slice(0, -1), {
                                         ...rest,
                                         ...((_streamingThinking) && { reasoning: _streamingThinking }),
@@ -4219,16 +4283,24 @@ export default function Home() {
                             )}
                         </div>
                     )}
-                    {messages.map((msg, idx) => {
-                        // Keep all records/IDs for pagination and polling; only suppress this render.
-                        if (!shouldShowMovementMessage(msg, movementNoticeSettings, currentBuildingId)) return null;
+                    {(() => {
+                        // Filter at the render boundary once, then compute same-Pulse
+                        // chaining over the visible sequence so hidden movement notices
+                        // do not break a same-Pulse multi-Beat chain.
+                        const visibleEntries = messages.map((msg, idx) => {
+                            // Keep all records/IDs for pagination and polling; only suppress this render.
+                            if (!shouldShowMovementMessage(msg, movementNoticeSettings, currentBuildingId)) return null;
+                            return { msg, idx };
+                        }).filter((entry): entry is { msg: Message; idx: number } => entry !== null);
+                        const pulseChains = computePulseChainFlags(visibleEntries.map((entry) => entry.msg));
+                        return visibleEntries.map(({ msg, idx }, vIdx) => {
                         // System notices (world events / warnings / info) are NOT AI utterances:
                         // render them author-less and compact, distinct from user/assistant bubbles.
                         // Errors stay as assistant cards (role 'assistant', has retry/detail affordances).
                         const isSystemNotice = (msg.role === 'host' || msg.role === 'system') && !msg.isError;
                         if (isSystemNotice) {
                             return (
-                                <div key={msg.id || idx} className={styles.systemNotice}>
+                                <div key={msg._clientKey || msg.id || idx} className={styles.systemNotice}>
                                     {msg.isWarning ? (
                                         <div className={`${styles.systemNoticeInner} ${styles.systemNoticeWarning}`}>
                                             <span className={styles.systemNoticeIcon}>⚠️</span>
@@ -4278,20 +4350,29 @@ export default function Home() {
                                 </div>
                             );
                         }
-                        // 同じペルソナの吹き出しが続く間は、2 個目以降で顔と名前を省く。
-                        // Pulse が Beat ごとの吹き出しに割れるようになって、一人の
-                        // ひと続きの発言に顔と名前が何度も並ぶようになった
-                        // (docs/issues/pulse_beats_merge_into_single_record.md 実機 1)。
-                        // 間に別の話者・システム通知・ユーザーの発言・エラーが挟まると
-                        // 同定が一致しないので、自然に仕切り直して顔と名前が戻る。
-                        // どちらかの持ち主が分からない吹き出しでは省略しない。
-                        const speakerId = bubbleSpeakerId(msg);
-                        const continuesSamePersona = !!speakerId
-                            && speakerId === bubbleSpeakerId(idx > 0 ? messages[idx - 1] : undefined);
+                        // 同じペルソナかつ同じ非空 pulse_id の連続 Beat だけを連結表示し、
+                        // 2 個目以降の顔と名前を省く。別 pulse_id や旧 DB 行 (pulse_id 欠損) は
+                        // 独立した別ターンの発言として通常どおり顔と名前・間隔を保つ
+                        // (docs/intent/phase_response_ui_and_tts.md)。
+                        const chain = pulseChains[vIdx];
+                        const continuesSamePulse = chain.samePulseAsPrev;
+                        const pulseChainClass = chain.inPulseChain
+                            ? `${styles.pulseChainItem} ${
+                                !chain.samePulseAsPrev && chain.samePulseAsNext
+                                    ? styles.pulseChainFirst
+                                    : chain.samePulseAsPrev && chain.samePulseAsNext
+                                        ? styles.pulseChainMiddle
+                                        : styles.pulseChainLast
+                            }`
+                            : '';
+                        const activePhases = msg._streaming
+                            ? (msg._streamingPhases ?? msg.output_phases)
+                            : msg.output_phases;
+                        const phaseSplit = splitDisplayPhases(activePhases, msg.content, !!msg._streaming);
                         return (
-                        <div key={msg.id || idx} className={`${styles.message} ${styles[msg.role]} ${continuesSamePersona ? styles.continuedBubble : ''}`}>
+                        <div key={msg._clientKey || msg.id || idx} className={`${styles.message} ${styles[msg.role]} ${continuesSamePulse ? styles.continuedBubble : ''} ${pulseChainClass}`}>
                             <div className={`${styles.card} ${msg.isError ? styles.errorCard : ''} ${msg.isError && msg.errorCode ? styles[`error_${msg.errorCode}`] : ''}`}>
-                                {!continuesSamePersona && (
+                                {!continuesSamePulse && (
                                     <div className={styles.cardHeader}>
                                         <img
                                             src={msg.avatar || (msg.role === 'user' ? (userIdentity.avatar || '/api/static/builtin_icons/user.png') : '/api/static/builtin_icons/host.png')}
@@ -4421,6 +4502,42 @@ export default function Home() {
                                                 </details>
                                             )}
                                         </div>
+                                    ) : phaseSplit.showWorkBlock ? (
+                                        <>
+                                            {msg._reflexFallback && (
+                                                <div className={styles.reflexNotice}>
+                                                    <span className={styles.reflexNoticeIcon}>
+                                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>
+                                                    </span>
+                                                    <span data-i18n="app.page.text094">{uiText("app.page.text094")}</span>
+                                                </div>
+                                            )}
+                                            {msg.auto_recall && (
+                                                <details className={styles.recallBlock}>
+                                                    <summary className={styles.recallSummary}>
+                                                        <span className={styles.recallIcon}>
+                                                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M9.5 2A2.5 2.5 0 0 1 12 4.5v15a2.5 2.5 0 0 1-4.96.44 2.5 2.5 0 0 1-2.96-3.08 3 3 0 0 1-.34-5.58 2.5 2.5 0 0 1 1.32-4.24 2.5 2.5 0 0 1 1.98-3A2.5 2.5 0 0 1 9.5 2Z"/><path d="M14.5 2A2.5 2.5 0 0 0 12 4.5v15a2.5 2.5 0 0 0 4.96.44 2.5 2.5 0 0 0 2.96-3.08 3 3 0 0 0 .34-5.58 2.5 2.5 0 0 0-1.32-4.24 2.5 2.5 0 0 0-1.98-3A2.5 2.5 0 0 0 14.5 2Z"/></svg>
+                                                        </span>
+                                                        <span data-i18n="app.page.text067">{uiText("app.page.text067")}</span>
+                                                    </summary>
+                                                    <div className={styles.recallContent}>
+                                                        {msg.auto_recall}
+                                                    </div>
+                                                </details>
+                                            )}
+                                            <PhaseWorkDetails
+                                                isLive={phaseSplit.isCommentaryLive}
+                                                commentaryEntries={phaseSplit.commentaryEntries}
+                                                reasoning={msg.reasoning || msg._streamingThinking}
+                                                activities={msg.activity_trace || msg._activities}
+                                                renderMarkdown={(text) => (
+                                                    <MessageMarkdown content={text} components={markdownComponents} />
+                                                )}
+                                            />
+                                            {phaseSplit.hasVisibleFinal && (
+                                                <MessageMarkdown content={phaseSplit.visibleMainText} components={markdownComponents} />
+                                            )}
+                                        </>
                                     ) : (
                                         <>
                                             {(msg.activity_trace || msg._activities) && (() => {
@@ -4541,7 +4658,7 @@ export default function Home() {
                                 <div className={`${styles.cardActions} ${(msg.interrupted || msg.needsRetry) ? styles.cardActionsPinned : ''}`}>
                                     <button
                                         className={`${styles.actionBtn} ${copiedMessageId === (msg.id || `msg-${idx}`) ? styles.copied : ''}`}
-                                        onClick={() => handleCopyMessage(msg.id || `msg-${idx}`, msg.content)}
+                                        onClick={() => handleCopyMessage(msg.id || `msg-${idx}`, phaseSplit.visibleMainText)}
                                         title={uiText("app.page.label035")}
                                     >
                                         {copiedMessageId === (msg.id || `msg-${idx}`) ? <Check size={14} /> : <Copy size={14} />}
@@ -4591,7 +4708,7 @@ export default function Home() {
                                     {msg.role === 'assistant' && addonBubbleButtons.length > 0 && (
                                         <AddonBubbleButtons
                                             messageId={msg.id || `msg-${idx}`}
-                                            messageText={msg.content}
+                                            messageText={phaseSplit.visibleMainText}
                                             personaId={msg.persona_id}
                                             addonMetadata={addonMetadata[msg.id || `msg-${idx}`] ?? {}}
                                             buttons={addonBubbleButtons}
@@ -4601,7 +4718,8 @@ export default function Home() {
                             </div>
                         </div>
                         );
-                    })}
+                    });
+                    })()}
                     {loadingStatus && (
                         <div className={styles.loading} role="status" aria-label={loadingStatus}>
                             <span className={styles.loadingSpinner} aria-hidden="true" />

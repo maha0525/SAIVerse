@@ -9,16 +9,21 @@ import os
 import re
 import tokenize
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from llm_clients.base import usage_event_time
 from llm_clients.exceptions import EmptyResponseError, LLMError, ModelUnavailableError
 from llm_clients.output_phases import (
     OUTPUT_PHASES_METADATA_KEY,
+    align_display_output_phases_to_spell_round,
     align_output_phases_to_spell_round,
     coerce_output_phases,
+    normalize_phase,
     output_phases_for_text,
+    prepare_display_output_phases,
+    slice_display_output_phases_prefix,
+    strip_display_output_phases_prefix,
 )
 from sai_memory.memory.storage import (
     SYSTEM_NOTICE_KEY,
@@ -1041,6 +1046,7 @@ def _build_say_metadata(
     llm_usage_metadata: Optional[Dict[str, Any]] = None,
     reasoning_text: str = "",
     reasoning_details: Any = None,
+    output_phases: Any = None,
     include_total: bool = True,
 ) -> Dict[str, Any]:
     """Building 履歴に載せる message metadata を組み立てる。
@@ -1065,6 +1071,8 @@ def _build_say_metadata(
         msg_metadata["reasoning"] = reasoning_text
     if reasoning_details is not None:
         msg_metadata["reasoning_details"] = reasoning_details
+    if output_phases:
+        msg_metadata[OUTPUT_PHASES_METADATA_KEY] = output_phases
     activity_trace = state.get("_activity_trace")
     if activity_trace:
         msg_metadata["activity_trace"] = list(activity_trace)
@@ -1181,14 +1189,21 @@ def _emit_beat_segments(
     入る。成功したセグメントに ``saved_message_id`` も残すので、呼び出し元は
     締めの本文を補填するとき、いずれかの成功ではなく締め自身の保存を確認する。
     """
-    prepared: List[Tuple[str, "BeatSegment"]] = []
+    prepared: List[Tuple[str, "BeatSegment", Optional[List[Dict[str, Any]]]]] = []
     for idx, segment in enumerate(segments):
         seg_text = segment.text
+        seg_phases = segment.display_output_phases
         if idx == 0 and strip_prefix and seg_text.startswith(strip_prefix):
             seg_text = seg_text[len(strip_prefix):].lstrip("\n")
+            if seg_phases and seg_text.strip():
+                seg_phases = strip_display_output_phases_prefix(
+                    seg_phases, strip_prefix, seg_text, wrap_spells=True,
+                )
+            else:
+                seg_phases = None
         if not seg_text.strip():
             continue
-        prepared.append((seg_text, segment))
+        prepared.append((seg_text, segment, seg_phases))
     if not prepared:
         # 1 件も書かない回でも、締めのメタデータの組み立ては 1 回走らせる。
         # ``_build_say_metadata`` は state から自動想起の本文 (`_auto_recall_text`)
@@ -1198,10 +1213,15 @@ def _emit_beat_segments(
         return False
 
     wrote = False
-    for idx, (seg_text, segment) in enumerate(prepared):
+    for idx, (seg_text, segment, seg_phases) in enumerate(prepared):
         is_final = idx == len(prepared) - 1
         if is_final:
-            metadata = final_metadata_factory(segment)
+            factory_seg = (
+                segment
+                if seg_phases is segment.display_output_phases
+                else replace(segment, display_output_phases=seg_phases)
+            )
+            metadata = final_metadata_factory(factory_seg)
         else:
             metadata = {"tags": ["conversation"]}
             if segment.llm_usage:
@@ -1211,6 +1231,8 @@ def _emit_beat_segments(
                 metadata["reasoning"] = segment.reasoning_text
             if segment.reasoning_details is not None:
                 metadata["reasoning_details"] = segment.reasoning_details
+            if seg_phases:
+                metadata[OUTPUT_PHASES_METADATA_KEY] = seg_phases
             # 想起は Beat 1 の生成前に起きた出来事なので、最初に書かれる Beat の
             # 記録に載せる (実機 4)。pop なので 2 件目以降と締めの
             # ``_build_say_metadata`` は対象なし (no-op) になる。締めしか無い回 (= 単一 Beat)
@@ -1249,6 +1271,8 @@ def _emit_beat_segments(
                 say_event["message_id"] = str(bmsg["message_id"])
             if metadata:
                 say_event["metadata"] = metadata
+                if metadata.get(OUTPUT_PHASES_METADATA_KEY):
+                    say_event["output_phases"] = metadata[OUTPUT_PHASES_METADATA_KEY]
             if is_final:
                 if final_say_extra:
                     say_event.update(final_say_extra)
@@ -1872,6 +1896,11 @@ def _find_next_sentence_boundary(
     同じ理由で ``{`` から ``}`` の間でも区切らない。仮想身体アドオンの全身
     エモート記法 ``{"body_emote": "wave"}`` は ``:`` や ``,`` を含み、分断されると
     voice-tts が記法と気づけずに読み上げる。
+
+    同様に ``<in_heart>...</in_heart>`` の内側（および未閉鎖の ``<in_heart>`` /
+    末尾の部分タグ ``<in_h...``）でも区切らない — 心内文の句読点で途中で切り出すと
+    ``strip_in_heart`` が効かず TTS に心内文が漏れ出し、``final_answer`` 冒頭の
+    ``<in_heart>`` で不要な打ち切りも起きるため。
     """
     if start >= len(buffer):
         return -1
@@ -1880,32 +1909,48 @@ def _find_next_sentence_boundary(
         if use_soft else _SENTENCE_BOUNDARY_CHARS
     )
     buf_len = len(buffer)
+    buf_lower = buffer.lower()
     in_bracket = False
     in_md_link_url = False
     in_brace = False
-    for i in range(start, buf_len):
+    i = start
+    while i < buf_len:
         ch = buffer[i]
         if in_md_link_url:
             if ch == ')':
                 in_md_link_url = False
+            i += 1
             continue
         if in_brace:
             if ch == '}':
                 in_brace = False
+            i += 1
             continue
+        if ch == '<':
+            if buf_lower.startswith("<in_heart>", i):
+                close = buf_lower.find("</in_heart>", i + 10)
+                if close < 0:
+                    return -1
+                i = close + 11
+                continue
+            if buf_len - i < 10 and "<in_heart>".startswith(buf_lower[i:]):
+                return -1
         if ch == '{':
             # 記法は短い。近くで閉じない ``{`` (コード片の途中など) は普通の
             # 文字として扱い、残りの発話の区切りを止めない。
             close = buffer.find('}', i + 1, i + 1 + _BRACE_SPAN_MAX)
             if close >= 0:
                 in_brace = True
+                i += 1
                 continue
             if buf_len - i <= _BRACE_SPAN_MAX:
                 # まだ閉じが届いていないだけかもしれない。続きを待つ。
                 return -1
+            i += 1
             continue
         if ch == '[':
             in_bracket = True
+            i += 1
             continue
         if in_bracket:
             if ch == ']' and i + 1 < buf_len and buffer[i + 1] == '(':
@@ -1913,11 +1958,14 @@ def _find_next_sentence_boundary(
                 in_bracket = False
             elif ch == ']':
                 in_bracket = False
+            i += 1
             continue
         if ch in chars:
             if ch == '!' and i + 1 < buf_len and buffer[i + 1] == '[':
+                i += 1
                 continue
             return i + 1
+        i += 1
     return -1
 
 
@@ -2904,6 +2952,7 @@ def _emit_bubble1_early(
     send_streaming_discard: bool,
     reasoning_text: str = "",
     reasoning_details: Any = None,
+    output_phases: Any = None,
 ) -> str:
     """Spell loop 開始前に bubble1 を早期 emit して、 voice-tts の TTS 合成を
     Spell 実行と並行で走らせる (Phase 1)。
@@ -2940,6 +2989,15 @@ def _emit_bubble1_early(
         early_metadata["reasoning"] = reasoning_text
     if reasoning_details is not None:
         early_metadata["reasoning_details"] = reasoning_details
+    early_display_phases = (
+        slice_display_output_phases_prefix(
+            text, output_phases, text_before, wrap_spells=True,
+        )
+        if output_phases
+        else None
+    )
+    if early_display_phases:
+        early_metadata[OUTPUT_PHASES_METADATA_KEY] = early_display_phases
     if event_callback:
         if send_streaming_discard:
             event_callback({
@@ -2962,6 +3020,8 @@ def _emit_bubble1_early(
             # 画面は say イベントのトップレベルの reasoning しか読まないので、
             # metadata と同じ内容をここにも載せる (2026-09-19 厳密レビュー 2 巡目)。
             _early_say["reasoning"] = reasoning_text
+        if early_display_phases:
+            _early_say["output_phases"] = early_display_phases
         event_callback(_early_say)
     runtime._emit_say(
         persona, eff_bid, text_before, pulse_id=pulse_id,
@@ -3000,6 +3060,66 @@ def _extract_first_text_before(text: str) -> str:
     if not spans:
         return ""
     return text[:min(s.start() for s in spans)].rstrip()
+
+
+_IN_HEART_OPEN_TAG = "<in_heart>"
+
+
+def _is_incomplete_spell_prefix_line(line: str) -> bool:
+    """Return True if an unterminated line could still be a ``/spell`` or ``/quick_spell``."""
+    stripped = line.lstrip()
+    if not stripped.startswith("/"):
+        return False
+    lower = stripped.lower()
+    if lower.startswith("/spell") or lower.startswith("/quick_spell"):
+        return True
+    return "/spell".startswith(lower) or "/quick_spell".startswith(lower)
+
+
+def _strip_unclosed_in_heart_tail(text: str) -> str:
+    """Drop an unclosed ``<in_heart>...`` or partial ``<in_heart>`` prefix at the tail."""
+    lower = text.lower()
+    open_idx = lower.find(_IN_HEART_OPEN_TAG)
+    if open_idx >= 0:
+        return text[:open_idx]
+    lt_idx = text.rfind("<")
+    if lt_idx >= 0:
+        tail = lower[lt_idx:]
+        if _IN_HEART_OPEN_TAG.startswith(tail):
+            return text[:lt_idx]
+    return text
+
+
+def _final_answer_ready_to_preempt(final_buf: str) -> bool:
+    """Return True once ``final_buf`` has genuine voiceable ``final_answer`` content.
+
+    Guards against premature TTS preemption on:
+      - separator newlines / whitespace
+      - split ``/spell`` or ``/quick_spell`` prefix chunks (e.g. ``"/"``)
+      - ``<in_heart>...</in_heart>`` or unclosed ``<in_heart>`` prefixes
+      - punctuation-only chunks without voiceable characters
+    """
+    if not final_buf or not final_buf.strip():
+        return False
+    lines = final_buf.splitlines(keepends=True)
+    kept: List[str] = []
+    for idx, line in enumerate(lines):
+        if _SPELL_LINE_PATTERN.match(line):
+            continue
+        is_last_unterminated = (idx == len(lines) - 1) and not line.endswith("\n")
+        if is_last_unterminated and _is_incomplete_spell_prefix_line(line):
+            continue
+        kept.append(line)
+    if not kept:
+        return False
+    candidate = "".join(kept)
+    from saiverse.content_tags import strip_in_heart, strip_user_only
+    from saiverse.marker_parser import strip_marks
+
+    cleaned = strip_in_heart(candidate)
+    cleaned = _strip_unclosed_in_heart_tail(cleaned)
+    cleaned = strip_marks(strip_user_only(cleaned))
+    return _has_voiceable_content(cleaned) and any(ch.isalnum() for ch in cleaned)
 
 
 async def _consume_pipeline_stream(
@@ -3074,6 +3194,12 @@ async def _consume_pipeline_stream(
     # 唱えごとの行が始まった位置。行が終わる (= 改行が届く) まで、この位置から
     # 先は音声へ送らずに待つ。行を跨いだら None に戻り、後ろの文は普通に流れる。
     spell_line_start: Optional[int] = None
+    # Phase 分け応答 (commentary / final_answer) のストリーミング状態。
+    current_phase: Optional[str] = None
+    saw_commentary_tts = False
+    preempted_to_final = False
+    final_phase_pending_body = False
+    final_answer_start_pos: Optional[int] = None
     # この stream が属する部屋。下書き行を作った部屋が渡されればそれが正で、
     # 渡されなければ stream 開始時の現在地を 1 回だけ引く。
     stream_building_id = emit_building_id or runtime._effective_building_id(
@@ -3084,14 +3210,16 @@ async def _consume_pipeline_stream(
         progress["text_chunks"] = text_chunks
         progress["sub_seq"] = sub_seq
 
-    def _emit_fragment(fragment: str) -> None:
-        """voice-able な fragment を 1 つ sub-speak として送出。"""
+    def _dispatch_sub_speak(fragment: str, *, reset_stream: bool = False) -> None:
         nonlocal sub_seq
-        if not _has_voiceable_content(fragment):
-            return
         sub_seq += 1
         if progress is not None:
             progress["sub_seq"] = sub_seq
+        extra_kwargs: Dict[str, Any] = {}
+        if current_phase is not None:
+            extra_kwargs["phase"] = current_phase
+        if reset_stream:
+            extra_kwargs["reset_stream"] = True
         runtime._emit_sub_speak(
             persona,
             stream_building_id,
@@ -3099,7 +3227,30 @@ async def _consume_pipeline_stream(
             fragment,
             sub_seq,
             pulse_id=state.get("_pulse_id"),
+            **extra_kwargs,
         )
+
+    def _trigger_final_preempt() -> None:
+        nonlocal preempted_to_final
+        if preempted_to_final or not saw_commentary_tts or not pipeline_msg_id:
+            return
+        preempted_to_final = True
+        _dispatch_sub_speak("", reset_stream=True)
+
+    def _emit_fragment(fragment: str) -> None:
+        """voice-able な fragment を 1 つ sub-speak として送出。"""
+        nonlocal saw_commentary_tts
+        from saiverse.content_tags import strip_in_heart, strip_user_only
+        from saiverse.marker_parser import strip_marks
+
+        voiceable = strip_marks(strip_user_only(strip_in_heart(fragment)))
+        if not _has_voiceable_content(voiceable):
+            return
+        if current_phase == "final_answer" and saw_commentary_tts and not preempted_to_final:
+            _trigger_final_preempt()
+        _dispatch_sub_speak(fragment)
+        if current_phase == "commentary":
+            saw_commentary_tts = True
 
     def _spell_line_skip_to(buf: str, m: Any) -> int:
         """``m`` が捉えた唱えごとの行の **直後** の位置を返す。まだ行が終わって
@@ -3131,31 +3282,64 @@ async def _consume_pipeline_stream(
                     cancelled = True
                     break
 
-                if isinstance(chunk, dict) and chunk.get("type") == "thinking":
-                    if event_callback:
-                        event_callback({
-                            "type": "streaming_thinking",
-                            "content": chunk["content"],
-                            "persona_id": getattr(persona, "persona_id", None),
-                            "node_id": getattr(node_def, "id", "llm"),
-                            "pulse_id": state.get("_pulse_id"),
-                            "building_id": stream_building_id,
-                        })
+                if isinstance(chunk, dict):
+                    chunk_type = chunk.get("type")
+                    if chunk_type == "thinking":
+                        if event_callback:
+                            event_callback({
+                                "type": "streaming_thinking",
+                                "content": chunk["content"],
+                                "persona_id": getattr(persona, "persona_id", None),
+                                "node_id": getattr(node_def, "id", "llm"),
+                                "pulse_id": state.get("_pulse_id"),
+                                "building_id": stream_building_id,
+                            })
+                    elif chunk_type == "phase":
+                        next_phase = normalize_phase(chunk.get("phase"))
+                        if next_phase == "final_answer" and current_phase != "final_answer":
+                            final_phase_pending_body = True
+                            final_answer_start_pos = None
+                        elif next_phase != "final_answer":
+                            final_phase_pending_body = False
+                        current_phase = next_phase
                     continue
 
+                chunk_start_pos = sum(len(c) for c in text_chunks)
                 text_chunks.append(chunk)
                 if event_callback:
-                    event_callback({
+                    chunk_event: Dict[str, Any] = {
                         "type": "streaming_chunk",
                         "content": chunk,
                         "persona_id": getattr(persona, "persona_id", None),
                         "node_id": getattr(node_def, "id", "llm"),
                         "pulse_id": state.get("_pulse_id"),
                         "building_id": stream_building_id,
-                    })
+                    }
+                    if current_phase is not None:
+                        chunk_event["phase"] = current_phase
+                    event_callback(chunk_event)
 
                 if pipeline_msg_id:
                     _buf = "".join(text_chunks)
+                    if current_phase == "final_answer" and final_phase_pending_body:
+                        if not chunk.strip():
+                            # final_answer 開始直前の境界改行・空白では未送出の
+                            # commentary を誤って TTS 発火させず、無発火でスキップする。
+                            last_emit_pos = len(_buf)
+                            spell_line_start = None
+                            continue
+                        final_phase_pending_body = False
+                        final_answer_start_pos = chunk_start_pos
+                        last_emit_pos = chunk_start_pos
+                        spell_line_start = None
+                    if (
+                        current_phase == "final_answer"
+                        and saw_commentary_tts
+                        and not preempted_to_final
+                        and final_answer_start_pos is not None
+                        and _final_answer_ready_to_preempt(_buf[final_answer_start_pos:])
+                    ):
+                        _trigger_final_preempt()
                     while True:
                         if spell_line_start is not None:
                             # 唱えごとの行の途中。行が終わったら、その行だけを飛ばして
@@ -3495,6 +3679,7 @@ class BeatSegment:
     occupants: Optional[List[str]] = None
     reasoning_text: str = ""
     reasoning_details: Any = None
+    display_output_phases: Optional[List[Dict[str, Any]]] = None
     form: str = SAVED_FORM_COMPLETE
     saved_message_id: Optional[str] = None
 
@@ -3914,6 +4099,8 @@ async def _run_spell_loop(
             extra["reasoning"] = segment.reasoning_text
         if segment.reasoning_details is not None:
             extra["reasoning_details"] = segment.reasoning_details
+        if segment.display_output_phases:
+            extra[OUTPUT_PHASES_METADATA_KEY] = segment.display_output_phases
         # 「ふと浮かんだ記憶」(自動想起) が起きるのは Pulse のコンテキストを組む時点、
         # つまり **Beat 1 の生成が始まる前**。締めの Beat の
         # ``_build_say_metadata`` に任せると、時系列では序盤の出来事なのに
@@ -3974,6 +4161,8 @@ async def _run_spell_loop(
                 # (下の確定 say と同じ理由)。
                 if extra.get("reasoning"):
                     _fallback_say["reasoning"] = extra["reasoning"]
+                if extra.get(OUTPUT_PHASES_METADATA_KEY):
+                    _fallback_say["output_phases"] = extra[OUTPUT_PHASES_METADATA_KEY]
                 event_callback(_fallback_say)
             return saved
 
@@ -4019,6 +4208,8 @@ async def _run_spell_loop(
             # 思考が消える (厳密レビュー 2 巡目と同型の 3 例目)。
             if extra.get("reasoning"):
                 _beat_say["reasoning"] = extra["reasoning"]
+            if extra.get(OUTPUT_PHASES_METADATA_KEY):
+                _beat_say["output_phases"] = extra[OUTPUT_PHASES_METADATA_KEY]
             event_callback(_beat_say)
         _sf = _finalize_speak_with_signal(
             runtime, persona, segment.building_id, msg_id, segment.text,
@@ -4572,6 +4763,7 @@ async def _run_spell_loop(
             # 記録先の部屋は **この周の生成が始まった時点** の部屋 —
             # 直前に実行したスペルで移動していても引き直さない。
             _segment_parts: List[str] = []
+            _round_spell_blocks: List[Tuple[int, int, str]] = []
             if text_before:
                 _segment_parts.append(text_before)
             for rec in round_records:
@@ -4580,21 +4772,30 @@ async def _run_spell_loop(
                     display = (schema.spell_display_name if schema else "") or rec["name"]
                 else:
                     display = rec["name"]
-                _segment_parts.append(
-                    _build_spell_user_only_block(
-                        rec["name"], rec["args"], display, rec["result"],
-                        success=rec["success"], spell_line=rec["norm"],
-                    )
+                _spell_block = _build_spell_user_only_block(
+                    rec["name"], rec["args"], display, rec["result"],
+                    success=rec["success"], spell_line=rec["norm"],
                 )
+                _segment_parts.append(_spell_block)
+                _round_spell_blocks.append((rec["m"].start(), rec["m"].end(), _spell_block))
             if text_after:
                 _segment_parts.append(text_after)
+            _segment_text = "\n".join(_segment_parts)
+            _segment_display_phases = (
+                align_display_output_phases_to_spell_round(
+                    text, pending_output_phases, _round_spell_blocks, _segment_text,
+                )
+                if pending_output_phases and _round_spell_blocks
+                else None
+            )
             _segment = BeatSegment(
-                text="\n".join(_segment_parts),
+                text=_segment_text,
                 building_id=current_building_id,
                 llm_usage=pending_llm_usage,
                 occupants=current_occupants,
                 reasoning_text=pending_reasoning_text,
                 reasoning_details=pending_reasoning_details,
+                display_output_phases=_segment_display_phases,
                 # 唱えたスペルの結果を全部受け取った周の本文。
                 form=SAVED_FORM_SPELL_RESULTS,
             )
@@ -5024,30 +5225,50 @@ async def _run_spell_loop(
                 ]
                 _overflow_entries.sort(key=lambda item: item[0])
                 _closing_parts: List[str] = []
+                _overflow_spell_blocks: List[Tuple[int, int, str]] = []
                 _cursor = 0
                 for _ov_start, _ov_end, _ov_name, _ov_args, _ov_line in _overflow_entries:
                     if _ov_start > _cursor:
                         _between = final_continuation[_cursor:_ov_start].strip()
                         if _between:
                             _closing_parts.append(_between)
-                    _closing_parts.append(
-                        _build_spell_user_only_block(
-                            _ov_name,
-                            _ov_args,
-                            _ov_name,
-                            _limit_block_reason,
-                            success=False,
-                            spell_line=_ov_line,
-                        )
+                    _ov_block = _build_spell_user_only_block(
+                        _ov_name,
+                        _ov_args,
+                        _ov_name,
+                        _limit_block_reason,
+                        success=False,
+                        spell_line=_ov_line,
                     )
+                    _closing_parts.append(_ov_block)
+                    _overflow_spell_blocks.append((_ov_start, _ov_end, _ov_block))
                     _cursor = max(_cursor, _ov_end)
                 if _cursor < len(final_continuation):
                     _ov_after = final_continuation[_cursor:].strip()
                     if _ov_after:
                         _closing_parts.append(_ov_after)
                 closing_segment_text = "\n".join(_closing_parts)
+                _closing_overflow_blocks = _overflow_spell_blocks
+            else:
+                _closing_overflow_blocks = []
+        else:
+            _closing_overflow_blocks = []
 
         if final_continuation:
+            if text_stream_error or not pending_output_phases:
+                _closing_display_phases = None
+            elif _closing_overflow_blocks:
+                _closing_display_phases = align_display_output_phases_to_spell_round(
+                    final_continuation,
+                    pending_output_phases,
+                    _closing_overflow_blocks,
+                    closing_segment_text,
+                    keep_between=True,
+                )
+            else:
+                _closing_display_phases = prepare_display_output_phases(
+                    pending_output_phases, final_continuation,
+                )
             segments.append(BeatSegment(
                 text=closing_segment_text,
                 building_id=current_building_id,
@@ -5055,6 +5276,7 @@ async def _run_spell_loop(
                 occupants=current_occupants,
                 reasoning_text=pending_reasoning_text,
                 reasoning_details=pending_reasoning_details,
+                display_output_phases=_closing_display_phases,
                 # サーバーに切られた締めの発言は、途切れたまま確定する。
                 form=SAVED_FORM_CUT if text_stream_error else SAVED_FORM_COMPLETE,
             ))
@@ -6332,6 +6554,7 @@ def lg_llm_node(runtime, node_def: Any, persona: Any, building_id: str, playbook
                     emit_awaiting_response(event_callback, llm_client, persona)
                     for stream_attempt in range(max_stream_retries):
                         text_chunks: list[str] = []
+                        tool_current_phase: Optional[str] = None
                         try:
                             with bind_llm_cancellation_token(cancellation_token):
                                 stream_iter = llm_client.generate_stream(
@@ -6347,25 +6570,32 @@ def lg_llm_node(runtime, node_def: Any, persona: Any, building_id: str, playbook
                                             LOGGER.info("[sea] Tool streaming cancelled by user")
                                             cancelled_during_stream = True
                                             break
-                                        if isinstance(chunk, dict) and chunk.get("type") == "thinking":
-                                            event_callback({
-                                                "type": "streaming_thinking",
-                                                "content": chunk["content"],
-                                                "persona_id": getattr(persona, "persona_id", None),
-                                                "node_id": getattr(node_def, "id", "llm"),
-                                                "pulse_id": state.get("_pulse_id"),
-                                                "building_id": _tool_stream_bid,
-                                            })
+                                        if isinstance(chunk, dict):
+                                            chunk_type = chunk.get("type")
+                                            if chunk_type == "thinking":
+                                                event_callback({
+                                                    "type": "streaming_thinking",
+                                                    "content": chunk["content"],
+                                                    "persona_id": getattr(persona, "persona_id", None),
+                                                    "node_id": getattr(node_def, "id", "llm"),
+                                                    "pulse_id": state.get("_pulse_id"),
+                                                    "building_id": _tool_stream_bid,
+                                                })
+                                            elif chunk_type == "phase":
+                                                tool_current_phase = normalize_phase(chunk.get("phase"))
                                             continue
                                         text_chunks.append(chunk)
-                                        event_callback({
+                                        chunk_event: Dict[str, Any] = {
                                             "type": "streaming_chunk",
                                             "content": chunk,
                                             "persona_id": getattr(persona, "persona_id", None),
                                             "node_id": getattr(node_def, "id", "llm"),
                                             "pulse_id": state.get("_pulse_id"),
                                             "building_id": _tool_stream_bid,
-                                        })
+                                        }
+                                        if tool_current_phase is not None:
+                                            chunk_event["phase"] = tool_current_phase
+                                        event_callback(chunk_event)
                                 finally:
                                     if hasattr(stream_iter, 'close'):
                                         stream_iter.close()
@@ -6434,6 +6664,21 @@ def lg_llm_node(runtime, node_def: Any, persona: Any, building_id: str, playbook
                             # "both": text + tool call — keep the streamed text in UI and Building history
                             _speak_metadata_key = getattr(node_def, "metadata_key", None)
                             _speak_base_metadata = state.get(_speak_metadata_key) if _speak_metadata_key else None
+                            _tool_display_phases = (
+                                None
+                                if cancelled_during_stream
+                                else prepare_display_output_phases(
+                                    _tool_output_phases, text, wrap_spells=True,
+                                )
+                            )
+                            from saiverse.content_tags import (
+                                strip_in_heart as _strip_in_heart,
+                                wrap_spell_blocks as _wrap_spell_blocks,
+                            )
+                            from saiverse.marker_parser import strip_marks as _strip_marks
+                            _sanitized_tool_content = _wrap_spell_blocks(
+                                _strip_in_heart(_strip_marks(text))
+                            )
 
                             completion_event: Dict[str, Any] = {
                                 "type": "streaming_complete",
@@ -6444,6 +6689,10 @@ def lg_llm_node(runtime, node_def: Any, persona: Any, building_id: str, playbook
                             }
                             if _tool_reasoning_text:
                                 completion_event["reasoning"] = _tool_reasoning_text
+                            if _tool_display_phases:
+                                completion_event["output_phases"] = _tool_display_phases
+                            if _sanitized_tool_content != text:
+                                completion_event["content"] = _sanitized_tool_content
                             if _speak_base_metadata and isinstance(_speak_base_metadata, dict):
                                 completion_event["metadata"] = _speak_base_metadata
                             event_callback(completion_event)
@@ -6457,6 +6706,7 @@ def lg_llm_node(runtime, node_def: Any, persona: Any, building_id: str, playbook
                                 llm_usage_metadata=llm_usage_metadata,
                                 reasoning_text=_tool_reasoning_text,
                                 reasoning_details=_tool_reasoning_details,
+                                output_phases=_tool_display_phases,
                                 include_total=False,
                             )
                             eff_bid = runtime._effective_building_id(persona, building_id)
@@ -6486,6 +6736,21 @@ def lg_llm_node(runtime, node_def: Any, persona: Any, building_id: str, playbook
                         # Send streaming_complete + emit say (same as normal streaming mode)
                         _speak_metadata_key = getattr(node_def, "metadata_key", None)
                         _speak_base_metadata = state.get(_speak_metadata_key) if _speak_metadata_key else None
+                        _tool_display_phases = (
+                            None
+                            if cancelled_during_stream
+                            else prepare_display_output_phases(
+                                _tool_output_phases, text, wrap_spells=True,
+                            )
+                        )
+                        from saiverse.content_tags import (
+                            strip_in_heart as _strip_in_heart,
+                            wrap_spell_blocks as _wrap_spell_blocks,
+                        )
+                        from saiverse.marker_parser import strip_marks as _strip_marks
+                        _sanitized_tool_content = _wrap_spell_blocks(
+                            _strip_in_heart(_strip_marks(text))
+                        )
 
                         completion_event: Dict[str, Any] = {
                             "type": "streaming_complete",
@@ -6496,6 +6761,10 @@ def lg_llm_node(runtime, node_def: Any, persona: Any, building_id: str, playbook
                         }
                         if _tool_reasoning_text:
                             completion_event["reasoning"] = _tool_reasoning_text
+                        if _tool_display_phases:
+                            completion_event["output_phases"] = _tool_display_phases
+                        if _sanitized_tool_content != text:
+                            completion_event["content"] = _sanitized_tool_content
                         if _speak_base_metadata and isinstance(_speak_base_metadata, dict):
                             completion_event["metadata"] = _speak_base_metadata
                         event_callback(completion_event)
@@ -6508,6 +6777,7 @@ def lg_llm_node(runtime, node_def: Any, persona: Any, building_id: str, playbook
                             llm_usage_metadata=llm_usage_metadata,
                             reasoning_text=_tool_reasoning_text,
                             reasoning_details=_tool_reasoning_details,
+                            output_phases=_tool_display_phases,
                         )
                         eff_bid = runtime._effective_building_id(persona, building_id)
                         _tool_said = _emit_say_and_capture(
@@ -6601,6 +6871,7 @@ def lg_llm_node(runtime, node_def: Any, persona: Any, building_id: str, playbook
                     send_streaming_discard=False,
                     reasoning_text=_tool_reasoning_text,
                     reasoning_details=_tool_reasoning_details,
+                    output_phases=_tool_output_phases,
                 )
                 _spell_result = await _run_spell_loop(
                     text=_pre_spell_text,
@@ -6690,6 +6961,9 @@ def lg_llm_node(runtime, node_def: Any, persona: Any, building_id: str, playbook
                                 ),
                                 reasoning_details=(
                                     _seg.reasoning_details if _seg is not None else None
+                                ),
+                                output_phases=(
+                                    _seg.display_output_phases if _seg is not None else None
                                 ),
                                 include_total=False,
                             ),
@@ -7220,6 +7494,10 @@ def lg_llm_node(runtime, node_def: Any, persona: Any, building_id: str, playbook
                                     _final_seg_ns.reasoning_details
                                     if _final_seg_ns is not None else None
                                 ),
+                                output_phases=(
+                                    _final_seg_ns.display_output_phases
+                                    if _final_seg_ns is not None else None
+                                ),
                                 include_total=False,
                             )
                             # 画面の吹き出しへ渡す付録。思考は記録と同じ値
@@ -7229,6 +7507,10 @@ def lg_llm_node(runtime, node_def: Any, persona: Any, building_id: str, playbook
                                 _spell_say_extra_ns["activity_trace"] = list(_spell_at_ns)
                             if _spell_msg_meta_ns.get("reasoning"):
                                 _spell_say_extra_ns["reasoning"] = _spell_msg_meta_ns["reasoning"]
+                            if _spell_msg_meta_ns.get(OUTPUT_PHASES_METADATA_KEY):
+                                _spell_say_extra_ns["output_phases"] = _spell_msg_meta_ns[
+                                    OUTPUT_PHASES_METADATA_KEY
+                                ]
 
                             # Pipeline Streaming finalize: 締めの Beat の下書き行を
                             # その本文で確定する。 voice-tts は sub-speak 経由で
@@ -7517,6 +7799,15 @@ def lg_llm_node(runtime, node_def: Any, persona: Any, building_id: str, playbook
                             # 付ける (記憶の側は本文そのものの事実)。
                             state[INTERRUPTED_METADATA_KEY] = True
 
+                        _display_phases_ns = (
+                            None
+                            if _stream_cut_body
+                            else prepare_display_output_phases(output_phases, text)
+                        )
+                        from saiverse.content_tags import strip_in_heart as _strip_in_heart
+                        from saiverse.marker_parser import strip_marks as _strip_marks
+                        _sanitized_stream_content = _strip_in_heart(_strip_marks(text))
+
                         # Send completion event with reasoning and metadata
                         completion_event: Dict[str, Any] = {
                             "type": "streaming_complete",
@@ -7527,6 +7818,10 @@ def lg_llm_node(runtime, node_def: Any, persona: Any, building_id: str, playbook
                         }
                         if reasoning_text:
                             completion_event["reasoning"] = reasoning_text
+                        if _display_phases_ns:
+                            completion_event["output_phases"] = _display_phases_ns
+                        if _sanitized_stream_content != text:
+                            completion_event["content"] = _sanitized_stream_content
                         if _speak_base_metadata and isinstance(_speak_base_metadata, dict):
                             completion_event["metadata"] = _speak_base_metadata
                         # 停止された回は、上流で既に途中までの本文を保存している
@@ -7542,6 +7837,7 @@ def lg_llm_node(runtime, node_def: Any, persona: Any, building_id: str, playbook
                             llm_usage_metadata=llm_usage_metadata,
                             reasoning_text=reasoning_text,
                             reasoning_details=reasoning_details,
+                            output_phases=_display_phases_ns,
                         )
                         eff_bid = runtime._effective_building_id(persona, building_id)
 
@@ -7681,6 +7977,7 @@ def lg_llm_node(runtime, node_def: Any, persona: Any, building_id: str, playbook
                             send_streaming_discard=False,
                             reasoning_text=reasoning_text,
                             reasoning_details=reasoning_details,
+                            output_phases=output_phases,
                         )
                         _spell_result_sync = await _run_spell_loop(
                             text=text,
@@ -7758,6 +8055,9 @@ def lg_llm_node(runtime, node_def: Any, persona: Any, building_id: str, playbook
                                     reasoning_details=(
                                         seg.reasoning_details if seg is not None else None
                                     ),
+                                    output_phases=(
+                                        seg.display_output_phases if seg is not None else None
+                                    ),
                                     include_total=False,
                                 ),
                                 final_say_extra=_sync_say_extra or None,
@@ -7767,12 +8067,20 @@ def lg_llm_node(runtime, node_def: Any, persona: Any, building_id: str, playbook
                                 beat_said = True
                                 beat_said_text = _continuation_sync
                         else:
+                            _display_phases_sync = (
+                                prepare_display_output_phases(
+                                    output_phases, text, wrap_spells=True,
+                                )
+                                if isinstance(text, str)
+                                else None
+                            )
                             msg_metadata = _build_say_metadata(
                                 state,
                                 base_metadata=_speak_base_metadata2,
                                 llm_usage_metadata=llm_usage_metadata,
                                 reasoning_text=reasoning_text,
                                 reasoning_details=reasoning_details,
+                                output_phases=_display_phases_sync,
                             )
                             eff_bid = runtime._effective_building_id(persona, building_id)
                             _said = _emit_say_and_capture(
@@ -7798,6 +8106,10 @@ def lg_llm_node(runtime, node_def: Any, persona: Any, building_id: str, playbook
                                     say_event["activity_trace"] = list(_at_speak)
                                 if msg_metadata:
                                     say_event["metadata"] = msg_metadata
+                                    if msg_metadata.get(OUTPUT_PHASES_METADATA_KEY):
+                                        say_event["output_phases"] = msg_metadata[
+                                            OUTPUT_PHASES_METADATA_KEY
+                                        ]
                                 event_callback(say_event)
 
                     # 続きの生成 (LLM 呼び出し) が失敗して止まった回。それまでの

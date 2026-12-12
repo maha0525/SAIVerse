@@ -4,7 +4,7 @@ import { apiFetch } from '@/i18n/api';
 
 import { useCallback, useEffect, useRef } from "react";
 
-import { playAudioExecutor } from "@/lib/clientActions/playAudio";
+import { playAudioExecutor, stopAudioExecutor } from "@/lib/clientActions/playAudio";
 import {
     getClientActionExecutor,
     registerClientActionExecutor,
@@ -14,6 +14,7 @@ import type { AddonClientAction, AddonInfo } from "@/types/addon";
 // モジュールロード時に初期 executor を registry へ登録（他の action を
 // 追加するときは registerClientActionExecutor を同じように呼ぶだけでよい）。
 registerClientActionExecutor("play_audio", playAudioExecutor);
+registerClientActionExecutor("stop_audio", stopAudioExecutor);
 
 type AddonEventPayload = {
     addon: string;

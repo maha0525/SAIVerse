@@ -511,6 +511,38 @@
     "ja": "エラーの種類: ",
     "en": "Error type: "
   },
+  "app.page.phaseWorking": {
+    "ja": "作業中…",
+    "en": "Working..."
+  },
+  "app.page.phaseWorkSummary": {
+    "ja": "経過を表示",
+    "en": "Show work"
+  },
+  "app.page.phaseWorkSummaryWithMeta": {
+    "ja": "経過を表示（{detail}）",
+    "en": "Show work ({detail})"
+  },
+  "app.page.phaseWorkThinking": {
+    "ja": "思考",
+    "en": "thinking"
+  },
+  "app.page.phaseWorkSteps": {
+    "ja": "{count} ステップ",
+    "en": "{count} steps"
+  },
+  "app.page.phaseWorkNotes": {
+    "ja": "メモ {count}",
+    "en": "{count} notes"
+  },
+  "app.page.phaseThoughtProcess": {
+    "ja": "思考プロセス",
+    "en": "Thought process"
+  },
+  "app.page.phaseThinkingLive": {
+    "ja": "思考中…",
+    "en": "Thinking..."
+  },
   "app.page.text096": {
     "ja": "表示していた建物は削除されました。サイドバーかマップから別の建物を選んでください。",
     "en": "The building you were viewing has been deleted. Select another building from the sidebar or the map."

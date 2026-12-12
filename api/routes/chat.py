@@ -61,6 +61,8 @@ class ChatMessage(BaseModel):
     sender: Optional[str] = None
     avatar: Optional[str] = None
     persona_id: Optional[str] = None  # assistant メッセージで発話ペルソナを識別 (アドオン bubble button の context 等で使用)
+    pulse_id: Optional[str] = None  # 同一 Pulse の連続 Beat 視覚グルーピング用 (docs/intent/phase_response_ui_and_tts.md)
+    output_phases: Optional[List[Dict[str, Any]]] = None  # Phase 分け応答 (commentary / final_answer) の表示用分割
     images: Optional[List[ChatMessageImage]] = None
     # Same shape (url + mime_type) but separated by media type so the frontend
     # can pick the right player (img / audio / video) without misclassifying.
@@ -272,6 +274,18 @@ def serialize_history_message(
     if metadata and "activity_trace" in metadata:
         activity_trace_data = metadata["activity_trace"]
 
+    # Extract display-validated output_phases from metadata (commentary / final_answer split).
+    output_phases_data = None
+    if role == "assistant" and isinstance(metadata, dict) and "output_phases" in metadata:
+        from llm_clients.output_phases import display_output_phases_for_text
+
+        output_phases_data = display_output_phases_for_text(
+            metadata.get("output_phases"), content,
+        )
+
+    raw_pulse_id = msg.get("pulse_id")
+    pulse_id_data = str(raw_pulse_id) if raw_pulse_id else None
+
     # 発言が生まれなかった回の行の詳細 (host の行だけが持つ)。
     failure_detail_data = None
     if role == "host" and isinstance(metadata, dict):
@@ -304,6 +318,8 @@ def serialize_history_message(
         sender=sender,
         avatar=avatar,
         persona_id=msg.get("persona_id") if role == "assistant" else None,
+        pulse_id=pulse_id_data,
+        output_phases=output_phases_data,
         images=images_list,
         audios=audios_list,
         videos=videos_list,
