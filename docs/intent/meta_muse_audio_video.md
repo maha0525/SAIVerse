@@ -1,6 +1,6 @@
 # Meta Model API (Muse) のネイティブ音声・動画入力対応と音声 MP3 正規化統一
 
-**ステータス**: 検証待ち (2026-12-12 ローカル実装・テスト完了。実 Meta API の音声・動画確認待ち)
+**ステータス**: 検証待ち (2026-12-12 ローカルテストおよび隔離実 API 疎通確認 6 パターン通過。PR 取り込み・実機チャット確認待ち)
 **関連**: [meta_muse_provider.md](meta_muse_provider.md) / [media_input_audio_video.md](archive/media_input_audio_video.md) / [system_notice_delivery.md](system_notice_delivery.md)
 
 ---
@@ -74,15 +74,21 @@ Meta Model API 直結の Muse 系会話モデル（`meta-muse-wonder-1.0` / `met
 - `OpenAIClient` + 実 OpenAI SDK + `httpx.MockTransport` で、`input_audio` (`format: "mp3"` / `"wav"`) と `video_url` (`data:video/mp4;base64,...`) が Meta Chat Completions 契約どおりの JSON で送出されること、および音声/動画のみメッセージ・システム通知・非 user 役割・サイズ超過/非 MP4 フォールバック・`__skip_*_summary__` 再入防止。
 - `sea/sluice.py` のトークン見積もりとクライアント実挙動の一致、`nvidia_nim` / `openai_codex` 非影響、Gemini の MP3/OGG 両対応回帰。
 
-### 未検証として残る境界（実 API 確認が別途必要）
-- Meta の実サーバー（`https://api.meta.ai/v1/chat/completions`）での以下 4 点は、課金が発生するため本番ペルソナを使わずダミーメディアで、まはーの明示承認後に実サービス確認を行う:
-  1. 新規 MP3（32kbps mono 16kHz）および OGG→MP3 変換キャッシュの聞き取り。
-  2. 新規 AAC-in-MP4 動画の映像＋音声理解。
-  3. 既存保存済み Opus-in-MP4 動画の音声トラックが Meta でそのまま聞き取れるか（聞き取れない場合は動画側のオンデマンド再エンコード／リマックス対応を後続で検討）。
-  4. `muse-spark-1.3` での実際の音声理解品質。
+### 実 API 疎通確認で証明した範囲（2026-12-12、隔離環境・ダミーメディアのみ）
+- まはーの承認のもと、本番ペルソナ・DB に触れず隔離一時フォルダの合成音声（Windows TTS による発話）・合成動画で Meta 実 API (`https://api.meta.ai/v1/chat/completions`) を 6 パターン検証し、すべてエラーなく通過した:
+  1. `muse-ember-1.1` + 新規 MP3 (32kbps mono 16kHz): 発話内容を正確に文字起こしできた。
+  2. `muse-ember-1.1` + レガシー OGG → 自動変換キャッシュ (`.ogg.mp3`): サイドカーが生成され、変換後の音声を聞き取れた。
+  3. `muse-ember-1.1` + 新規 AAC-in-MP4 動画: 背景色（映像）と AAC 音声トラックの発話の両方を正確に認識した。
+  4. `muse-ember-1.1` + 旧 Opus-in-MP4 動画: 背景色と Opus 音声トラックの発話の両方をそのまま認識したため、既存動画のオンデマンド再エンコード／キャッシュ機構は不要と判断できた。
+  5. `muse-spark-1.3` + 新規 MP3: エラーなく聞き取れた（発話の聞き取りにわずかな揺れはあるが実用の範囲）。
+  6. `muse-spark-1.3` + 新規 AAC-in-MP4 動画: 背景色と動画内音声の両方を正確に認識した。
+
+### 残る実機確認
+- PR で `develop` へ取り込んだ後、実際の SAIVerse チャット画面（音声・動画添付、Open アイテム再生）と会話内での `muse-spark-1.3` の音声体感品質をまはーが確認する。
 
 ---
 
 ## 経緯
 
-- 2026-12-12: まはーから Muse の音声・動画マルチモーダル対応の相談を受け、公式仕様（`media-understanding` / `muse-wonder` / `muse-spark` / `muse-ember` / Chat Completions スキーマ）と SAIVerse 実装を突合。Gemini も MP3 をネイティブに読めることを確認し、「新規アップロード音声は MP3 一本化（切替設定なし）＋ 既存 OGG は送信時に MP3 変換して横にキャッシュ ＋ `muse-spark-1.3` も音声対応扱い」の方針でまはーと合意。入口ゲートレビュー (`plan-reviewer`) の指摘（システム通知の種別限定、再入防止の種別分離、`sluice.py` の `openai_compat` 限定、MP4 音声の AAC 化、45 MiB インラインガード、`logging_config.py` の base64 省略確認）を反映して本 intent を起草し、ブランチ `feature/meta-muse-audio-video` で実装に着手。
+- 2026-12-12: まはーから Muse の音声・動画マルチモーダル対応の相談を受け、公式仕様（`media-understanding` / `muse-wonder` / `muse-spark` / `muse-ember` / Chat Completions スキーマ）と SAIVerse 実装を突合。Gemini も MP3 をネイティブに読めることを確認し、「新規アップロード音声は MP3 一本化（切替設定なし）＋ 既存 OGG は送信時に MP3 変換して横にキャッシュ ＋ `muse-spark-1.3` も音声対応扱い」の方針でまはーと合意。入口ゲートレビュー (`plan-reviewer`) の指摘を反映して実装し、出口ゲートレビュー (`code-reviewer`) の指摘 6 件（Windows 一時ファイル読込時の `OSError` 保護、パラメータ付き MIME 正規化、AAC ADTS 偽装判定、モデルロール説明文更新等）を修正して PASS。
+- 2026-12-12: まはーの承認を得て隔離環境から Meta 実 API へ合成ダミー音声・動画 6 パターンを送信し、全件通過（新規 MP3・OGG→MP3 変換キャッシュ・新規 AAC-in-MP4・旧 Opus-in-MP4 のすべてで映像と音声を認識、`muse-spark-1.3` でも音声・動画とも認識成功）。旧 Opus-in-MP4 がそのまま通ったため動画側の変換キャッシュは不要と確定。
