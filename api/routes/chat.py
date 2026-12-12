@@ -181,9 +181,10 @@ def serialize_history_message(
             name = Path(img_path).name
             # Pick serving endpoint per media type
             if item_type == "audio" or item_mime.startswith("audio/"):
+                from saiverse.media_utils import guess_audio_mime_type
                 audios_buf.append(ChatMessageImage(
                     url=f"/api/media/audio/{name}",
-                    mime_type=entry.get("mime_type") or "audio/ogg",
+                    mime_type=entry.get("mime_type") or guess_audio_mime_type(name, fallback="audio/ogg"),
                 ))
             elif item_type == "video" or item_mime.startswith("video/"):
                 videos_buf.append(ChatMessageImage(
@@ -762,7 +763,7 @@ def _store_audio_attachment(
 
         dest_dir = get_saiverse_home() / "audio"
         dest_dir.mkdir(parents=True, exist_ok=True)
-        dest_name = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex}.ogg"
+        dest_name = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex}.mp3"
         dest_path = dest_dir / dest_name
 
         success, error = normalize_audio(tmp_input, dest_path, max_duration=300.0)
@@ -794,14 +795,14 @@ def _store_audio_attachment(
     if sync_summary:
         try:
             from saiverse.media_summary import ensure_audio_summary
-            summary = ensure_audio_summary(dest_path, "audio/ogg")
+            summary = ensure_audio_summary(dest_path, "audio/mpeg")
         except Exception as e:
             logging.warning("Synchronous audio summary generation failed for %s: %s", dest_path, e)
 
     return {
         "type": "audio",
         "uri": f"saiverse://audio/{dest_name}",
-        "mime_type": "audio/ogg",
+        "mime_type": "audio/mpeg",
         "source": "user_upload",
         "path": str(dest_path),
         "item_id": item_id,

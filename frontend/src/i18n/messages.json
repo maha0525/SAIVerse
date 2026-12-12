@@ -10152,16 +10152,16 @@
     "en": "Audio summary model"
   },
   "api.tutorial.text017": {
-    "ja": "ユーザー添付音声の要約生成用モデル（Gemini系のみ対応）",
-    "en": "Model for attached audio summaries (Gemini only)"
+    "ja": "ユーザー添付音声の要約生成用モデル（音声対応モデル: Gemini・Meta Muse 等）",
+    "en": "Model for attached audio summaries (audio-capable models such as Gemini or Meta Muse)"
   },
   "api.tutorial.text018": {
     "ja": "動画要約モデル",
     "en": "Video summary model"
   },
   "api.tutorial.text019": {
-    "ja": "ユーザー添付動画の要約生成用モデル（Gemini系のみ対応）",
-    "en": "Model for attached video summaries (Gemini only)"
+    "ja": "ユーザー添付動画の要約生成用モデル（動画対応モデル: Gemini・Meta Muse 等）",
+    "en": "Model for attached video summaries (video-capable models such as Gemini or Meta Muse)"
   },
   "api.tutorial.text020": {
     "ja": "Unknown provider: {p1}",
@@ -12172,16 +12172,16 @@
     "en": "Audio summary model"
   },
   "modelRole.audio_summary_model.desc": {
-    "ja": "ユーザー添付音声の要約生成用モデル（Gemini系のみ対応）",
-    "en": "Model for summarizing user audio attachments (Gemini models only)"
+    "ja": "ユーザー添付音声の要約生成用モデル（音声対応モデル: Gemini・Meta Muse 等）",
+    "en": "Model for summarizing user audio attachments (audio-capable models such as Gemini or Meta Muse)"
   },
   "modelRole.video_summary_model.label": {
     "ja": "動画要約モデル",
     "en": "Video summary model"
   },
   "modelRole.video_summary_model.desc": {
-    "ja": "ユーザー添付動画の要約生成用モデル（Gemini系のみ対応）",
-    "en": "Model for summarizing user video attachments (Gemini models only)"
+    "ja": "ユーザー添付動画の要約生成用モデル（動画対応モデル: Gemini・Meta Muse 等）",
+    "en": "Model for summarizing user video attachments (video-capable models such as Gemini or Meta Muse)"
   },
   "modelRole.reflex_judgment_model.label": {
     "ja": "反射判断",

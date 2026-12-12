@@ -429,6 +429,7 @@ _ROLE_OTHER = "other"
 _ALL_ROLES: FrozenSet[str] = frozenset({_ROLE_SYSTEM, _ROLE_USER, _ROLE_OTHER})
 _NON_SYSTEM_ROLES: FrozenSet[str] = frozenset({_ROLE_USER, _ROLE_OTHER})
 _USER_ROLE_ONLY: FrozenSet[str] = frozenset({_ROLE_USER})
+_NON_USER_ROLES: FrozenSet[str] = _ALL_ROLES - _USER_ROLE_ONLY
 _NO_ROLES: FrozenSet[str] = frozenset()
 
 
@@ -541,9 +542,11 @@ def _media_rules(model: str) -> _MediaRules:
     - それ以外の protocol は factory がクライアントを作れない (ValueError)。
       送られない組み合わせなので、ここでは openai_compat と同じ扱いにしておく。
 
-    音声・動画は、Gemini 以外のクライアントでは基底の
-    ``LLMClient._inject_unsupported_media_summaries`` が全役割で注記にする
-    (Gemini 以外は音声・動画に対応しない)。
+    音声・動画は、設定の ``supports_audio`` / ``supports_video`` が真の
+    ``gemini_native`` (全非 system 役割で埋め込み) と ``openai_compat``
+    (user 役割で埋め込み、非 user 役割は注記) がネイティブ送信する。それ以外の
+    クライアントと非対応モデルでは基底の
+    ``LLMClient._inject_unsupported_media_summaries`` が全役割で注記にする。
     """
     from llm_clients.factory import _resolve_protocol, _supports_images
     from llm_clients.utils import parse_attachment_limit
@@ -629,8 +632,16 @@ def _media_rules(model: str) -> _MediaRules:
         image_limit_roles=_ALL_ROLES,
         image_embed_roles=_USER_ROLE_ONLY if supports_images else _NO_ROLES,
         image_note_roles=_ALL_ROLES,
-        audio_note_roles=_ALL_ROLES,
-        video_note_roles=_ALL_ROLES,
+        audio_note_roles=(
+            _NON_USER_ROLES
+            if protocol == "openai_compat" and bool(config.get("supports_audio"))
+            else _ALL_ROLES
+        ),
+        video_note_roles=(
+            _NON_USER_ROLES
+            if protocol == "openai_compat" and bool(config.get("supports_video"))
+            else _ALL_ROLES
+        ),
         byte_provider="OPENAI",
         # factory: openai_compat は設定の正の値、無ければ画像対応なら 5MB。
         # nvidia_nim は設定の正の値だけ。openai_codex は factory が渡さず、
@@ -747,8 +758,8 @@ def _estimate_input_tokens(
       tool と tool_calls のメッセージ) は、クライアントが注記に
       置き換えるなら注記 1 件 (:func:`_media_note_tokens`) で数え、送らないなら
       数えない。
-    - 音声・動画: 注記に置き換えるクライアントでは 1 件ごとに注記で数える。
-      埋め込むクライアント (Gemini で設定が対応のとき) の音声・動画の量は数えない。
+    - 音声・動画: 注記に置き換えるクライアント・役割では 1 件ごとに注記で数える。
+      埋め込むクライアント (設定が対応の Gemini / OpenAI 互換の user) の音声・動画の量は数えない。
     - ``content`` の部品の列にすでに入っている画像部品: 全部数える。これは
       組み立て済みの部品で、OpenAI 互換のクライアントは上限にも画像対応の設定
       にも関係なくそのまま送る (openai_message_preparer.py は ``metadata`` に

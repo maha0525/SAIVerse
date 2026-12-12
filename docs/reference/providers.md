@@ -65,12 +65,15 @@ Meta は会話用の `meta-muse-spark-1.3` (`muse-spark-1.3`)、
 高い単価になるので、`meta-muse-ember-1.0` はコンテキストを 200,000 で止め、
 `meta-muse-ember-1.0-long` は 1,048,576 まで使って `pricing.long_context_*` で単価を切り替える。
 `default_supports_images` と `default_convert_system_to_user` を true にしており、
-全モデルへ継承される。`openai_compat_options` は宣言しない (OpenAI の初期設定の動作のまま)。
+全モデルへ継承される。各 Muse モデル定義では `supports_audio` と `supports_video` も true にしており、
+Chat Completions の `input_audio` / `video_url` 経由で音声 (MP3 / WAV、既存の OGG 等は送信時に MP3 変換してサイドカー保持) と
+動画 (MP4) をネイティブ送信する。`openai_compat_options` は宣言しない (OpenAI の初期設定の動作のまま)。
 Muse は推論を止められないので、モデル定義の `reasoning_effort` に `none` は無い。
 Contributor 版は Meta が `max` も受け付けないので、選択肢は minimal〜xhigh。
 Meta が 400 を返す `stop` / `top_p` などはモデル定義の `parameters` に入れていない。
 設定手順と料金は [Meta (Muse) のキー設定](../api-keys/meta.md)、
-設計の判断は [meta_muse_provider.md](../intent/meta_muse_provider.md) を参照。
+設計の判断は [meta_muse_provider.md](../intent/meta_muse_provider.md) および
+[meta_muse_audio_video.md](../intent/meta_muse_audio_video.md) を参照。
 
 ### Sarashina の OpenAI 互換設定
 
