@@ -538,6 +538,81 @@ async def test_symbol_prefix_then_voiceable_final_answer_preempts_once_on_body()
     assert calls[2].args[3] == "見つかったよ。"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "non_voiceable_final",
+    [
+        ["<in_heart>内緒</in_heart>"],
+        ["……"],
+        ["/spell name='note_add' args={}\n"],
+    ],
+)
+async def test_unpunctuated_commentary_flushes_at_eof_when_final_answer_is_non_voiceable(
+    non_voiceable_final,
+):
+    stream = [
+        {"type": "phase", "phase": "commentary"},
+        "調べてくるね",  # no punctuation!
+        {"type": "phase", "phase": "final_answer"},
+        "\n",
+        *non_voiceable_final,
+    ]
+    runtime = MagicMock()
+    runtime._effective_building_id.return_value = "b1"
+    await _consume_pipeline_stream(
+        iter(stream),
+        runtime=runtime,
+        persona=SimpleNamespace(persona_id="p1"),
+        building_id="b1",
+        node_def=SimpleNamespace(id="llm"),
+        state={"_pulse_id": "pulse-1"},
+        pipeline_msg_id="msg-1",
+        sub_seq_start=0,
+        cancellation_token=None,
+        event_callback=None,
+        emit_building_id="b1",
+    )
+    calls = runtime._emit_sub_speak.call_args_list
+    assert len(calls) == 1
+    assert calls[0].args[3] == "調べてくるね"
+    assert calls[0].kwargs.get("phase") == "commentary"
+    assert calls[0].kwargs.get("reset_stream", False) is False
+
+
+@pytest.mark.asyncio
+async def test_partial_commentary_tail_flushes_when_final_answer_is_non_voiceable():
+    stream = [
+        {"type": "phase", "phase": "commentary"},
+        "まず確認するね。",
+        "調べてくるよ",  # unpunctuated second sentence
+        {"type": "phase", "phase": "final_answer"},
+        "\n",
+        "<in_heart>秘密</in_heart>",
+    ]
+    runtime = MagicMock()
+    runtime._effective_building_id.return_value = "b1"
+    await _consume_pipeline_stream(
+        iter(stream),
+        runtime=runtime,
+        persona=SimpleNamespace(persona_id="p1"),
+        building_id="b1",
+        node_def=SimpleNamespace(id="llm"),
+        state={"_pulse_id": "pulse-1"},
+        pipeline_msg_id="msg-1",
+        sub_seq_start=0,
+        cancellation_token=None,
+        event_callback=None,
+        emit_building_id="b1",
+    )
+    calls = runtime._emit_sub_speak.call_args_list
+    assert len(calls) == 2
+    assert calls[0].args[3] == "まず確認するね。"
+    assert calls[0].kwargs.get("phase") == "commentary"
+    assert calls[1].args[3] == "調べてくるよ"
+    assert calls[1].kwargs.get("phase") == "commentary"
+    assert all(not c.kwargs.get("reset_stream") for c in calls)
+
+
 # ---------------------------------------------------------------------------
 # 4. RuntimeEmitters: emit_sub_speak reset_stream & non-streaming voice filter
 # ---------------------------------------------------------------------------

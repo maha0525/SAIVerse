@@ -3200,6 +3200,12 @@ async def _consume_pipeline_stream(
     preempted_to_final = False
     final_phase_pending_body = False
     final_answer_start_pos: Optional[int] = None
+    # commentary の末尾に句読点なしの未送出残余がある状態で final_answer へ
+    # 移ったとき、発話可能な final_answer が確定するまで残余を退避しておく。
+    # final_answer が <in_heart> や記号のみで終わった場合は終端で commentary として flush する。
+    held_commentary_tail: Optional[str] = None
+    held_commentary_phase: Optional[str] = None
+    emitted_final_answer_tts = False
     # この stream が属する部屋。下書き行を作った部屋が渡されればそれが正で、
     # 渡されなければ stream 開始時の現在地を 1 回だけ引く。
     stream_building_id = emit_building_id or runtime._effective_building_id(
@@ -3239,20 +3245,31 @@ async def _consume_pipeline_stream(
 
     def _emit_fragment(fragment: str) -> None:
         """voice-able な fragment を 1 つ sub-speak として送出。"""
-        nonlocal saw_commentary_tts
+        nonlocal saw_commentary_tts, held_commentary_tail, held_commentary_phase, emitted_final_answer_tts
         from saiverse.content_tags import strip_in_heart, strip_user_only
         from saiverse.marker_parser import strip_marks
 
         voiceable = strip_marks(strip_user_only(strip_in_heart(fragment)))
         if not _has_voiceable_content(voiceable):
             return
-        if current_phase == "final_answer" and saw_commentary_tts and not preempted_to_final:
+        if (
+            current_phase == "final_answer"
+            and not preempted_to_final
+            and (saw_commentary_tts or held_commentary_tail is not None)
+        ):
             if not _final_answer_ready_to_preempt(fragment):
                 return
-            _trigger_final_preempt()
+            held_commentary_tail = None
+            held_commentary_phase = None
+            if saw_commentary_tts:
+                _trigger_final_preempt()
         _dispatch_sub_speak(fragment)
         if current_phase == "commentary":
             saw_commentary_tts = True
+        elif current_phase == "final_answer":
+            emitted_final_answer_tts = True
+            held_commentary_tail = None
+            held_commentary_phase = None
 
     def _spell_line_skip_to(buf: str, m: Any) -> int:
         """``m`` が捉えた唱えごとの行の **直後** の位置を返す。まだ行が終わって
@@ -3299,9 +3316,35 @@ async def _consume_pipeline_stream(
                     elif chunk_type == "phase":
                         next_phase = normalize_phase(chunk.get("phase"))
                         if next_phase == "final_answer" and current_phase != "final_answer":
+                            if (
+                                pipeline_msg_id
+                                and current_phase == "commentary"
+                                and spell_line_start is None
+                            ):
+                                _cur_buf = "".join(text_chunks)
+                                if last_emit_pos < len(_cur_buf):
+                                    _tail = _cur_buf[last_emit_pos:].rstrip()
+                                    if _tail:
+                                        held_commentary_tail = _tail
+                                        held_commentary_phase = current_phase
+                                last_emit_pos = len(_cur_buf)
                             final_phase_pending_body = True
                             final_answer_start_pos = None
                         elif next_phase != "final_answer":
+                            if (
+                                pipeline_msg_id
+                                and held_commentary_tail
+                                and not emitted_final_answer_tts
+                                and not preempted_to_final
+                            ):
+                                _prev_phase = current_phase
+                                current_phase = held_commentary_phase or "commentary"
+                                try:
+                                    _emit_fragment(held_commentary_tail)
+                                finally:
+                                    current_phase = _prev_phase
+                                held_commentary_tail = None
+                                held_commentary_phase = None
                             final_phase_pending_body = False
                         current_phase = next_phase
                     continue
@@ -3336,12 +3379,15 @@ async def _consume_pipeline_stream(
                         spell_line_start = None
                     if (
                         current_phase == "final_answer"
-                        and saw_commentary_tts
                         and not preempted_to_final
+                        and (saw_commentary_tts or held_commentary_tail is not None)
                         and final_answer_start_pos is not None
                         and _final_answer_ready_to_preempt(_buf[final_answer_start_pos:])
                     ):
-                        _trigger_final_preempt()
+                        held_commentary_tail = None
+                        held_commentary_phase = None
+                        if saw_commentary_tts:
+                            _trigger_final_preempt()
                     while True:
                         if spell_line_start is not None:
                             # 唱えごとの行の途中。行が終わったら、その行だけを飛ばして
@@ -3395,6 +3441,20 @@ async def _consume_pipeline_stream(
     # 不完全な行は本文ではない。
     if pipeline_msg_id and spell_line_start is None and last_emit_pos < len(text):
         _emit_fragment(text[last_emit_pos:].rstrip())
+
+    if (
+        pipeline_msg_id
+        and not cancelled
+        and not emitted_final_answer_tts
+        and not preempted_to_final
+        and held_commentary_tail
+    ):
+        _prev_phase = current_phase
+        current_phase = held_commentary_phase or "commentary"
+        try:
+            _emit_fragment(held_commentary_tail)
+        finally:
+            current_phase = _prev_phase
 
     return text, sub_seq, spell_detected, cancelled
 
