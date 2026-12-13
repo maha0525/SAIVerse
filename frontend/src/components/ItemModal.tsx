@@ -1,14 +1,19 @@
 import { apiFetch } from '@/i18n/api';
 import { getFormatLocale, t as uiText } from '@/i18n/core';
 import { useLocale } from '@/i18n/useLocale';
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { X, FileText, Code2, Pencil, Save, XCircle, Trash2, Settings, ArrowRightLeft, Package, PackagePlus, PackageOpen, Check, Square, Image as ImageIcon, File } from 'lucide-react';
-import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
+import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkBreaks from 'remark-breaks';
 import styles from './ItemModal.module.css';
 import SaiverseLink from './SaiverseLink';
+import SaiverseMarkdownImage from './SaiverseMarkdownImage';
 import ModalOverlay from './common/ModalOverlay';
+
+const ITEM_MARKDOWN_REMARK_PLUGINS = [remarkGfm, remarkBreaks];
+const itemMarkdownUrlTransform = (url: string) =>
+    url.startsWith('saiverse://') ? url : defaultUrlTransform(url);
 
 interface Item {
     id: string;
@@ -119,6 +124,23 @@ export default function ItemModal({ isOpen, onClose, item, onItemUpdated, onWorl
 
     // Nested item modal for viewing items inside bags
     const [nestedItem, setNestedItem] = useState<Item | null>(null);
+
+    const itemContextBuildingId =
+        (itemDetails?.OWNER_KIND === 'building' ? itemDetails.OWNER_ID : currentBuildingId) || undefined;
+    const itemContextPersonaId =
+        (itemDetails?.OWNER_KIND === 'persona' ? itemDetails.OWNER_ID : undefined) || undefined;
+
+    const markdownComponents = useMemo<Components>(() => ({
+        a: ({ href, children }) => <SaiverseLink href={href} personaId={itemContextPersonaId}>{children}</SaiverseLink>,
+        img: ({ src, alt }) => (
+            <SaiverseMarkdownImage
+                src={src}
+                alt={alt}
+                className={styles.markdownImage}
+                context={{ buildingId: itemContextBuildingId, personaId: itemContextPersonaId }}
+            />
+        ),
+    }), [itemContextBuildingId, itemContextPersonaId]);
 
     // まとめ収納 (部屋 ⇔ Bag) の状態
     const [bulkMode, setBulkMode] = useState<BulkMode>(null);
@@ -858,11 +880,9 @@ export default function ItemModal({ isOpen, onClose, item, onItemUpdated, onWorl
                                 ) : isMarkdown ? (
                                     <div className={styles.markdownContent}>
                                         <ReactMarkdown
-                                            remarkPlugins={[remarkGfm, remarkBreaks]}
-                                            urlTransform={(url) => url.startsWith('saiverse://') ? url : defaultUrlTransform(url)}
-                                            components={{
-                                                a: ({ href, children }) => <SaiverseLink href={href}>{children}</SaiverseLink>,
-                                            }}
+                                            remarkPlugins={ITEM_MARKDOWN_REMARK_PLUGINS}
+                                            urlTransform={itemMarkdownUrlTransform}
+                                            components={markdownComponents}
                                         >{content}</ReactMarkdown>
                                     </div>
                                 ) : (

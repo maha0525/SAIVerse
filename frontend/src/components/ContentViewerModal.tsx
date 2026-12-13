@@ -4,10 +4,11 @@ import { useLocale } from '@/i18n/useLocale';
 import { apiFetch } from '@/i18n/api';
 
 
-import React, { useState, useEffect } from 'react';
-import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
+import React, { useState, useEffect, useMemo } from 'react';
+import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import remarkBreaks from 'remark-breaks';
 import SaiverseLink from './SaiverseLink';
+import SaiverseMarkdownImage from './SaiverseMarkdownImage';
 import { X } from 'lucide-react';
 import ModalOverlay from '@/components/common/ModalOverlay';
 import styles from './ContentViewerModal.module.css';
@@ -79,19 +80,32 @@ function parseMessageLog(raw: string): ParsedMessage[] | null {
     return messages.length > 0 ? messages : null;
 }
 
+const VIEWER_REMARK_PLUGINS = [remarkBreaks];
+const viewerUrlTransform = (url: string) =>
+    url.startsWith('saiverse://') ? url : defaultUrlTransform(url);
+
 function MessageLogView({ content, personaId }: { content: string; personaId?: string }) {
     useLocale();
+    const markdownComponents = useMemo<Components>(() => ({
+        a: ({ href, children }) => <SaiverseLink href={href} personaId={personaId}>{children}</SaiverseLink>,
+        img: ({ src, alt }) => (
+            <SaiverseMarkdownImage
+                src={src}
+                alt={alt}
+                className={styles.markdownImage}
+                context={{ personaId }}
+            />
+        ),
+    }), [personaId]);
     const messages = parseMessageLog(content);
     if (!messages) {
         // Fallback to plain markdown
         return (
             <div className={styles.content}>
                 <ReactMarkdown
-                    remarkPlugins={[remarkBreaks]}
-                    urlTransform={(url) => url.startsWith('saiverse://') ? url : defaultUrlTransform(url)}
-                    components={{
-                        a: ({ href, children }) => <SaiverseLink href={href} personaId={personaId}>{children}</SaiverseLink>,
-                    }}
+                    remarkPlugins={VIEWER_REMARK_PLUGINS}
+                    urlTransform={viewerUrlTransform}
+                    components={markdownComponents}
                 >{content}</ReactMarkdown>
             </div>
         );
@@ -154,6 +168,18 @@ export default function ContentViewerModal({ isOpen, onClose, uri, personaId }: 
             });
     }, [isOpen, uri, personaId]);
 
+    const markdownComponents = useMemo<Components>(() => ({
+        a: ({ href, children }) => <SaiverseLink href={href} personaId={personaId}>{children}</SaiverseLink>,
+        img: ({ src, alt }) => (
+            <SaiverseMarkdownImage
+                src={src}
+                alt={alt}
+                className={styles.markdownImage}
+                context={{ personaId }}
+            />
+        ),
+    }), [personaId]);
+
     if (!isOpen) return null;
 
     const isMessageLog = contentType === 'message_log' || contentType === 'message';
@@ -186,11 +212,9 @@ export default function ContentViewerModal({ isOpen, onClose, uri, personaId }: 
                         ) : (
                             <div className={styles.content}>
                                 <ReactMarkdown
-                                    remarkPlugins={[remarkBreaks]}
-                                    urlTransform={(url) => url.startsWith('saiverse://') ? url : defaultUrlTransform(url)}
-                                    components={{
-                                        a: ({ href, children }) => <SaiverseLink href={href} personaId={personaId}>{children}</SaiverseLink>,
-                                    }}
+                                    remarkPlugins={VIEWER_REMARK_PLUGINS}
+                                    urlTransform={viewerUrlTransform}
+                                    components={markdownComponents}
                                 >
                                     {content}
                                 </ReactMarkdown>

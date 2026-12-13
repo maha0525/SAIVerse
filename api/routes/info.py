@@ -659,6 +659,283 @@ def get_item_content(item_id: str, thumb: int = 0, manager = Depends(get_manager
     else:
         return {"type": item_type, "message": "No content to display"}
 
+
+_SERVABLE_IMAGE_MEDIA_TYPES: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+    ".avif": "image/avif",
+    ".ico": "image/x-icon",
+}
+
+
+def _user_icons_dir_readonly(home: Optional[Path]) -> Path:
+    """Resolve the user icons directory without creating folders on GET."""
+    import os
+
+    from saiverse.data_paths import ICONS_DIR, USER_DATA_DIR
+
+    env_user_data = os.getenv("SAIVERSE_USER_DATA_DIR")
+    if env_user_data:
+        return Path(env_user_data) / ICONS_DIR
+    if home is not None:
+        return home / "user_data" / ICONS_DIR
+    return USER_DATA_DIR / ICONS_DIR
+
+
+def _allowed_image_roots(base_home: Path, user_icons_dir: Path) -> tuple[Path, ...]:
+    """Sub-roots allowed to serve building/persona images (never DB/persona/backup roots)."""
+    import os
+
+    from saiverse.data_paths import PROJECT_ROOT
+
+    roots: List[Path] = [
+        base_home / "image",
+        user_icons_dir,
+        PROJECT_ROOT / "builtin_data" / "icons",
+        PROJECT_ROOT / "assets",
+        PROJECT_ROOT / "expansion_data",
+        PROJECT_ROOT / "user_data" / "icons",
+    ]
+    configured = os.getenv("SAIVERSE_EXTERNAL_FILE_ROOTS", "")
+    roots.extend(
+        Path(value.strip()).expanduser()
+        for value in configured.split(os.pathsep)
+        if value.strip()
+    )
+    return tuple(root.resolve() for root in roots)
+
+
+def _require_raster_media_type(path: Path) -> str:
+    media_type = _SERVABLE_IMAGE_MEDIA_TYPES.get(path.suffix.lower())
+    if media_type is None:
+        raise HTTPException(status_code=403, detail="File type is not a servable raster image")
+    return media_type
+
+
+def _resolve_stored_image_path(
+    raw_path: str, *, home: Optional[Path] = None,
+) -> Tuple[Path, str]:
+    """Resolve a stored Building/AI image reference to an allowed local raster image.
+
+    Accepts the formats persisted in ``Building.IMAGE_PATH`` / ``AI.APPEARANCE_IMAGE_PATH`` /
+    ``AI.AVATAR_IMAGE``:
+    - ``/api/media/images/<name>`` / ``/api/static/uploads/<name>`` / ``saiverse://image/<name>``
+    - ``/api/static/user_icons/<name>`` / ``/api/static/builtin_icons/<name>`` /
+      ``/api/static/icons/<name>`` / ``/api/static/<name>``
+    - Relative or absolute filesystem paths inside image/icon/assets/external roots
+      (with legacy ``image/`` recovery when no traversal is present)
+
+    Always enforces path containment (``safe_child_path`` + image-only roots +
+    ``enforce_allowed_file_path``) **before** touching the filesystem, rejects non-raster
+    suffixes (``.db``, ``.html``, ``.svg``, etc.) with HTTP 403, and verifies ``is_file()``
+    (HTTP 404 when absent).
+    """
+    from urllib.parse import unquote
+
+    from saiverse.data_paths import PROJECT_ROOT, get_saiverse_home
+    from saiverse.file_policy import enforce_allowed_file_path, safe_child_path
+
+    raw = (raw_path or "").strip()
+    if not raw:
+        raise HTTPException(status_code=404, detail="Image not configured")
+    if "\x00" in raw:
+        raise HTTPException(status_code=403, detail="Invalid image path")
+
+    base_home = home or get_saiverse_home()
+    user_icons_dir = _user_icons_dir_readonly(home)
+    image_roots = _allowed_image_roots(base_home, user_icons_dir)
+
+    def _try_inside_image_roots(candidate: Path) -> Optional[Path]:
+        try:
+            resolved = enforce_allowed_file_path(candidate, home=base_home)
+        except (OSError, ValueError):
+            return None
+        if any(resolved == root or resolved.is_relative_to(root) for root in image_roots):
+            return resolved
+        return None
+
+    def _child_in(parent: Path, relative: str) -> Tuple[Path, str]:
+        unquoted = unquote(relative)
+        if not unquoted.strip():
+            raise HTTPException(status_code=404, detail="Image not configured")
+        try:
+            candidate = safe_child_path(parent, unquoted)
+        except ValueError:
+            raise HTTPException(status_code=403, detail="Image path is outside configured storage roots")
+        resolved = _try_inside_image_roots(candidate)
+        if resolved is None:
+            raise HTTPException(status_code=403, detail="Image path is outside configured storage roots")
+        media_type = _require_raster_media_type(resolved)
+        if not resolved.is_file():
+            raise HTTPException(status_code=404, detail="Image file not found")
+        return resolved, media_type
+
+    # API / saiverse:// URL forms
+    if raw.startswith(("/api/", "saiverse://")):
+        clean = raw.split("#", 1)[0].split("?", 1)[0]
+        url_roots = (
+            ("/api/media/images/", base_home / "image"),
+            ("/api/static/uploads/", base_home / "image"),
+            ("saiverse://image/", base_home / "image"),
+            ("/api/static/user_icons/", user_icons_dir),
+            ("/api/static/builtin_icons/", PROJECT_ROOT / "builtin_data" / "icons"),
+            ("/api/static/icons/", PROJECT_ROOT / "builtin_data" / "icons"),
+            ("/api/static/", PROJECT_ROOT / "assets"),
+        )
+        for prefix, root_dir in url_roots:
+            if clean.startswith(prefix):
+                return _child_in(root_dir, clean[len(prefix):])
+        raise HTTPException(status_code=404, detail="Unsupported image reference")
+
+    if raw.startswith(("http://", "https://")):
+        raise HTTPException(status_code=404, detail="External image URL is not locally servable")
+
+    # Reject UNC / network share paths (including mixed-slash variants) before touching the OS.
+    if raw.replace("\\", "/").startswith("//"):
+        raise HTTPException(status_code=403, detail="File path is outside configured storage roots")
+
+    path = Path(raw).expanduser() if raw.startswith("~") else Path(raw)
+
+    # Reject any parent traversal upfront — even if it stays inside SAIVERSE_HOME.
+    if ".." in path.parts:
+        raise HTTPException(status_code=403, detail="File path is outside configured storage roots")
+
+    def _try_legacy_image_recovery() -> Optional[Tuple[Path, str]]:
+        image_dir = base_home / "image"
+        parts = path.parts
+        recovery_relatives: List[str] = []
+        if "image" in parts:
+            idx = parts.index("image")
+            rel_parts = parts[idx + 1:]
+            if rel_parts:
+                recovery_relatives.append("/".join(rel_parts))
+        if path.name:
+            recovery_relatives.append(path.name)
+
+        for rel in recovery_relatives:
+            try:
+                recovered = safe_child_path(image_dir, rel)
+            except ValueError:
+                continue
+            resolved = _try_inside_image_roots(recovered)
+            if resolved is None:
+                continue
+            media_type = _SERVABLE_IMAGE_MEDIA_TYPES.get(resolved.suffix.lower())
+            if media_type is not None and resolved.is_file():
+                return resolved, media_type
+        return None
+
+    # Drive-relative Windows forms (e.g., "C:foo.png") are rejected without touching disk.
+    if path.drive and not path.is_absolute():
+        raise HTTPException(status_code=403, detail="File path is outside configured storage roots")
+
+    is_anchored = path.is_absolute() or bool(path.drive) or bool(path.root)
+    if is_anchored:
+        resolved = _try_inside_image_roots(path)
+        if resolved is not None:
+            media_type = _require_raster_media_type(resolved)
+            if resolved.is_file():
+                return resolved, media_type
+            raise HTTPException(status_code=404, detail="Image file not found")
+
+        # Outside allowed image roots: never stat the raw path (no existence oracle).
+        # Only recover a migrated copy that already lives inside base_home/image/.
+        recovered = _try_legacy_image_recovery()
+        if recovered is not None:
+            return recovered
+        raise HTTPException(status_code=403, detail="File path is outside configured storage roots")
+
+    # Pure relative path (no "..", no drive, no root)
+    any_inside_image_roots = False
+    for candidate in (base_home / path, PROJECT_ROOT / path):
+        resolved = _try_inside_image_roots(candidate)
+        if resolved is None:
+            continue
+        any_inside_image_roots = True
+        media_type = _require_raster_media_type(resolved)
+        if resolved.is_file():
+            return resolved, media_type
+
+    recovered = _try_legacy_image_recovery()
+    if recovered is not None:
+        return recovered
+
+    if any_inside_image_roots:
+        raise HTTPException(status_code=404, detail="Image file not found")
+    raise HTTPException(status_code=403, detail="File path is outside configured storage roots")
+
+
+def _manager_home_path(manager: Any) -> Optional[Path]:
+    raw_home = getattr(manager, "saiverse_home", None)
+    return Path(raw_home) if isinstance(raw_home, (str, Path)) else None
+
+
+@router.get("/building/{building_id}/image")
+def get_building_image(building_id: str, manager = Depends(get_manager)):
+    """Serve a building's interior image (target of ``saiverse://building/<id>/image``)."""
+    from database.models import Building as BuildingModel
+    from database.session import SessionLocal
+
+    session = SessionLocal()
+    try:
+        db_building = (
+            session.query(BuildingModel)
+            .filter(BuildingModel.BUILDINGID == building_id)
+            .first()
+        )
+        raw_path = db_building.IMAGE_PATH if db_building else None
+    finally:
+        session.close()
+
+    if not raw_path:
+        raise HTTPException(status_code=404, detail=f"Building image not found: {building_id}")
+
+    resolved, media_type = _resolve_stored_image_path(
+        raw_path, home=_manager_home_path(manager),
+    )
+    return FileResponse(
+        resolved,
+        media_type=media_type,
+        headers={"X-Content-Type-Options": "nosniff"},
+    )
+
+
+@router.get("/persona/{persona_id}/image")
+def get_persona_image(persona_id: str, manager = Depends(get_manager)):
+    """Serve a persona's appearance image (target of ``saiverse://persona/<id>/image``).
+
+    Prefers ``AI.APPEARANCE_IMAGE_PATH`` (matching ``get_visual_context`` and
+    ``resolve_extended_media_uri``); falls back to ``AI.AVATAR_IMAGE`` only when
+    no appearance image is configured.
+    """
+    from database.models import AI as AIModel
+    from database.session import SessionLocal
+
+    session = SessionLocal()
+    try:
+        db_ai = session.query(AIModel).filter(AIModel.AIID == persona_id).first()
+        appearance_path = (db_ai.APPEARANCE_IMAGE_PATH or "").strip() if db_ai else ""
+        avatar_path = (db_ai.AVATAR_IMAGE or "").strip() if db_ai else ""
+    finally:
+        session.close()
+
+    raw_path = appearance_path or avatar_path
+    if not raw_path:
+        raise HTTPException(status_code=404, detail=f"Persona image not found: {persona_id}")
+
+    resolved, media_type = _resolve_stored_image_path(
+        raw_path, home=_manager_home_path(manager),
+    )
+    return FileResponse(
+        resolved,
+        media_type=media_type,
+        headers={"X-Content-Type-Options": "nosniff"},
+    )
+
 @router.get("/models")
 def list_available_models():
     """Get list of available models for persona configuration.
