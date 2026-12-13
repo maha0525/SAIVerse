@@ -94,7 +94,7 @@ from .utils import positive_token_count
 LOG = logging.getLogger("saiverse.llm_clients.openai_codex")
 
 CODEX_BASE_URL = "https://chatgpt.com/backend-api/codex"
-SUPPORTED_REASONING_EFFORTS = ("low", "medium", "high", "xhigh")
+SUPPORTED_REASONING_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # Pre-emptively refresh when access_token has less than this many seconds left
 TOKEN_REFRESH_LEEWAY_SECONDS = 60.0
 # Skip the pre-send refresh when the store was refreshed less than this many
