@@ -34,7 +34,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Callable, Dict, FrozenSet, List, NamedTuple, Optional, Set, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 from llm_clients.base import usage_event_time
 
@@ -3046,6 +3046,7 @@ def _call_sluice_llm(
     span_new_count: Optional[int],
     window_anchor_id: Optional[str] = None,
     model_key: Optional[str] = None,
+    frozen_perception_blocks: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """LLM 呼び出しフェーズ (context 組み → generate → usage → 検証)。
 
@@ -3096,12 +3097,16 @@ def _call_sluice_llm(
     # (実行中の前進はむしろ prefix を変えてキャッシュを壊していた)。
     # context_meta: 今回の prefix の anchor を call-local で受け取る (§3.2)。
     context_meta: Dict[str, Any] = {}
+    extra_prepare_kwargs: Dict[str, Any] = {}
+    if frozen_perception_blocks is not None:
+        extra_prepare_kwargs["frozen_perception_blocks"] = frozen_perception_blocks
     context_messages = list(runtime._prepare_context(
         persona, building_id, None, model_key=execution_context.model_key,
         context_meta=context_meta,
         # コア記憶・手帳の記憶抽出はメインラインへの一手 = ペルソナ本人の判断として残る。
         persona_voiced=True,
         pinned_anchor_id=window_anchor_id,
+        **extra_prepare_kwargs,
     ) or [])
     # 見た集合の一次情報 (Codex 第四巡 修正 1): _prepare_context が**実際に
     # プロンプトへ組み込んだ**履歴メッセージの ID 列を out-param で受け取る。
@@ -3253,6 +3258,7 @@ def run_sluice(
     finalize: bool = True,
     window_anchor_id: Optional[str] = None,
     model_key: Optional[str] = None,
+    frozen_perception_blocks: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Sluice (記憶抽出) 本体。押し出し直前のメインライン prefix に 1 手足して抽出を判断させる。
 
@@ -3291,6 +3297,12 @@ def run_sluice(
         model_key: 呼び出し元 (run_metabolism) が窓を撮った model。プロンプト
             組成 (head / 圧縮 / prefix) と LLM 呼び出しをこの model の
             Session に揃える。None は互換経路で standard tier を解決する。
+        frozen_perception_blocks: 呼び出し元 (run_metabolism) が Chronicle 生成前に
+            取得・凍結した描画済み知覚ブロック列。渡されると Sluice のプロンプト
+            組成は DB の ``perception_batches`` を再照会せずこの凍結列を使う
+            (Chronicle の付記刻印 ``annexed_entry_id`` や部屋状態の置き直し・復元で
+            直前ターンの warm prefix cache が割れるのを防ぐ)。空リスト ``[]`` は
+            「知覚 0 件で凍結」、``None`` は互換経路・取得失敗時のライブ照会。
 
     Returns:
         {"ops_applied": int, "ops_failed": int,
@@ -3464,6 +3476,7 @@ def run_sluice(
                 lifecycle, persona, building_id, span_end_full,
                 span_new_count, window_anchor_id=window_anchor_id,
                 model_key=model_key,
+                frozen_perception_blocks=frozen_perception_blocks,
             )
         except Exception as exc:
             # LLM 失敗・出力不適合 = 適用前の検証棄却 (副作用ゼロ) → failed。

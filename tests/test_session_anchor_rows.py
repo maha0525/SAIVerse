@@ -1546,7 +1546,8 @@ def test_manual_compaction_with_failing_sluice_shrinks_only_with_a_record(
 
     def _failing_sluice(lifecycle, persona_, building_id, current_messages,
                         evict_count, event_callback=None, finalize=False,
-                        window_anchor_id=None, model_key=None):
+                        window_anchor_id=None, model_key=None,
+                        frozen_perception_blocks=None):
         # 起点の凍結 (2026-08-24): 呼び出し元が実行頭に撮った窓の起点が
         # window_anchor_id で渡ってくる。
         pinned.append((window_anchor_id, model_key))
