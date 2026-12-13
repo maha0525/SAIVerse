@@ -28,6 +28,9 @@ from .schema_utils import normalize_schema_for_strict_json_output
 from .system_notice import redact_passphrase
 
 _SCHEMA_NAME_SANITIZE_RE = re.compile(r"[^a-zA-Z0-9_-]+")
+DYNAMIC_CACHE_METADATA_KEYS = ("__realtime_context__", "__auto_recall__")
+_EXPLICIT_BREAKPOINT_LIMIT = 4
+_HISTORY_BREAKPOINT_STRIDE = 8
 _CHAT_AUDIO_FORMAT_TO_MIME = {
     "mp3": "audio/mpeg",
     "mpeg": "audio/mpeg",
@@ -275,6 +278,7 @@ def build_responses_input(
     passphrase: str = "",
     system_placement: str = "developer",
     log: logging.Logger,
+    dynamic_items_out: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[str, List[Dict[str, Any]]]:
     """Lower SAIVerse messages into Responses API ``(instructions, input_items)``.
 
@@ -286,6 +290,13 @@ def build_responses_input(
           bills them uncached). Returns ``instructions = ""``.
         * ``"instructions"`` (for ``OpenAICodexClient``): collects ``role ==
           "system"`` messages into the top-level ``instructions`` string.
+    ``dynamic_items_out``:
+        When provided, receives references to ``input_items`` emitted from
+        ephemeral dynamic messages (carrying any key in
+        :data:`DYNAMIC_CACHE_METADATA_KEYS`) so explicit prompt caching can
+        place breakpoints strictly before volatile content even when earlier
+        messages expand into multiple ``output_phases`` / ``function_call``
+        items or trailing ``configuration_update`` items are inserted.
     """
     instructions_parts: List[str] = []
     input_items: List[Dict[str, Any]] = []
@@ -293,41 +304,56 @@ def build_responses_input(
     def _flat(content: Any) -> str:
         return redact_passphrase(flatten_content_text(content), passphrase)
 
+    def _is_dynamic(msg: Dict[str, Any]) -> bool:
+        meta = msg.get("metadata")
+        return isinstance(meta, dict) and any(
+            bool(meta.get(key)) for key in DYNAMIC_CACHE_METADATA_KEYS
+        )
+
+    def _emit(item: Dict[str, Any], *, is_dynamic: bool) -> None:
+        input_items.append(item)
+        if is_dynamic and dynamic_items_out is not None:
+            dynamic_items_out.append(item)
+
     for msg in messages:
         role = msg.get("role")
+        is_dynamic = _is_dynamic(msg)
 
         if role == "tool":
-            input_items.append(
+            _emit(
                 {
                     "type": "function_call_output",
                     "call_id": msg.get("tool_call_id") or msg.get("call_id") or "",
                     "output": _flat(msg.get("content")),
-                }
+                },
+                is_dynamic=is_dynamic,
             )
             continue
 
         if role == "assistant" and msg.get("tool_calls"):
             text_part = _flat(msg.get("content"))
             if text_part:
-                input_items.append(
+                _emit(
                     {
                         "type": "message",
                         "role": "assistant",
                         "content": [{"type": "output_text", "text": text_part}],
-                    }
+                    },
+                    is_dynamic=is_dynamic,
                 )
             for tc in msg.get("tool_calls") or []:
                 fn = tc.get("function") or {}
                 args_value = fn.get("arguments")
                 if isinstance(args_value, dict):
                     args_value = json.dumps(args_value, ensure_ascii=False)
-                input_items.append(
+                _emit(
                     {
                         "type": "function_call",
                         "call_id": tc.get("id") or "",
                         "name": fn.get("name", ""),
                         "arguments": redact_passphrase(args_value or "", passphrase),
-                    }
+                    },
+                    is_dynamic=is_dynamic,
                 )
             continue
 
@@ -336,12 +362,13 @@ def build_responses_input(
             text = flatten_content_text(msg.get("content"))
             if text:
                 if system_placement == "developer":
-                    input_items.append(
+                    _emit(
                         {
                             "type": "message",
                             "role": "developer",
                             "content": [{"type": "input_text", "text": text}],
-                        }
+                        },
+                        is_dynamic=is_dynamic,
                     )
                 else:
                     instructions_parts.append(text)
@@ -352,12 +379,13 @@ def build_responses_input(
             # the passphrase in their ``pass`` attribute, and ordinary user text
             # was already masked by present_system_notices.
             parts = user_content_to_responses_parts(msg.get("content"), log=log)
-            input_items.append(
+            _emit(
                 {
                     "type": "message",
                     "role": "user",
                     "content": parts,
-                }
+                },
+                is_dynamic=is_dynamic,
             )
             continue
 
@@ -379,14 +407,15 @@ def build_responses_input(
                     }
                     if entry["phase"] is not None:
                         item["phase"] = entry["phase"]
-                    input_items.append(item)
+                    _emit(item, is_dynamic=is_dynamic)
                 continue
-            input_items.append(
+            _emit(
                 {
                     "type": "message",
                     "role": "assistant",
                     "content": [{"type": "output_text", "text": text}],
-                }
+                },
+                is_dynamic=is_dynamic,
             )
             continue
 
@@ -394,6 +423,152 @@ def build_responses_input(
 
     instructions = "\n\n".join(instructions_parts)
     return instructions, input_items
+
+
+def _last_eligible_breakpoint_part_index(item: Any) -> Optional[int]:
+    """Return the last content-part index in ``item`` accepting ``prompt_cache_breakpoint``.
+
+    Per OpenAI Responses API OpenAPI schema (``openai 3.7.0``), only
+    ``input_text`` (non-empty), ``input_image``, and ``input_file`` blocks on
+    ``developer`` / ``user`` messages accept ``prompt_cache_breakpoint``.
+    ``output_text``, ``input_audio``, ``input_video_reference``,
+    ``function_call``, ``function_call_output``, and ``configuration_update``
+    are strictly excluded.
+    """
+    if not isinstance(item, dict):
+        return None
+    if item.get("type") != "message":
+        return None
+    if item.get("role") not in ("developer", "user"):
+        return None
+    content = item.get("content")
+    if not isinstance(content, list):
+        return None
+    for idx in range(len(content) - 1, -1, -1):
+        part = content[idx]
+        if not isinstance(part, dict):
+            continue
+        ptype = part.get("type")
+        if ptype == "input_text":
+            text = part.get("text")
+            if isinstance(text, str) and bool(text):
+                return idx
+        elif ptype in ("input_image", "input_file"):
+            return idx
+    return None
+
+
+def apply_explicit_prompt_cache_breakpoints(
+    input_items: List[Dict[str, Any]],
+    *,
+    dynamic_items: Optional[List[Dict[str, Any]]] = None,
+    max_breakpoints: int = _EXPLICIT_BREAKPOINT_LIMIT,
+    history_stride: int = _HISTORY_BREAKPOINT_STRIDE,
+) -> int:
+    """Attach up to ``max_breakpoints`` explicit ``prompt_cache_breakpoint`` markers.
+
+    Places:
+      1. One head anchor on the last eligible item of the leading consecutive
+         ``developer`` message block (before any dynamic item).
+      2. Up to ``remaining_slots`` breakpoints on eligible items in the stable
+         conversation history strictly before the first ephemeral dynamic item
+         (or before a trailing ``user`` / ``configuration_update`` prompt when
+         no dynamic item is present): the latest ``remaining_slots - 1`` items
+         for exact +0/+1 turn hits (and +2 when no leading developer head is
+         present), plus one deterministic ``history_stride`` anchor earlier in
+         the history to retain cache hits across +2..+(stride - 1) shifts and
+         multi-spell bursts.
+
+    Copies modified item/content/part dicts shallowly so caller-owned message
+    structures are never mutated. Returns the number of breakpoints placed.
+    """
+    if not input_items or max_breakpoints <= 0:
+        return 0
+
+    dynamic_ids = {id(item) for item in (dynamic_items or ())}
+    first_dynamic_index: Optional[int] = None
+    if dynamic_ids:
+        for idx, item in enumerate(input_items):
+            if id(item) in dynamic_ids:
+                first_dynamic_index = idx
+                break
+
+    dev_scan_limit = (
+        first_dynamic_index if first_dynamic_index is not None else len(input_items)
+    )
+    head_bp_idx: Optional[int] = None
+    post_dev_start = 0
+    for idx in range(dev_scan_limit):
+        item = input_items[idx]
+        if (
+            isinstance(item, dict)
+            and item.get("type") == "message"
+            and item.get("role") == "developer"
+        ):
+            post_dev_start = idx + 1
+            if _last_eligible_breakpoint_part_index(item) is not None:
+                head_bp_idx = idx
+        else:
+            break
+
+    if first_dynamic_index is not None:
+        stable_limit_exclusive = first_dynamic_index
+    else:
+        stable_limit_exclusive = len(input_items)
+        if (
+            stable_limit_exclusive > 0
+            and isinstance(input_items[stable_limit_exclusive - 1], dict)
+            and input_items[stable_limit_exclusive - 1].get("type") == "message"
+            and input_items[stable_limit_exclusive - 1].get("role") == "user"
+        ):
+            stable_limit_exclusive -= 1
+        if (
+            stable_limit_exclusive > 0
+            and isinstance(input_items[stable_limit_exclusive - 1], dict)
+            and input_items[stable_limit_exclusive - 1].get("type")
+            == "configuration_update"
+        ):
+            stable_limit_exclusive -= 1
+
+    eligible_history: List[int] = [
+        idx
+        for idx in range(post_dev_start, max(post_dev_start, stable_limit_exclusive))
+        if _last_eligible_breakpoint_part_index(input_items[idx]) is not None
+    ]
+
+    selected: List[int] = []
+    if head_bp_idx is not None:
+        selected.append(head_bp_idx)
+
+    remaining_slots = max_breakpoints - len(selected)
+    if remaining_slots > 0 and eligible_history:
+        m = len(eligible_history)
+        if m <= remaining_slots:
+            selected.extend(eligible_history)
+        elif remaining_slots == 1:
+            selected.append(eligible_history[-1])
+        else:
+            stride = max(1, int(history_stride))
+            recent_count = remaining_slots - 1
+            stride_pos = ((m - remaining_slots) // stride) * stride
+            selected.append(eligible_history[stride_pos])
+            selected.extend(eligible_history[-recent_count:])
+
+    placed = 0
+    for item_idx in selected:
+        item = input_items[item_idx]
+        part_idx = _last_eligible_breakpoint_part_index(item)
+        if part_idx is None:
+            continue
+        content_copy = list(item["content"])
+        content_copy[part_idx] = {
+            **content_copy[part_idx],
+            "prompt_cache_breakpoint": {"mode": "explicit"},
+        }
+        input_items[item_idx] = {**item, "content": content_copy}
+        placed += 1
+
+    return placed
 
 
 def build_json_schema_format(
@@ -949,8 +1124,10 @@ def structured_output_sources(state: Dict[str, Any]) -> List[str]:
 
 
 __all__ = [
+    "DYNAMIC_CACHE_METADATA_KEYS",
     "HttpxResponseAdapter",
     "ResponsesStreamFailedError",
+    "apply_explicit_prompt_cache_breakpoints",
     "build_json_schema_format",
     "build_responses_input",
     "drain_error_body",

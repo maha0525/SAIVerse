@@ -7,6 +7,16 @@
   "supports_images": true,
   "supports_audio": true,
   "supports_video": true,
+  "cache": {
+    "supported": true,
+    "type": "openai_explicit",
+    "default_enabled": true,
+    "default_ttl": "30m",
+    "ttl_options": [
+      "30m"
+    ],
+    "min_tokens": 1024
+  },
   "parameters": {
     "reasoning_effort": {
       "type": "enum",

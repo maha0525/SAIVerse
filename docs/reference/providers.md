@@ -58,7 +58,7 @@ Meta・OpenRouter など同じクライアントを使う他社は推論と温�
 
 ### OpenAI Responses API (`openai_responses`) と `gpt-6.3-astra`
 
-`openai_responses` は公式 API キーで `POST /v1/responses` を呼ぶ GPT-6 世代以降の正規プロバイダ（設計: [openai_responses_provider.md](../intent/openai_responses_provider.md)・[openai_responses_video.md](../intent/openai_responses_video.md)）。`store: false` のステートレス SSE で動作し、再利用する head は `input` 先頭の `developer` メッセージに配置してプロンプトキャッシュを守る。会話途中の構造化出力（Sluice 等）は `configuration_update` 入力アイテムで行い、`reasoning_effort != "none"` のあいだは `temperature` / `top_p` を送らない。
+`openai_responses` は公式 API キーで `POST /v1/responses` を呼ぶ GPT-6 世代以降の正規プロバイダ（設計: [openai_responses_provider.md](../intent/openai_responses_provider.md)・[openai_responses_video.md](../intent/openai_responses_video.md)・[openai_responses_explicit_cache.md](../intent/openai_responses_explicit_cache.md)）。`store: false` のステートレス SSE で動作し、再利用する head は `input` 先頭の `developer` メッセージに配置してプロンプトキャッシュを守る。同梱の GPT-6 系 8 モデルは `cache.type = "openai_explicit"` を宣言し、`prompt_cache_options: {"mode": "explicit", "ttl": "30m"}` と最大 4 個の `prompt_cache_breakpoint`（先頭 `developer` ブロック末尾＋動的通知の手前にある安定履歴の stride アンカーと直近 2 件）でキャッシュ境界を明示制御する（旧モデルや互換プロキシのカスタム定義は未宣言のため 400 を踏まない）。会話途中の構造化出力（Sluice 等）は `configuration_update` 入力アイテムで行い、`reasoning_effort != "none"` のあいだは `temperature` / `top_p` を送らない。
 
 `gpt-6.3-astra` は画像・音声・動画にネイティブ対応する。音声は Responses API の `input_audio`（`audio_url`、`.mp3`/`.ogg`/`.wav`/`.m4a`/`.webm` は無変換、その他は MP3 サイドカー変換）、動画は `video_read` `server` モード（OpenAI Files API `purpose="user_data"` + 既定 24 時間 `expires_after`＋`~/.saiverse/cache/openai_files.json` キャッシュ）で送信する。クライアント受け渡し型ツール（`function` 等）を併用する呼び出しやアップロード不可時は動画要約テキストへ安全にフォールバックする。
 

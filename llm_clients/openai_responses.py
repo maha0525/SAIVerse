@@ -57,8 +57,10 @@ from .openai_files import (
 )
 from .openai_message_preparer import prepare_openai_messages
 from .openai_responses_wire import (
+    DYNAMIC_CACHE_METADATA_KEYS,
     HttpxResponseAdapter,
     ResponsesStreamFailedError,
+    apply_explicit_prompt_cache_breakpoints,
     build_json_schema_format,
     build_responses_input,
     drain_error_body,
@@ -95,6 +97,9 @@ SUPPORTED_REASONING_EFFORTS = (
     "max",
 )
 SUPPORTED_VERBOSITY_LEVELS = ("low", "medium", "high")
+SUPPORTED_PROMPT_CACHE_MODES = ("implicit", "explicit")
+SUPPORTED_PROMPT_CACHE_TTLS = ("30m",)
+DEFAULT_OPENAI_PROMPT_CACHE_TTL = "30m"
 RESPONSES_ALLOWED_PARAMETERS = frozenset({
     "reasoning_effort",
     "verbosity",
@@ -472,6 +477,8 @@ class OpenAIResponsesClient(LLMClient):
         max_image_embeds: Optional[int] = None,
         timeout: Optional[float] = None,
         default_headers: Optional[Dict[str, str]] = None,
+        explicit_prompt_cache: bool = False,
+        prompt_cache_ttl: Optional[str] = None,
     ) -> None:
         super().__init__(
             supports_images=supports_images,
@@ -524,8 +531,75 @@ class OpenAIResponsesClient(LLMClient):
             }
 
         self._params: Dict[str, Any] = {}
+        self._explicit_prompt_cache = bool(explicit_prompt_cache)
+        self._prompt_cache_ttl = self._normalize_prompt_cache_ttl(prompt_cache_ttl)
         self._http_client: Optional[httpx.Client] = None
         self._http_client_lock = threading.Lock()
+
+    @staticmethod
+    def _normalize_prompt_cache_ttl(raw_ttl: Any) -> str:
+        """Validate OpenAI Responses ``prompt_cache_options.ttl`` against supported values."""
+        if raw_ttl is None:
+            return DEFAULT_OPENAI_PROMPT_CACHE_TTL
+        normalized = str(raw_ttl).strip().lower()
+        if normalized in SUPPORTED_PROMPT_CACHE_TTLS:
+            return normalized
+        LOG.warning(
+            "ignoring unsupported OpenAI prompt_cache_options.ttl=%r (allowed: %s); "
+            "falling back to %s",
+            raw_ttl,
+            ", ".join(SUPPORTED_PROMPT_CACHE_TTLS),
+            DEFAULT_OPENAI_PROMPT_CACHE_TTL,
+        )
+        return DEFAULT_OPENAI_PROMPT_CACHE_TTL
+
+    def _resolve_prompt_cache_options(
+        self,
+        cfg_options: Any,
+    ) -> Tuple[Optional[Dict[str, Any]], bool]:
+        """Resolve ``prompt_cache_options`` payload and whether to inject explicit breakpoints."""
+        if cfg_options is not None and not isinstance(cfg_options, dict):
+            LOG.warning(
+                "ignoring non-dict prompt_cache_options=%r",
+                cfg_options,
+            )
+            cfg_options = None
+
+        if isinstance(cfg_options, dict):
+            raw_mode = cfg_options.get("mode")
+            resolved_mode: Optional[str]
+            if raw_mode is not None:
+                mode_str = str(raw_mode).strip().lower()
+                if mode_str in SUPPORTED_PROMPT_CACHE_MODES:
+                    resolved_mode = mode_str
+                else:
+                    LOG.warning(
+                        "ignoring unsupported prompt_cache_options.mode=%r (allowed: %s)",
+                        raw_mode,
+                        ", ".join(SUPPORTED_PROMPT_CACHE_MODES),
+                    )
+                    resolved_mode = "explicit" if self._explicit_prompt_cache else None
+            else:
+                resolved_mode = "explicit" if self._explicit_prompt_cache else None
+
+            opts: Dict[str, Any] = {}
+            if resolved_mode is not None:
+                opts["mode"] = resolved_mode
+            if "ttl" in cfg_options and cfg_options.get("ttl") is not None:
+                opts["ttl"] = self._normalize_prompt_cache_ttl(cfg_options.get("ttl"))
+            elif resolved_mode == "explicit":
+                opts["ttl"] = self._prompt_cache_ttl
+
+            if not opts:
+                return None, False
+            return opts, resolved_mode == "explicit"
+
+        if self._explicit_prompt_cache:
+            return (
+                {"mode": "explicit", "ttl": self._prompt_cache_ttl},
+                True,
+            )
+        return None, False
 
     def close(self) -> None:
         with self._http_client_lock:
@@ -667,7 +741,10 @@ class OpenAIResponsesClient(LLMClient):
                     "openai_responses", None,
                 ),
                 reasoning_passback_field=None,
-                keep_metadata_keys=(OUTPUT_PHASES_METADATA_KEY,),
+                keep_metadata_keys=(
+                    OUTPUT_PHASES_METADATA_KEY,
+                    *DYNAMIC_CACHE_METADATA_KEYS,
+                ),
                 audio_part_style="responses",
                 video_part_style="responses",
                 video_file_resolver=video_file_resolver,
@@ -791,11 +868,13 @@ class OpenAIResponsesClient(LLMClient):
             messages,
             video_file_resolver=video_resolver,
         )
+        dynamic_items: List[Dict[str, Any]] = []
         _instructions, input_items = build_responses_input(
             prepared_messages,
             passphrase=passphrase,
             system_placement="developer",
             log=LOG,
+            dynamic_items_out=dynamic_items,
         )
 
         body: Dict[str, Any] = {
@@ -825,6 +904,7 @@ class OpenAIResponsesClient(LLMClient):
             cfg_verbosity = cfg_text.get("verbosity")
         cfg_temp = merged_cfg.pop("temperature", None)
         cfg_top_p = merged_cfg.pop("top_p", None)
+        cfg_prompt_cache_options = merged_cfg.pop("prompt_cache_options", None)
 
         for key, value in merged_cfg.items():
             if key in _PROTECTED_BODY_KEYS:
@@ -941,6 +1021,17 @@ class OpenAIResponsesClient(LLMClient):
         if text_block:
             body["text"] = text_block
 
+        prompt_cache_opts, use_explicit_breakpoints = (
+            self._resolve_prompt_cache_options(cfg_prompt_cache_options)
+        )
+        if use_explicit_breakpoints:
+            apply_explicit_prompt_cache_breakpoints(
+                input_items,
+                dynamic_items=dynamic_items,
+            )
+        if prompt_cache_opts is not None:
+            body["prompt_cache_options"] = prompt_cache_opts
+
         return body, used_video_files
 
     def _send_once(self, body: Dict[str, Any]) -> HttpxResponseAdapter:
@@ -949,14 +1040,26 @@ class OpenAIResponsesClient(LLMClient):
         headers = self._build_headers()
         client = self._ensure_http_client()
 
+        cache_opts = body.get("prompt_cache_options")
+        cache_mode = cache_opts.get("mode") if isinstance(cache_opts, dict) else None
+        cache_bps = sum(
+            1
+            for item in body["input"]
+            if isinstance(item, dict) and isinstance(item.get("content"), list)
+            for part in item["content"]
+            if isinstance(part, dict) and "prompt_cache_breakpoint" in part
+        )
         LOG.info(
-            "POST %s model=%s input_items=%d tools=%d effort=%s verbosity=%s",
+            "POST %s model=%s input_items=%d tools=%d effort=%s verbosity=%s "
+            "cache_mode=%s cache_bps=%d",
             url,
             self.model,
             len(body["input"]),
             len(body.get("tools") or []),
             (body.get("reasoning") or {}).get("effort"),
             (body.get("text") or {}).get("verbosity"),
+            cache_mode,
+            cache_bps,
         )
         req_kwargs: Dict[str, Any] = {"headers": headers, "json": body}
         if self._extra_query:

@@ -1992,9 +1992,15 @@ def save_model_from_chat(req: SaveModelFromChatRequest):
             updated_params[pname] = spec_copy
         new_config["parameters"] = updated_params
 
-    # Cache settings
-    if req.cache_enabled is not None or req.cache_ttl is not None:
-        cache_cfg = dict(new_config.get("cache") or {})
+    # Cache settings (ChatOptions cache controls are Anthropic explicit-only;
+    # never let Anthropic "5m"/"1h" TTL or disabled state overwrite openai_explicit,
+    # gemini_explicit, or implicit models).
+    existing_cache = new_config.get("cache")
+    if (
+        (req.cache_enabled is not None or req.cache_ttl is not None)
+        and get_cache_config(req.source_model).get("type") == "explicit"
+    ):
+        cache_cfg = dict(existing_cache) if isinstance(existing_cache, dict) else {}
         if req.cache_enabled is not None:
             cache_cfg["default_enabled"] = req.cache_enabled
         if req.cache_ttl is not None:
