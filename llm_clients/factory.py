@@ -455,6 +455,21 @@ def get_llm_client(model: str, provider: str, context_length: int, config: Dict 
             if default_headers:
                 extra_kwargs["default_headers"] = default_headers
 
+            # Explicit prompt caching (prompt_cache_options / prompt_cache_breakpoint)
+            # is strictly opt-in via raw config.cache.type == "openai_explicit" so
+            # legacy / custom models on openai_responses never receive unsupported
+            # cache fields or get_cache_config()'s Anthropic "5m" fallback TTL.
+            raw_cache = config.get("cache")
+            if (
+                isinstance(raw_cache, dict)
+                and raw_cache.get("type") == "openai_explicit"
+                and raw_cache.get("default_enabled", True) is not False
+            ):
+                extra_kwargs["explicit_prompt_cache"] = True
+                raw_ttl = raw_cache.get("default_ttl")
+                if raw_ttl is not None:
+                    extra_kwargs["prompt_cache_ttl"] = raw_ttl
+
         if supports_images and "max_image_bytes" not in extra_kwargs:
             extra_kwargs["max_image_bytes"] = 5 * 1024 * 1024
 

@@ -1206,6 +1206,7 @@ class SessionLifecycle:
 
         - Models with metabolism_token_threshold: effectively infinite (token-based trigger only)
         - Anthropic (explicit cache): per-persona TTL override or global manager.state.cache_ttl (300s or 3600s)
+        - OpenAI Responses explicit cache (openai_explicit): 1800s (matches OpenAI's 30m minimum TTL)
         - Others (implicit/no cache): 1200s (20 min)
         """
         try:
@@ -1217,6 +1218,8 @@ class SessionLifecycle:
             if cache_type == "explicit":
                 current_ttl = self.runtime._resolve_cache_ttl_str(persona_id)
                 return 300 if current_ttl == "5m" else 3600
+            if cache_type == "openai_explicit":
+                return 1800
         except Exception:
             LOGGER.warning("Failed to resolve cache TTL for model %s", model_key, exc_info=True)
         return 1200  # 20 minutes default

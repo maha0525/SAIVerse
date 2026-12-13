@@ -5,6 +5,16 @@
   "provider_ref": "openai_responses",
   "context_length": 272000,
   "supports_images": true,
+  "cache": {
+    "supported": true,
+    "type": "openai_explicit",
+    "default_enabled": true,
+    "default_ttl": "30m",
+    "ttl_options": [
+      "30m"
+    ],
+    "min_tokens": 1024
+  },
   "parameters": {
     "reasoning_effort": {
       "type": "enum",
