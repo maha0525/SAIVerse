@@ -5,7 +5,7 @@
 
 API 全エンドポイントの一覧（自動生成）。すべて `/api` 配下にマウントされる。メソッド WS は WebSocket。
 
-**エンドポイント数**: 407（tag グループ: 27）
+**エンドポイント数**: 409（tag グループ: 27）
 
 ## addon
 
@@ -210,6 +210,7 @@ API 全エンドポイントの一覧（自動生成）。すべて `/api` 配�
 
 | メソッド | パス | 説明 |
 |---|---|---|
+| GET | `/api/info/building/{building_id}/image` | Serve a building's interior image (target of ``saiverse://building/<id>/image``). |
 | GET | `/api/info/city-map` | Return one map scope in one shot: its Buildings plus their current occupants. |
 | GET | `/api/info/details` | Get detailed info about a building: occupants, items. |
 | GET | `/api/info/item/{item_id}` |  |
@@ -217,6 +218,7 @@ API 全エンドポイントの一覧（自動生成）。すべて `/api` 配�
 | PUT | `/api/info/item/{item_id}/content` | Update the content of a document item. |
 | POST | `/api/info/item/{item_id}/toggle-open` | Toggle the open/close state of an item. |
 | GET | `/api/info/models` | Get list of available models for persona configuration. |
+| GET | `/api/info/persona/{persona_id}/image` | Serve a persona's appearance image (target of ``saiverse://persona/<id>/image``). |
 
 ## mcp
 
