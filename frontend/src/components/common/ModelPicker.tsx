@@ -65,6 +65,8 @@ function groupLabel(key: string, fallback?: string): string {
     switch (key) {
         case 'anthropic':
             return uiText('components.common.ModelPicker.groupAnthropic');
+        case 'openai_responses':
+            return uiText('components.common.ModelPicker.groupOpenaiResponses');
         case 'openai':
             return uiText('components.common.ModelPicker.groupOpenai');
         case 'openai_codex':

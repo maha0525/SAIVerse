@@ -14,6 +14,7 @@ from .gemini import GeminiClient
 from .ollama import OllamaClient
 from .openai import OpenAIClient
 from .openai_codex import OpenAICodexClient
+from .openai_responses import OpenAIResponsesClient
 from .nvidia_nim import NvidiaNIMClient
 from .xai import XAIClient
 from .base import LLMClient
@@ -29,6 +30,7 @@ _LOCAL_SERVER_PLACEHOLDER_KEY = "local-server-no-auth"
 
 _LEGACY_PROVIDER_TO_PROTOCOL = {
     "openai": "openai_compat",
+    "openai_responses": "openai_responses",
     "ollama": "ollama_compat",
     "anthropic": "anthropic_native",
     "gemini": "gemini_native",
@@ -416,6 +418,60 @@ def get_llm_client(model: str, provider: str, context_length: int, config: Dict 
 
         logging.debug("Creating OpenAI Codex client for model '%s' with kwargs: %s", api_model, extra_kwargs)
         client = OpenAICodexClient(api_model, supports_images=supports_images, **extra_kwargs)
+    elif protocol == "openai_responses":
+        extra_kwargs: Dict[str, object] = {}
+        if isinstance(config, dict):
+            base_url = config.get("base_url")
+            if isinstance(base_url, str) and base_url.strip():
+                extra_kwargs["base_url"] = base_url.strip()
+
+            api_key_env = config.get("api_key_env")
+            if isinstance(api_key_env, str) and api_key_env.strip():
+                extra_kwargs["api_key_env"] = api_key_env.strip()
+
+            if config.get("api_key_required") is False:
+                configured_key = os.getenv(api_key_env) if api_key_env else None
+                if not configured_key:
+                    extra_kwargs["api_key"] = _LOCAL_SERVER_PLACEHOLDER_KEY
+
+            request_kwargs = config.get("request_kwargs")
+            if isinstance(request_kwargs, dict):
+                extra_kwargs["request_kwargs"] = request_kwargs
+
+            max_image_bytes = config.get("max_image_bytes")
+            if isinstance(max_image_bytes, int) and max_image_bytes > 0:
+                extra_kwargs["max_image_bytes"] = max_image_bytes
+
+            max_image_embeds = config.get("max_image_embeds")
+            if isinstance(max_image_embeds, int) and max_image_embeds > 0:
+                extra_kwargs["max_image_embeds"] = max_image_embeds
+
+            timeout = config.get("timeout")
+            if isinstance(timeout, (int, float)) and timeout > 0:
+                extra_kwargs["timeout"] = float(timeout)
+                logging.info("Using custom timeout=%.0fs for model '%s'", float(timeout), api_model)
+
+            default_headers = _read_default_headers(config)
+            if default_headers:
+                extra_kwargs["default_headers"] = default_headers
+
+        if supports_images and "max_image_bytes" not in extra_kwargs:
+            extra_kwargs["max_image_bytes"] = 5 * 1024 * 1024
+
+        supports_audio = bool(config.get("supports_audio", False)) if isinstance(config, dict) else False
+        supports_video = bool(config.get("supports_video", False)) if isinstance(config, dict) else False
+
+        logging.debug(
+            "Creating OpenAI Responses client for model '%s' with kwargs: %s",
+            api_model, _loggable_kwargs(extra_kwargs),
+        )
+        client = OpenAIResponsesClient(
+            api_model,
+            supports_images=supports_images,
+            supports_audio=supports_audio,
+            supports_video=supports_video,
+            **extra_kwargs,
+        )
     else:
         raise ValueError(
             f"Unknown protocol '{protocol}' (resolved from provider='{provider}') for model '{model}'. "
@@ -423,12 +479,12 @@ def get_llm_client(model: str, provider: str, context_length: int, config: Dict 
         )
 
     # default_headers is inherited by any model regardless of protocol, but only
-    # the two protocols above send it. Silence here would let a hand-written
+    # the protocols above send it. Silence here would let a hand-written
     # config look like it took effect when nothing carries it.
     if (
         isinstance(config, dict)
         and config.get("default_headers")
-        and protocol not in ("openai_compat", "nvidia_nim")
+        and protocol not in ("openai_compat", "openai_responses", "nvidia_nim")
     ):
         logging.warning(
             "[factory] model '%s' sets default_headers but protocol '%s' does not "

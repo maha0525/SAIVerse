@@ -21,6 +21,7 @@ LEGACY_MODELS_DIR = Path("models")
 # code can consume without changes.
 _PROTOCOL_TO_LEGACY_PROVIDER = {
     "openai_compat": "openai",
+    "openai_responses": "openai",
     "ollama_compat": "ollama",
     "anthropic_native": "anthropic",
     "gemini_native": "gemini",
@@ -939,7 +940,7 @@ def _get_required_env_vars(model: str) -> list[str]:
         return ["CLAUDE_API_KEY"]
     if kind in ("gemini", "gemini_native"):
         return ["GEMINI_API_KEY", "GEMINI_FREE_API_KEY"]
-    if kind in ("openai", "openai_compat"):
+    if kind in ("openai", "openai_compat", "openai_responses"):
         return ["OPENAI_API_KEY"]
     if kind in ("xai", "xai_native"):
         return ["XAI_API_KEY"]

@@ -1,0 +1,17 @@
+{
+  "id": "openai_responses",
+  "display_name": "OpenAI",
+  "protocol": "openai_responses",
+  "base_url": "https://api.openai.com/v1",
+  "api_key_env": "OPENAI_API_KEY",
+  "default_max_image_bytes": 5242880,
+  "current_models": [
+    "gpt-6.3-astra",
+    "responses-gpt-6.2-astra",
+    "responses-gpt-6.2-sol",
+    "responses-gpt-6.1-sol",
+    "responses-gpt-6.1-terra",
+    "responses-gpt-6-astra",
+    "responses-gpt-6-luna"
+  ]
+}

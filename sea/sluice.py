@@ -510,6 +510,10 @@ def _media_rules(model: str) -> _MediaRules:
       それが環境変数より優先される。全役割の画像が枠を使う。埋め込むのは画像
       対応のモデルの user の画像だけで、それ以外 (枠の外・user 以外・画像非対応
       のモデル) は全役割で注記。
+    - ``openai_responses`` (OpenAIResponsesClient → openai_message_preparer.py):
+      上限と役割の扱いは ``openai_compat`` と同じ (factory が ``max_image_embeds``
+      および ``max_image_bytes`` を渡し、音声対応モデルは user 役割でネイティブ埋め込み、
+      非 user 役割は注記)。
     - ``openai_codex`` (OpenAICodexClient → openai_message_preparer.py): 上限は
       OPENAI (factory が ``max_image_embeds`` を渡さないので設定は効かない)。
       役割の扱いは openai_compat と同じ。
@@ -543,8 +547,8 @@ def _media_rules(model: str) -> _MediaRules:
       送られない組み合わせなので、ここでは openai_compat と同じ扱いにしておく。
 
     音声・動画は、設定の ``supports_audio`` / ``supports_video`` が真の
-    ``gemini_native`` (全非 system 役割で埋め込み) と ``openai_compat``
-    (user 役割で埋め込み、非 user 役割は注記) がネイティブ送信する。それ以外の
+    ``gemini_native`` (全非 system 役割で埋め込み) と ``openai_compat`` /
+    ``openai_responses`` (user 役割で埋め込み、非 user 役割は注記) がネイティブ送信する。それ以外の
     クライアントと非対応モデルでは基底の
     ``LLMClient._inject_unsupported_media_summaries`` が全役割で注記にする。
     """
@@ -625,7 +629,7 @@ def _media_rules(model: str) -> _MediaRules:
     return _MediaRules(
         image_limit=(
             configured
-            if protocol in ("openai_compat", "nvidia_nim")
+            if protocol in ("openai_compat", "openai_responses", "nvidia_nim")
             and isinstance(configured, int) and configured > 0
             else parse_attachment_limit("OPENAI")
         ),
@@ -634,22 +638,22 @@ def _media_rules(model: str) -> _MediaRules:
         image_note_roles=_ALL_ROLES,
         audio_note_roles=(
             _NON_USER_ROLES
-            if protocol == "openai_compat" and bool(config.get("supports_audio"))
+            if protocol in ("openai_compat", "openai_responses") and bool(config.get("supports_audio"))
             else _ALL_ROLES
         ),
         video_note_roles=(
             _NON_USER_ROLES
-            if protocol == "openai_compat" and bool(config.get("supports_video"))
+            if protocol in ("openai_compat", "openai_responses") and bool(config.get("supports_video"))
             else _ALL_ROLES
         ),
         byte_provider="OPENAI",
-        # factory: openai_compat は設定の正の値、無ければ画像対応なら 5MB。
+        # factory: openai_compat / openai_responses は設定の正の値、無ければ画像対応なら 5MB。
         # nvidia_nim は設定の正の値だけ。openai_codex は factory が渡さず、
         # クライアントが 5MB を使う。
         max_image_bytes=(
             positive_bytes if protocol == "nvidia_nim"
             else positive_bytes
-            if positive_bytes is not None and protocol == "openai_compat"
+            if positive_bytes is not None and protocol in ("openai_compat", "openai_responses")
             else 5 * 1024 * 1024
         ),
     )

@@ -65,6 +65,17 @@ from .openai_codex_auth import (
     write_auth_store,
 )
 from .openai_message_preparer import prepare_openai_messages
+from .openai_responses_wire import (
+    HttpxResponseAdapter as _HttpxResponseAdapter,
+    ResponsesStreamFailedError,
+    build_responses_input as _build_responses_input,
+    extract_json_object_candidate as _extract_json_object_candidate,
+    flatten_content_text as _wire_flatten_content_text,
+    iter_responses_chunks as _iter_responses_chunks,
+    iter_sse_events as _wire_iter_sse_events,
+    to_responses_tools as _wire_to_responses_tools,
+    user_content_to_responses_parts as _wire_user_content_to_parts,
+)
 # The join rule lives in output_phases so the client and SEA share one copy;
 # the old private name stays importable for existing callers.
 from .output_phases import (
@@ -76,7 +87,6 @@ from .output_phases import (
 from .schema_utils import normalize_schema_for_strict_json_output
 from .system_notice import (
     accepts_mid_conversation_system,
-    redact_passphrase,
     system_notice_passphrase,
 )
 from .utils import positive_token_count
@@ -139,27 +149,6 @@ class CodexHTTPError(RuntimeError):
         super().__init__(
             f"Codex backend returned status={status_code}: {body[:1000]}"
         )
-
-
-def _extract_json_object_candidate(text: str) -> str:
-    """Trim wrapping markdown fences / leading prose to expose a JSON object."""
-    candidate = (text or "").strip()
-    if not candidate:
-        return ""
-    if candidate.startswith("```"):
-        for segment in candidate.split("```"):
-            segment = segment.strip()
-            if segment.startswith("json"):
-                segment = segment[4:].strip()
-            if segment.startswith("{") and segment.endswith("}"):
-                return segment
-    if candidate.startswith("{") and candidate.endswith("}"):
-        return candidate
-    start = candidate.find("{")
-    end = candidate.rfind("}")
-    if start != -1 and end != -1 and end > start:
-        return candidate[start : end + 1]
-    return candidate
 
 
 class _StreamDiagnostics:
@@ -262,35 +251,6 @@ class _SentTokenResponse:
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
-
-
-class _HttpxResponseAdapter:
-    """Adapts an httpx.Response stream to match the curl_cffi response interface.
-
-    Allows downstream SSE parsing and error draining to treat httpx and curl_cffi
-    responses interchangeably (iter_content(), ok, status_code, close()).
-    """
-
-    def __init__(self, resp: httpx.Response) -> None:
-        self._resp = resp
-        self.status_code = resp.status_code
-        # 2xx only: requests are sent with follow_redirects=False, so a 3xx
-        # is an unfollowed redirect, not a usable response.
-        self.ok = 200 <= resp.status_code < 300
-        self.headers = resp.headers
-
-    @property
-    def text(self) -> str:
-        try:
-            return self._resp.text
-        except Exception:  # noqa: BLE001
-            return ""
-
-    def iter_content(self) -> Iterator[bytes]:
-        return self._resp.iter_bytes()
-
-    def close(self) -> None:
-        self._resp.close()
 
 
 class OpenAICodexClient(LLMClient):
@@ -425,221 +385,27 @@ class OpenAICodexClient(LLMClient):
     @staticmethod
     def _flatten_content_text(content: Any) -> str:
         """Flatten content to plain text. Used for system / assistant / tool roles."""
-        if isinstance(content, str):
-            return content
-        if isinstance(content, list):
-            parts: List[str] = []
-            for part in content:
-                if isinstance(part, dict):
-                    text = part.get("text") or part.get("content")
-                    if text:
-                        parts.append(str(text))
-                elif part is not None:
-                    parts.append(str(part))
-            return "\n".join(parts)
-        return "" if content is None else str(content)
+        return _wire_flatten_content_text(content)
 
     def _user_content_to_parts(self, content: Any) -> List[Dict[str, Any]]:
-        """Convert OpenAI Chat Completions style content to Responses API parts.
-
-        Accepts:
-            * str → [{"type":"input_text","text":...}]
-            * list of {"type":"text","text":...} or {"type":"image_url","image_url":{"url":...}}
-              or already-Responses items {"type":"input_text"} / {"type":"input_image"}
-        Returns:
-            list of {"type":"input_text"|"input_image", ...} parts.
-        """
-        if isinstance(content, str):
-            return [{"type": "input_text", "text": content}]
-        if not isinstance(content, list):
-            text = "" if content is None else str(content)
-            return [{"type": "input_text", "text": text}]
-
-        parts: List[Dict[str, Any]] = []
-        for part in content:
-            if not isinstance(part, dict):
-                if part is not None:
-                    parts.append({"type": "input_text", "text": str(part)})
-                continue
-            ptype = part.get("type")
-            if ptype in ("input_text", "input_image"):
-                parts.append(part)
-                continue
-            if ptype == "text":
-                parts.append({"type": "input_text", "text": part.get("text") or ""})
-                continue
-            if ptype == "image_url":
-                # Chat Completions form: {"type":"image_url","image_url":{"url":"data:..."}}
-                # Responses API form:    {"type":"input_image","image_url":"data:..."}
-                image_url = part.get("image_url")
-                url: Optional[str] = None
-                if isinstance(image_url, dict):
-                    url = image_url.get("url")
-                elif isinstance(image_url, str):
-                    url = image_url
-                if url:
-                    parts.append({"type": "input_image", "image_url": url})
-                else:
-                    LOG.debug("image_url part missing url, skipping: %s", part)
-                continue
-            # unknown type: try text fallback
-            text = part.get("text") or part.get("content")
-            if text:
-                parts.append({"type": "input_text", "text": str(text)})
-            else:
-                LOG.debug("skipping unsupported content part type=%s", ptype)
-        if not parts:
-            parts.append({"type": "input_text", "text": ""})
-        return parts
+        """Convert OpenAI Chat Completions style content to Responses API parts."""
+        return _wire_user_content_to_parts(content, log=LOG)
 
     @staticmethod
     def _to_responses_tools(tools: List[Any]) -> List[Dict[str, Any]]:
         """Convert SAIVerse Chat Completions tool spec to Responses API form."""
-        out: List[Dict[str, Any]] = []
-        for tool in tools or []:
-            if not isinstance(tool, dict):
-                continue
-            t_type = tool.get("type")
-            if t_type == "function" and isinstance(tool.get("function"), dict):
-                fn = tool["function"]
-                params = fn.get("parameters") or {"type": "object", "properties": {}}
-                out.append(
-                    {
-                        "type": "function",
-                        "name": fn.get("name", ""),
-                        "description": fn.get("description", "") or "",
-                        "parameters": normalize_schema_for_strict_json_output(params),
-                        "strict": False,
-                    }
-                )
-            elif t_type == "function" and "name" in tool:
-                normalized = dict(tool)
-                if isinstance(normalized.get("parameters"), dict):
-                    normalized["parameters"] = normalize_schema_for_strict_json_output(
-                        normalized["parameters"]
-                    )
-                normalized.setdefault("strict", False)
-                out.append(normalized)
-            else:
-                LOG.debug("skipping unsupported tool spec: %s", tool)
-        return out
+        return _wire_to_responses_tools(tools, log=LOG, allow_builtin_tools=False)
 
     def _build_input(
         self, messages: List[Dict[str, Any]], passphrase: str = "",
     ) -> Tuple[str, List[Dict[str, Any]]]:
-        """Lower SAIVerse-style messages into Responses API input items.
-
-        ``passphrase`` is this request's head passphrase. The strings made here
-        from non-string values (a dict of tool arguments turned into JSON, a
-        dict tool result or content part turned into text) did not exist when
-        :func:`llm_clients.system_notice.present_system_notices` masked the
-        passphrase, so they are masked here after the conversion
-        (docs/intent/system_notice_delivery.md invariant 3). Masking an
-        already masked string changes nothing. Tool results, tool arguments and
-        assistant text are masked; system text (the head carries the
-        passphrase) and user content (a tagged notice carries it in its
-        ``pass`` attribute) are left as the preparer made them.
-        """
-        instructions_parts: List[str] = []
-        input_items: List[Dict[str, Any]] = []
-
-        def _flat(content: Any) -> str:
-            return redact_passphrase(self._flatten_content_text(content), passphrase)
-
-        for msg in messages:
-            role = msg.get("role")
-
-            if role == "tool":
-                input_items.append(
-                    {
-                        "type": "function_call_output",
-                        "call_id": msg.get("tool_call_id") or msg.get("call_id") or "",
-                        "output": _flat(msg.get("content")),
-                    }
-                )
-                continue
-
-            if role == "assistant" and msg.get("tool_calls"):
-                text_part = _flat(msg.get("content"))
-                if text_part:
-                    input_items.append(
-                        {
-                            "type": "message",
-                            "role": "assistant",
-                            "content": [{"type": "output_text", "text": text_part}],
-                        }
-                    )
-                for tc in msg.get("tool_calls") or []:
-                    fn = tc.get("function") or {}
-                    args_value = fn.get("arguments")
-                    if isinstance(args_value, dict):
-                        args_value = json.dumps(args_value, ensure_ascii=False)
-                    input_items.append(
-                        {
-                            "type": "function_call",
-                            "call_id": tc.get("id") or "",
-                            "name": fn.get("name", ""),
-                            "arguments": redact_passphrase(args_value or "", passphrase),
-                        }
-                    )
-                continue
-
-            if role == "system":
-                # system は伏せない — head の本文に合言葉が正当に入る
-                text = self._flatten_content_text(msg.get("content"))
-                if text:
-                    instructions_parts.append(text)
-                continue
-
-            if role == "user":
-                # user は伏せない — タグ化した通知の pass 属性に合言葉が正当に入る
-                parts = self._user_content_to_parts(msg.get("content"))
-                input_items.append(
-                    {
-                        "type": "message",
-                        "role": "user",
-                        "content": parts,
-                    }
-                )
-                continue
-
-            if role == "assistant":
-                text = _flat(msg.get("content"))
-                # A past Codex response that arrived as several output messages
-                # is sent back as the same messages with their phase, but only
-                # when the recorded split still joins to the exact text being
-                # sent. Anything else (older rows, edited or rebuilt text) goes
-                # out as one message, as before.
-                metadata = msg.get("metadata")
-                phases = output_phases_for_sent_text(
-                    metadata.get(OUTPUT_PHASES_METADATA_KEY)
-                    if isinstance(metadata, dict) else None,
-                    text,
-                )
-                if phases is not None:
-                    for entry in phases:
-                        item: Dict[str, Any] = {
-                            "type": "message",
-                            "role": "assistant",
-                            "content": [{"type": "output_text", "text": entry["text"]}],
-                        }
-                        if entry["phase"] is not None:
-                            item["phase"] = entry["phase"]
-                        input_items.append(item)
-                    continue
-                input_items.append(
-                    {
-                        "type": "message",
-                        "role": "assistant",
-                        "content": [{"type": "output_text", "text": text}],
-                    }
-                )
-                continue
-
-            LOG.debug("skipping message with unsupported role=%r", role)
-
-        instructions = "\n\n".join(instructions_parts)
-        return instructions, input_items
+        """Lower SAIVerse-style messages into Responses API input items."""
+        return _build_responses_input(
+            messages,
+            passphrase=passphrase,
+            system_placement="instructions",
+            log=LOG,
+        )
 
     def _resolve_reasoning_effort(self, override: Optional[str]) -> Optional[str]:
         candidate = override or self._params.get("reasoning_effort")
@@ -1395,390 +1161,22 @@ class OpenAICodexClient(LLMClient):
 
     @staticmethod
     def _iter_sse_events(resp: Any) -> Iterator[Dict[str, Any]]:
-        """Yield each parsed SSE `data:` line as a dict.
-
-        Reads raw bytes from `resp.iter_content()` rather than `resp.iter_lines()`
-        so that UTF-8 multi-byte characters that straddle network chunks are
-        decoded correctly. `iter_lines()` can split on a `\\n` byte that lives
-        mid-multibyte and produce mojibake (typically Japanese / emoji deltas).
-        """
-        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-        buffer = ""
-
-        def _emit(line: str) -> Optional[Dict[str, Any]]:
-            if not line.startswith("data:"):
-                return None
-            data_str = line[len("data:") :].strip()
-            if not data_str:
-                return None
-            try:
-                return json.loads(data_str)
-            except json.JSONDecodeError:
-                # 中身は書かない (大きさだけ)。payload は生成途中の断片を運ぶので、
-                # 冒頭で切ると合言葉を復唱した応答の断片がログに残り、行ごとの
-                # 伏せ字に掛からない (docs/intent/system_notice_delivery.md 不変条件 3)。
-                LOG.debug("could not parse SSE payload (%d chars)", len(data_str))
-                return None
-
-        for chunk in resp.iter_content():
-            if not chunk:
-                continue
-            if isinstance(chunk, bytes):
-                buffer += decoder.decode(chunk)
-            else:
-                buffer += chunk
-            while "\n" in buffer:
-                line, buffer = buffer.split("\n", 1)
-                event = _emit(line.rstrip("\r"))
-                if event is not None:
-                    yield event
-
-        # Flush any remaining bytes / line at EOF
-        buffer += decoder.decode(b"", final=True)
-        if buffer:
-            for line in buffer.split("\n"):
-                event = _emit(line.rstrip("\r"))
-                if event is not None:
-                    yield event
+        """Yield each parsed SSE `data:` line as a dict."""
+        return _wire_iter_sse_events(resp, log=LOG)
 
     def _iter_chunks(self, resp: Any) -> Iterator[Any]:
-        """Process the SSE stream, yielding chunks for streaming consumers and
-        a final ("__done__", state) tuple for aggregators.
-
-        Yield types:
-            * `str` — visible text delta (output_text.delta)
-            * `dict {"type": "thinking", "content": str}` — reasoning summary or
-              detail delta. SEA's streaming consumer picks these up as
-              streaming_thinking events.
-            * `dict {"type": "phase", "phase": "commentary" | "final_answer" | None}` —
-              output message phase transition, emitted before any message-boundary
-              separator newline so downstream TTS / UI consumers see the new phase
-              before the separator.
-            * `("__done__", state_dict)` — sentinel emitted exactly once at the
-              very end, with everything aggregators need:
-                  text, function_calls, reasoning_summary_text,
-                  reasoning_full_text, usage_input, usage_output, usage_cached,
-                  message_texts (本文をメッセージごとに分けたもの),
-                  output_phases (メッセージごとの phase と、そのメッセージとして
-                  流した本文の並び。結合が text と一致しないときは None)
-
-        Codex 系 (GPT-5.3-Codex 以降) は 1 回の応答を複数の出力メッセージ
-        (commentary / final_answer など) に分けて返すことがある。区切りを入れずに
-        連結すると、2 つ目のメッセージ先頭の ``/spell`` が前の文の直後に
-        くっつき、スペルの行頭判定 (``^/spell``) に掛からなくなる。そのため
-        メッセージの境目には改行を差し、ストリームで流す形と集約テキスト
-        (``text``) の形を一致させる。
-
-        不変条件: **ストリームとして yield した可視テキストの結合と、終端 state の
-        ``text`` は常に同じ文字列になる。** delta を流さず done / completed だけで
-        本文が届く応答では、まだ流していないぶんをその場で yield して埋める —
-        集約側だけが本文を知っている状態を作らない (ストリーミング経路の消費者は
-        chunk の結合を正とするため)。
-
-        output_phases is computed beside the text and never changes it: the
-        text (where separator newlines go, which done tail is streamed) follows
-        exactly the same rules as before output_phases existed. The split is
-        reported only when the stream proves it: every message is known from
-        an output_item.added with an id, every piece of visible text names a
-        known message by item_id, no message's text resumes after another
-        message's text, and the join of the per-message texts equals the
-        text. Otherwise output_phases is None and the caller sends the turn as
-        one message.
-        """
-        delta_buffer: List[str] = []
-        # output_text.done の本文をメッセージ (item_id) ごとに集める。
-        # 上書きすると複数メッセージの応答で最後のメッセージしか残らない。
-        done_texts: Dict[str, List[str]] = {}
-        completed_texts: List[str] = []
-        # done の text 欠落時のフォールバックが読む「まだ done に消費されていない
-        # delta」の先頭位置。メッセージ境界だけでなく done のたびに進める —
-        # 同一メッセージ内で part ごとに done が来る形で本文を二重計上しないため。
-        delta_consumed = 0
-        # item_id を持たない done を区別するキー。message item が added されるたびに
-        # 進むので、id 欠落でも別メッセージが同じキーに統合されない。
-        message_index = 0
-        # 直近の可視 delta の item_id (メッセージ境界の第二の信号)。
-        last_delta_item_id = ""
-        # output_phases bookkeeping (observes the text decisions only).
-        # msg_phases: ids of messages known from output_item.added, with their
-        # phase, in arrival order. chunk_ids runs beside delta_buffer and holds
-        # the item_id each visible chunk names (None for a separator newline).
-        # phases_ok becomes False when the stream does not prove the split.
-        msg_phases: Dict[str, Optional[str]] = {}
-        chunk_ids: List[Optional[str]] = []
-        completed_ids: List[str] = []
-        phases_ok = True
-        emitted_phase: Optional[str] = None
-
-        def _note_message(item: Dict[str, Any], *, added: bool) -> None:
-            """Only output_item.added registers a message id. A later item with
-            the same id may fill a missing phase; a different phase is a conflict."""
-            nonlocal phases_ok
-            item_id = item.get("id") or ""
-            if not item_id or (not added and item_id not in msg_phases):
-                return
-            phase = _normalize_phase(item.get("phase"))
-            known = msg_phases.setdefault(item_id, phase)
-            if known is None:
-                msg_phases[item_id] = phase
-            elif phase is not None and phase != known:
-                phases_ok = False
-
-        def _attribute(item_id: str) -> None:
-            """Record the item_id of the visible chunk about to be appended."""
-            nonlocal phases_ok
-            if item_id not in msg_phases:
-                phases_ok = False
-            chunk_ids.append(item_id)
-
-        pending_calls: Dict[str, Dict[str, str]] = {}
-        reasoning_summaries: Dict[int, List[str]] = {}
-        reasoning_full: List[str] = []
-        usage_input = 0
-        usage_output = 0
-        usage_cached = 0
+        """Process the SSE stream via the shared Responses wire parser."""
         diagnostics = _StreamDiagnostics() if LOG.isEnabledFor(logging.DEBUG) else None
-
-        for event in self._iter_sse_events(resp):
-            event_type = event.get("type")
-            if diagnostics is not None:
-                try:
-                    diagnostics.event(event, "".join(delta_buffer[delta_consumed:])
-                                      if event_type == "response.output_text.done" else "")
-                except Exception:
-                    # Diagnostics must never interrupt the response. Do not log
-                    # the exception: it may contain private event content, and
-                    # the diagnostic logger itself may be what failed.
-                    diagnostics = None
-
-            if event_type == "response.output_text.delta":
-                delta = event.get("delta") or ""
-                if delta:
-                    # 境界の信号は output_item.added だけに頼らない: delta の
-                    # item_id が切り替わったら、それも新しいメッセージの始まり
-                    # として同じ境界規則を適用する (added が届かない形への備え。
-                    # added 経由で改行を入れた直後は末尾が改行なので二重にならない)。
-                    item_id = event.get("item_id") or ""
-                    if item_id in msg_phases and msg_phases[item_id] != emitted_phase:
-                        emitted_phase = msg_phases[item_id]
-                        yield {"type": "phase", "phase": emitted_phase}
-                    if item_id and last_delta_item_id and item_id != last_delta_item_id:
-                        if delta_buffer and not delta_buffer[-1].endswith("\n"):
-                            delta_buffer.append("\n")
-                            chunk_ids.append(None)
-                            yield "\n"
-                        delta_consumed = len(delta_buffer)
-                    if item_id:
-                        last_delta_item_id = item_id
-                    _attribute(item_id)
-                    delta_buffer.append(delta)
-                    yield delta
-
-            elif event_type == "response.output_text.done":
-                item_key = event.get("item_id") or f"msg#{message_index}"
-                part_streamed = "".join(delta_buffer[delta_consumed:])
-                done_text = event.get("text") or ""
-                # delta で流し切れていない本文が done に載っていたら、その差分を
-                # いま流す (delta 無しで done だけ届く応答でも、ストリームの
-                # 消費者に本文が届くように)。done と delta が食い違う異常形は
-                # 流した側 (delta) を正とし、二重には流さない。
-                # The done must name the message of the streamed text it closes.
-                done_item_id = event.get("item_id") or ""
-                if any(chunk_id != done_item_id for chunk_id in chunk_ids[delta_consumed:]):
-                    phases_ok = False
-                if done_text.startswith(part_streamed) and len(done_text) > len(part_streamed):
-                    missing = done_text[len(part_streamed):]
-                    if done_item_id in msg_phases and msg_phases[done_item_id] != emitted_phase:
-                        emitted_phase = msg_phases[done_item_id]
-                        yield {"type": "phase", "phase": emitted_phase}
-                    _attribute(done_item_id)
-                    delta_buffer.append(missing)
-                    yield missing
-                done_texts.setdefault(item_key, []).append(done_text or part_streamed)
-                delta_consumed = len(delta_buffer)
-
-            elif event_type == "response.reasoning_summary_text.delta":
-                delta = event.get("delta") or ""
-                if delta:
-                    idx = event.get("summary_index") or 0
-                    reasoning_summaries.setdefault(int(idx), []).append(delta)
-                    yield {"type": "thinking", "content": delta}
-
-            elif event_type == "response.reasoning_text.delta":
-                delta = event.get("delta") or ""
-                if delta:
-                    reasoning_full.append(delta)
-                    yield {"type": "thinking", "content": delta}
-
-            elif event_type == "response.output_item.added":
-                item = event.get("item") or {}
-                if item.get("type") == "message":
-                    message_index += 1
-                    _note_message(item, added=True)
-                    item_phase = _normalize_phase(item.get("phase"))
-                    if item_phase != emitted_phase:
-                        emitted_phase = item_phase
-                        yield {"type": "phase", "phase": item_phase}
-                    # 2 つ目以降のメッセージの始まり。既に流した本文が改行で
-                    # 終わっていなければ区切りの改行を流す (先頭メッセージの
-                    # 前には入れない)。phase 切替より後に流すことで、句読点の無い
-                    # commentary が境界改行で不要な TTS 発火を起こすのを防ぐ。
-                    if delta_buffer and not delta_buffer[-1].endswith("\n"):
-                        delta_buffer.append("\n")
-                        chunk_ids.append(None)
-                        yield "\n"
-                    delta_consumed = len(delta_buffer)
-                elif item.get("type") == "function_call":
-                    item_id = item.get("id") or ""
-                    pending_calls[item_id] = {
-                        "call_id": item.get("call_id") or "",
-                        "name": item.get("name") or "",
-                        "arguments": item.get("arguments") or "",
-                    }
-
-            elif event_type == "response.function_call_arguments.delta":
-                item_id = event.get("item_id") or ""
-                entry = pending_calls.get(item_id)
-                if entry is not None:
-                    entry["arguments"] += event.get("delta") or ""
-
-            elif event_type == "response.output_item.done":
-                item = event.get("item") or {}
-                if item.get("type") == "message":
-                    _note_message(item, added=False)
-                if item.get("type") == "function_call":
-                    item_id = item.get("id") or ""
-                    pending_calls[item_id] = {
-                        "call_id": item.get("call_id") or "",
-                        "name": item.get("name") or "",
-                        "arguments": item.get("arguments")
-                        or pending_calls.get(item_id, {}).get("arguments", ""),
-                    }
-
-            elif event_type == "response.completed":
-                response_obj = event.get("response") or {}
-                usage = response_obj.get("usage") or {}
-                usage_input = int(usage.get("input_tokens") or 0)
-                usage_output = int(usage.get("output_tokens") or 0)
-                cached_details = usage.get("input_tokens_details") or {}
-                usage_cached = int(cached_details.get("cached_tokens") or 0)
-                # done イベントが来なかった時のフォールバック。同一 item 内の
-                # part は連結し、message item どうしの境目には改行を挟む。
-                for item in response_obj.get("output") or []:
-                    if item.get("type") == "message":
-                        _note_message(item, added=False)
-                    parts: List[str] = []
-                    has_text = False
-                    for content_part in item.get("content") or []:
-                        if content_part.get("type") == "output_text":
-                            parts.append(content_part.get("text") or "")
-                            has_text = True
-                    if has_text:
-                        completed_texts.append("".join(parts))
-                        completed_ids.append(
-                            (item.get("id") or "") if item.get("type") == "message" else ""
-                        )
-
-            elif event_type == "response.failed":
-                response_obj = event.get("response") or {}
-                error = response_obj.get("error") or {}
-                # The error object comes from the stream of a request that
-                # carried our token; scrub before it becomes exception text.
-                safe_error = redact_secrets(str(error), getattr(resp, _SENT_TOKEN_ATTR, None))[:1000]
-                raise RuntimeError(f"Codex response failed: {safe_error}")
-
-        # ストリームへ流した結合が基準 (正) (SEA 側は chunk の結合を text として使う)。
-        # done が一部のメッセージで欠けても、流れた本文は捨てない。done /
-        # completed からの復元を final_text に使うのは delta が一切流れなかった
-        # 応答のときだけで、その場合はここで一度だけ流して不変条件を保つ。
-        stream_text = "".join(delta_buffer)
-        if done_texts:
-            message_texts = ["".join(parts) for parts in done_texts.values()]
-        elif completed_texts:
-            message_texts = list(completed_texts)
-        else:
-            message_texts = []
-        if stream_text:
-            final_text = stream_text
-            pieces = [
-                (chunk_id, chunk)
-                for chunk_id, chunk in zip(chunk_ids, delta_buffer)
-                if chunk_id is not None
-            ]
-        else:
-            final_text = _join_message_texts(message_texts)
-            # Delta-less: the texts come from done (keyed by item_id) or
-            # completed output items; each must name a message known from added.
-            source_ids = list(done_texts) if done_texts else completed_ids
-            pieces = list(zip(source_ids, message_texts))
-            if final_text:
-                emitted_so_far = ""
-                for src_id, msg_text in pieces:
-                    if not msg_text:
-                        continue
-                    src_phase = msg_phases.get(src_id)
-                    if src_phase != emitted_phase:
-                        emitted_phase = src_phase
-                        yield {"type": "phase", "phase": src_phase}
-                    if emitted_so_far and not emitted_so_far.endswith("\n"):
-                        emitted_so_far += "\n"
-                        yield "\n"
-                    emitted_so_far += msg_text
-                    yield msg_text
-        # Group the text per message in stream order (separator newlines are
-        # left out). A message whose text resumes after another message's
-        # text, or text naming an unknown message, means no split is reported.
-        runs: List[Tuple[str, List[str]]] = []
-        for chunk_id, chunk in pieces:
-            if not chunk:
-                continue
-            if chunk_id not in msg_phases:
-                phases_ok = False
-            elif runs and runs[-1][0] == chunk_id:
-                runs[-1][1].append(chunk)
-            elif any(run_id == chunk_id for run_id, _ in runs):
-                phases_ok = False
-            else:
-                runs.append((chunk_id, [chunk]))
-        phase_entries = [
-            {"phase": msg_phases[run_id], "text": "".join(parts)} for run_id, parts in runs
-        ]
-        output_phases: Optional[List[Dict[str, Any]]] = (
-            phase_entries
-            if phases_ok and phase_entries
-            and _join_message_texts([entry["text"] for entry in phase_entries]) == final_text
-            else None
-        )
-
-        function_calls = [
-            entry for entry in pending_calls.values() if entry.get("name")
-        ]
-        if diagnostics is not None:
-            try:
-                diagnostics.finish(final_text, len(function_calls))
-            except Exception:
-                # Keep the terminal state even if diagnostics fail at EOF.
-                diagnostics = None
-
-        summary_text = "\n\n".join(
-            "".join(parts) for _, parts in sorted(reasoning_summaries.items())
-        )
-        full_text = "".join(reasoning_full)
-
-        yield (
-            "__done__",
-            {
-                "text": final_text,
-                "function_calls": function_calls,
-                "reasoning_summary_text": summary_text,
-                "reasoning_full_text": full_text,
-                "usage_input": usage_input,
-                "usage_output": usage_output,
-                "usage_cached": usage_cached,
-                "message_texts": message_texts,
-                "output_phases": output_phases,
-            },
-        )
+        sent_token = getattr(resp, _SENT_TOKEN_ATTR, None)
+        try:
+            yield from _iter_responses_chunks(
+                resp,
+                log=LOG,
+                diagnostics=diagnostics,
+                redact_fn=lambda text: redact_secrets(text, sent_token),
+            )
+        except ResponsesStreamFailedError as exc:
+            raise RuntimeError(f"Codex response failed: {exc.safe_text}") from exc
 
     def _finalize(
         self,

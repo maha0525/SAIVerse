@@ -6,7 +6,8 @@
 
 | id | 表示名 | protocol | base_url | api_key_env |
 |---|---|---|---|---|
-| `openai` | OpenAI | `openai_compat` | `https://api.openai.com/v1` | `OPENAI_API_KEY` |
+| `openai_responses` | OpenAI | `openai_responses` | `https://api.openai.com/v1` | `OPENAI_API_KEY` |
+| `openai` | OpenAI (Chat Completions) | `openai_compat` | `https://api.openai.com/v1` | `OPENAI_API_KEY` |
 | `anthropic` | Anthropic | `anthropic_native` | — | `CLAUDE_API_KEY` |
 | `gemini` | Google Gemini | `gemini_native` | — | `GEMINI_API_KEY` |
 | `xai` | xAI | `xai_native` | — | `XAI_API_KEY` |
@@ -35,12 +36,12 @@
 
 プロバイダ定義には、そのための省略できる項目が 2 つある。
 
-- **`current_models`**: 最初から出すモデルを、モデル定義のファイル名 (拡張子なし = 設定キー) で、表示したい順に並べた配列。リストに無い標準のモデルは「他のモデル」に畳まれる (消えはしない)。利用者が自分で追加したモデルと拡張パックのモデルは、リストに無くても最初から出る。この項目を持たないプロバイダは全部を最初から出す。`builtin_data/providers/` では `gemini` / `anthropic` / `openai` / `openai_codex` / `xai` / `openrouter` が持つ。Gemini は 1 つのリストに有料と無料の設定キーを並べ、ボタンを分けるのはモデル定義の `prefer_paid`。新しい世代のモデルを足したときは、このリストを手で更新する。書いた名前が実在するモデルを指していることは `tests/test_model_picker.py` が検査する。
+- **`current_models`**: 最初から出すモデルを、モデル定義のファイル名 (拡張子なし = 設定キー) で、表示したい順に並べた配列。リストに無い標準のモデルは「他のモデル」に畳まれる (消えはしない)。利用者が自分で追加したモデルと拡張パックのモデルは、リストに無くても最初から出る。この項目を持たないプロバイダは全部を最初から出す。`builtin_data/providers/` では `gemini` / `anthropic` / `openai_responses` / `openai` / `openai_codex` / `xai` / `openrouter` が持つ。Gemini は 1 つのリストに有料と無料の設定キーを並べ、ボタンを分けるのはモデル定義の `prefer_paid`。新しい世代のモデルを足したときは、このリストを手で更新する。書いた名前が実在するモデルを指していることは `tests/test_model_picker.py` が検査する。
 - **`picker_group`**: どのボタンにまとめるかの名前 (安全な識別子)。`ollama` / `lmstudio` / `llama_cpp_server` は `"custom"` を書いており、利用者が自分で作ったプロバイダ (user_data の層のプロバイダ) と一緒に「カスタム」のボタンに入る。このボタンの中は、プロバイダの表示名を見出しにして分ける。
 
 反射判断専用のプロバイダ (`gemini_decisions` / `gemini_decisions_free` / `openai_decisions` / `openrouter_systemone` / `typesafe` / `localjev`) は `"picker_group": "reflex"` を書いており、「反射判断専用」の 1 つのボタンにまとまる。`picker_group` を書いたプロバイダと利用者が自分で作ったプロバイダのモデルには、行に `picker_heading` (プロバイダの表示名) が載り、画面はそれを見出しにして分ける。
 
-ボタンの並び順は「反射判断専用」が先頭で、続いて anthropic、openai、openai_codex、Gemini (有料)、Gemini (無料)、xai、openrouter、nvidia_nim の順で、それ以外は名前の順でその後ろ、「カスタム」が最後。画面から標準のプロバイダを上書き編集しても、どのボタンに入るかと最初から出すモデルは、配られている定義 (`builtin_data/` と拡張パック) のとおりのまま変わらない。上書きの中に写された `current_models` と `picker_group` は見ない。「カスタム」に入るのは、同じ id の配られている定義が無いプロバイダ (利用者が自分で作ったもの) と、`picker_group` に `custom` と書いてある標準のプロバイダだけ。
+ボタンの並び順は「反射判断専用」が先頭で、続いて anthropic、openai_responses、openai、openai_codex、Gemini (有料)、Gemini (無料)、xai、openrouter、nvidia_nim の順で、それ以外は名前の順でその後ろ、「カスタム」が最後。画面から標準のプロバイダを上書き編集しても、どのボタンに入るかと最初から出すモデルは、配られている定義 (`builtin_data/` と拡張パック) のとおりのまま変わらない。上書きの中に写された `current_models` と `picker_group` は見ない。「カスタム」に入るのは、同じ id の配られている定義が無いプロバイダ (利用者が自分で作ったもの) と、`picker_group` に `custom` と書いてある標準のプロバイダだけ。
 
 ### OpenAI は推論中の温度を受け付けない
 
@@ -114,7 +115,7 @@ Sarashina では `supports_stream_options` / `supports_function_tool_choice` /
 | `X-OpenRouter-Title` | `SAIVerse` | ランキング上の表示名 |
 | `X-OpenRouter-Categories` | `roleplay,general-chat` | カテゴリ。カンマ区切りで最大2つ |
 
-`default_headers` はプロバイダ設定の汎用項目で、`openai_compat` と `nvidia_nim` で有効。**接続時に一度渡す**ため、モデル JSON 側の `request_kwargs` とは独立して効く（`request_kwargs` に混ぜると、自前の `request_kwargs` を持つモデルだけヘッダーが落ちる）。値が壊れていてもその項目を捨てて呼び出しは続行する — 申告は宣伝であって機能ではないため。
+`default_headers` はプロバイダ設定の汎用項目で、`openai_compat`・`openai_responses`・`nvidia_nim` で有効。**接続時に一度渡す**ため、モデル JSON 側の `request_kwargs` とは独立して効く（`request_kwargs` に混ぜると、自前の `request_kwargs` を持つモデルだけヘッダーが落ちる）。値が壊れていてもその項目を捨てて呼び出しは続行する — 申告は宣伝であって機能ではないため。
 
 効く範囲には次の4つの限界がある。
 
@@ -141,6 +142,7 @@ Sarashina では `supports_stream_options` / `supports_function_tool_choice` /
 | protocol | 説明 | UI から新規作成 |
 |---|---|:--:|
 | `openai_compat` | OpenAI 互換 API（LM Studio / llama.cpp server / Kimi 等） | ✓ |
+| `openai_responses` | OpenAI Responses API（GPT-6 以降・公式 API キー） | ✗（builtin のみ） |
 | `ollama_compat` | Ollama 互換 API | ✓ |
 | `anthropic_native` | Anthropic ネイティブ | ✗（builtin のみ） |
 | `gemini_native` | Gemini ネイティブ | ✗（builtin のみ） |
@@ -149,7 +151,7 @@ Sarashina では `supports_stream_options` / `supports_function_tool_choice` /
 | `openai_codex` | OpenAI Codex（ChatGPT OAuth） | ✗（builtin のみ） |
 | `jev_compat` | 反射判断の宛先（System One 形式。`request_shape` の宣言で OpenAI Decisions・Gemini Decisions の形にも変換する） | ✗（builtin のみ） |
 
-`*_native` / `nvidia_nim` / `openai_codex` は `llm_clients/` にコード実装が必要なため builtin のみ。UI（モデル管理 > プロバイダ）から作れるのは `openai_compat` / `ollama_compat` の2種。
+`*_native` / `nvidia_nim` / `openai_responses` / `openai_codex` は `llm_clients/` にコード実装が必要なため builtin のみ。UI（モデル管理 > プロバイダ）から作れるのは `openai_compat` / `ollama_compat` の2種。
 
 ### `jev_compat` — 反射判断が話す宛先
 

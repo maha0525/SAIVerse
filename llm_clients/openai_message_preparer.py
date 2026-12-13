@@ -10,12 +10,14 @@ from saiverse.media_utils import (
     iter_image_media,
     iter_video_media,
     load_audio_for_openai_compat,
+    load_audio_for_openai_responses,
     load_image_bytes_for_llm,
     load_video_bytes_for_llm,
 )
 
 from .utils import (
     attachment_limit_is_off,
+    attachment_positions_to_replace,
     audio_summary_note,
     content_to_text,
     image_summary_note,
@@ -30,6 +32,14 @@ ALLOWED_FIELDS = {"role", "content", "name", "tool_calls", "tool_call_id"}
 # prevents HTTP 400/413 failures while remaining deterministic across turns so
 # prompt prefix caching is never invalidated.
 _MAX_INLINE_MEDIA_B64_BYTES = 45 * 1024 * 1024
+# OpenAI Responses inline audio limits:
+# - Single clip data URL (prefix + base64) <= 50 MiB (52,428,800 bytes)
+# - Multi-clip total inline audio data URL bytes governed by a deterministic
+#   hysteresis byte valve (ceiling 48 MiB, floor 36 MiB) so normal turns keep
+#   their cache prefix intact while preventing request-size failures.
+_MAX_RESPONSES_INLINE_AUDIO_URL_BYTES = 50 * 1024 * 1024
+_RESPONSES_AUDIO_TOTAL_CEILING_BYTES = 48 * 1024 * 1024
+_RESPONSES_AUDIO_TOTAL_FLOOR_BYTES = 36 * 1024 * 1024
 
 
 def _b64_encoded_size(raw_bytes: int) -> int:
@@ -154,6 +164,72 @@ def _scan_audio_video_metadata(
     return audio_cache, video_cache, skip_audio_indices, skip_video_indices
 
 
+def _select_responses_audio_embeds(
+    messages: List[Any],
+    audio_cache: Dict[int, List[Dict[str, Any]]],
+    skip_audio_indices: Set[int],
+) -> Tuple[Optional[Set[Tuple[int, int]]], Dict[Tuple[int, int], Tuple[Optional[bytes], Optional[str]]]]:
+    """Preload user audio clips once and apply deterministic total-byte hysteresis.
+
+    Mirrors :func:`llm_clients.utils.select_embedded_attachment_keys`:
+    - Only ``role == "user"`` audio clips are embedded and measured.
+    - ``__skip_audio_summary__``, ``__realtime_context__``, and ``__visual_context__``
+      messages are exempt from the total byte valve so summary generation and
+      volatile trailing blocks never disturb earlier cached clips.
+    - Returns ``(allowed_keys, preloaded_map)`` where ``allowed_keys is None``
+      means every loaded clip is within the total budget.
+    """
+    preloaded: Dict[Tuple[int, int], Tuple[Optional[bytes], Optional[str]]] = {}
+    candidates: List[Tuple[int, int]] = []
+    sizes: List[Optional[int]] = []
+
+    for msg_idx in sorted(audio_cache.keys()):
+        msg = messages[msg_idx]
+        if not isinstance(msg, dict) or msg.get("role") != "user":
+            continue
+        metadata = msg.get("metadata")
+        is_exempt = msg_idx in skip_audio_indices or (
+            isinstance(metadata, dict)
+            and bool(metadata.get("__realtime_context__") or metadata.get("__visual_context__"))
+        )
+        for att_idx, att in enumerate(audio_cache[msg_idx]):
+            key = (msg_idx, att_idx)
+            data, effective_mime = load_audio_for_openai_responses(att["path"], att["mime_type"])
+            preloaded[key] = (data, effective_mime)
+            if is_exempt or not data or not effective_mime:
+                continue
+            prefix_len = len(f"data:{effective_mime};base64,")
+            url_len = prefix_len + _b64_encoded_size(len(data))
+            if url_len > _MAX_RESPONSES_INLINE_AUDIO_URL_BYTES:
+                # Single-clip oversized audio falls back on its own; never count it
+                # toward the conversation total so earlier clips are not displaced.
+                continue
+            candidates.append(key)
+            sizes.append(url_len)
+
+    if not candidates:
+        return None, preloaded
+
+    positions = attachment_positions_to_replace(
+        sizes,
+        _RESPONSES_AUDIO_TOTAL_CEILING_BYTES,
+        _RESPONSES_AUDIO_TOTAL_FLOOR_BYTES,
+    )
+    if not positions:
+        return None, preloaded
+
+    replaced = {candidates[pos] for pos in positions}
+    allowed = {key for key in preloaded if key not in replaced}
+    logging.info(
+        "[openai_responses audio byte valve] replaced %d audio clip(s) with summaries "
+        "(ceiling=%d floor=%d)",
+        len(replaced),
+        _RESPONSES_AUDIO_TOTAL_CEILING_BYTES,
+        _RESPONSES_AUDIO_TOTAL_FLOOR_BYTES,
+    )
+    return allowed, preloaded
+
+
 def normalize_message_role(
     role: Any,
     convert_system_to_user: bool,
@@ -196,6 +272,9 @@ def build_message_content_with_attachments(
     unresolved_notice_video: Optional[List[Dict[str, Any]]] = None,
     passphrase: str = "",
     notice_tagged: bool = False,
+    audio_part_style: str = "chat",
+    allowed_audio_keys: Optional[Set[Tuple[int, int]]] = None,
+    preloaded_responses_audio: Optional[Dict[Tuple[int, int], Tuple[Optional[bytes], Optional[str]]]] = None,
 ) -> Any:
     """Build content with image/audio/video embedding or textual summaries.
 
@@ -305,8 +384,14 @@ def build_message_content_with_attachments(
             if embedded is not None:
                 media_parts.append(embedded)
         if supports_audio and role == "user":
-            for att in audio_list:
-                embedded = _audio_input_part(att)
+            for att_idx, att in enumerate(audio_list):
+                embedded = _build_audio_part(
+                    att,
+                    audio_part_style=audio_part_style,
+                    key=(message_index, att_idx),
+                    allowed_audio_keys=allowed_audio_keys,
+                    preloaded_responses_audio=preloaded_responses_audio,
+                )
                 if embedded is not None:
                     media_parts.append(embedded)
         if supports_video and role == "user":
@@ -341,8 +426,14 @@ def build_message_content_with_attachments(
             parts.append({"type": "text", "text": _note_for_image(att)})
         for entry in unresolved_img:
             parts.append({"type": "text", "text": _note_for_image(entry)})
-        for att in audio_list:
-            embedded = _audio_input_part(att)
+        for att_idx, att in enumerate(audio_list):
+            embedded = _build_audio_part(
+                att,
+                audio_part_style=audio_part_style,
+                key=(message_index, att_idx),
+                allowed_audio_keys=allowed_audio_keys,
+                preloaded_responses_audio=preloaded_responses_audio,
+            )
             if embedded is not None:
                 parts.append(embedded)
             else:
@@ -439,6 +530,69 @@ def _audio_input_part(att: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     }
 
 
+def _responses_audio_input_part(
+    att: Dict[str, Any],
+    *,
+    key: Tuple[int, int],
+    allowed_audio_keys: Optional[Set[Tuple[int, int]]] = None,
+    preloaded_responses_audio: Optional[Dict[Tuple[int, int], Tuple[Optional[bytes], Optional[str]]]] = None,
+) -> Optional[Dict[str, Any]]:
+    """OpenAI Responses 向け ``input_audio`` (``audio_url``) 部品。"""
+    if allowed_audio_keys is not None and key not in allowed_audio_keys:
+        return None
+    if preloaded_responses_audio is not None and key in preloaded_responses_audio:
+        data, effective_mime = preloaded_responses_audio[key]
+    else:
+        data, effective_mime = load_audio_for_openai_responses(att["path"], att["mime_type"])
+    if not data or not effective_mime:
+        logging.warning(
+            "Audio file could not be loaded or converted for OpenAI Responses, falling back to summary: %s",
+            att.get("uri") or att.get("path"),
+        )
+        return None
+    prefix = f"data:{effective_mime};base64,"
+    url_size = len(prefix) + _b64_encoded_size(len(data))
+    if url_size > _MAX_RESPONSES_INLINE_AUDIO_URL_BYTES:
+        logging.warning(
+            "Audio attachment exceeds OpenAI Responses inline limit (%d bytes > %d), falling back to summary: %s",
+            url_size,
+            _MAX_RESPONSES_INLINE_AUDIO_URL_BYTES,
+            att.get("uri") or att.get("path"),
+        )
+        return None
+    b64 = base64.b64encode(data).decode("ascii")
+    logging.debug(
+        "[openai_prep] responses audio att=%s orig_mime=%s effective_mime=%s raw_bytes=%d url_len=%d",
+        att.get("uri") or att.get("path"),
+        att.get("mime_type"),
+        effective_mime,
+        len(data),
+        len(prefix) + len(b64),
+    )
+    return {
+        "type": "input_audio",
+        "audio_url": f"{prefix}{b64}",
+    }
+
+
+def _build_audio_part(
+    att: Dict[str, Any],
+    *,
+    audio_part_style: str,
+    key: Tuple[int, int],
+    allowed_audio_keys: Optional[Set[Tuple[int, int]]] = None,
+    preloaded_responses_audio: Optional[Dict[Tuple[int, int], Tuple[Optional[bytes], Optional[str]]]] = None,
+) -> Optional[Dict[str, Any]]:
+    if audio_part_style == "responses":
+        return _responses_audio_input_part(
+            att,
+            key=key,
+            allowed_audio_keys=allowed_audio_keys,
+            preloaded_responses_audio=preloaded_responses_audio,
+        )
+    return _audio_input_part(att)
+
+
 def _video_url_part(att: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """動画を埋め込む ``video_url`` 部品 (非 MP4・読み込み失敗・サイズ超過時は None)。"""
     data, effective_mime = load_video_bytes_for_llm(att["path"], att["mime_type"])
@@ -489,6 +643,7 @@ def prepare_openai_messages(
     reasoning_passback_field: Optional[str] = None,
     keep_metadata_keys: Tuple[str, ...] = (),
     convert_system_notices: Optional[bool] = None,
+    audio_part_style: str = "chat",
 ) -> List[Any]:
     """Prepare messages for OpenAI-compatible APIs by removing internal-only fields.
 
@@ -577,6 +732,12 @@ def prepare_openai_messages(
         supports_audio=supports_audio,
         supports_video=supports_video,
     )
+    allowed_audio_keys: Optional[Set[Tuple[int, int]]] = None
+    preloaded_responses_audio: Optional[Dict[Tuple[int, int], Tuple[Optional[bytes], Optional[str]]]] = None
+    if supports_audio and audio_part_style == "responses" and audio_cache:
+        allowed_audio_keys, preloaded_responses_audio = _select_responses_audio_embeds(
+            messages, audio_cache, skip_audio_indices,
+        )
 
     prepared: List[Any] = []
     seen_non_system = False
@@ -732,6 +893,9 @@ def prepare_openai_messages(
             unresolved_notice_video=unresolved_notice_video,
             passphrase=passphrase,
             notice_tagged=notices_presented,
+            audio_part_style=audio_part_style,
+            allowed_audio_keys=allowed_audio_keys,
+            preloaded_responses_audio=preloaded_responses_audio,
         )
         prepared.append(clean_msg)
 

@@ -1371,6 +1371,110 @@ def load_audio_for_openai_compat(
                     pass
 
 
+_RESPONSES_NON_DIRECT_CONTAINERS = frozenset({"flac", "aiff", "aac"})
+_VIDEO_CONTAINER_SUFFIXES = frozenset({".mp4", ".m4v", ".mkv", ".mov", ".avi", ".wmv", ".flv"})
+
+
+def _openai_responses_direct_audio_mime(
+    path: Path, mime_type: str, header: bytes,
+) -> Optional[str]:
+    """Return the Responses API MIME type if *path* can be sent directly, else None.
+
+    OpenAI Responses ``input_audio`` natively accepts ``.wav`` (``audio/wav``),
+    ``.mp3`` (``audio/mpeg``), ``.ogg`` (``audio/ogg``), ``.m4a`` (``audio/mp4``),
+    and ``.webm`` (``audio/webm``). Video containers (e.g. ``.mp4``/``.mkv``)
+    and unsupported audio containers (``.flac``/``.aac``/``.aiff``) return None
+    so callers transcode them via :func:`load_audio_for_openai_compat`.
+    """
+    suffix = path.suffix.lower()
+    detected = _detect_audio_container(header)
+    mime_lower = _base_mime_type(mime_type)
+
+    if detected in _RESPONSES_NON_DIRECT_CONTAINERS:
+        return None
+    if mime_lower.startswith("video/") or suffix in _VIDEO_CONTAINER_SUFFIXES:
+        return None
+
+    if detected == "mp3":
+        return "audio/mpeg"
+    if detected == "wav":
+        return "audio/wav"
+    if detected == "ogg":
+        return "audio/ogg"
+    if detected == "mp4":
+        if suffix == ".m4a" or mime_lower in ("audio/mp4", "audio/m4a", "audio/x-m4a"):
+            return "audio/mp4"
+        return None
+    if detected == "webm":
+        if suffix == ".webm" or mime_lower == "audio/webm":
+            return "audio/webm"
+        return None
+
+    # Magic bytes were inconclusive (e.g., short or synthetic fixture); fall back
+    # to audio-only extension. If a filename has an unrecognized extension (such
+    # as .wma / .amr / .caf / short .flac), never trust fallback_mime ("audio/ogg")
+    # — return None so load_audio_for_openai_compat transcodes to MP3.
+    if suffix:
+        if suffix == ".mp3":
+            return "audio/mpeg"
+        if suffix == ".wav":
+            return "audio/wav"
+        if suffix in (".ogg", ".oga", ".opus"):
+            return "audio/ogg"
+        if suffix == ".m4a":
+            return "audio/mp4"
+        if suffix == ".webm":
+            return "audio/webm"
+        return None
+
+    if mime_lower in ("audio/mpeg", "audio/mp3"):
+        return "audio/mpeg"
+    if mime_lower in ("audio/wav", "audio/x-wav"):
+        return "audio/wav"
+    if mime_lower in ("audio/ogg", "audio/opus"):
+        return "audio/ogg"
+    if mime_lower in ("audio/mp4", "audio/m4a", "audio/x-m4a"):
+        return "audio/mp4"
+    if mime_lower == "audio/webm":
+        return "audio/webm"
+    return None
+
+
+def load_audio_for_openai_responses(
+    path: Path, mime_type: str = "",
+) -> Tuple[Optional[bytes], Optional[str]]:
+    """Return ``(bytes, mime_type)`` for OpenAI Responses ``input_audio``.
+
+    Natively supported audio formats (MP3, WAV, OGG, M4A, WebM) are read
+    directly without ffmpeg transcoding. Other audio formats (e.g. FLAC, AAC,
+    AIFF) fall back to :func:`load_audio_for_openai_compat` to reuse its
+    persistent ``.mp3`` sidecar cache.
+    """
+    try:
+        with path.open("rb") as stream:
+            header = stream.read(16)
+    except OSError:
+        LOGGER.warning("Failed to read audio header for OpenAI Responses: %s", path)
+        return None, None
+
+    direct_mime = _openai_responses_direct_audio_mime(path, mime_type, header)
+    if direct_mime is not None:
+        try:
+            data = path.read_bytes()
+        except OSError:
+            LOGGER.warning("Failed to read audio bytes for OpenAI Responses: %s", path)
+            return None, None
+        if not data:
+            LOGGER.warning("Audio file is empty: %s", path)
+            return None, None
+        return data, direct_mime
+
+    data, audio_format = load_audio_for_openai_compat(path, mime_type)
+    if not data or audio_format not in ("mp3", "wav"):
+        return None, None
+    return data, ("audio/mpeg" if audio_format == "mp3" else "audio/wav")
+
+
 def load_video_bytes_for_llm(
     path: Path, mime_type: str
 ) -> Tuple[Optional[bytes], Optional[str]]:
