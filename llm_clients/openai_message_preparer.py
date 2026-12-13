@@ -277,6 +277,7 @@ def build_message_content_with_attachments(
     preloaded_responses_audio: Optional[Dict[Tuple[int, int], Tuple[Optional[bytes], Optional[str]]]] = None,
     video_part_style: str = "chat",
     video_file_resolver: Optional[Callable[[Dict[str, Any]], Optional[str]]] = None,
+    seen_video_file_ids: Optional[Set[str]] = None,
 ) -> Any:
     """Build content with image/audio/video embedding or textual summaries.
 
@@ -353,11 +354,46 @@ def build_message_content_with_attachments(
             video_summary_note(
                 str(att["path"]),
                 att["mime_type"],
-                att.get("uri", str(att.get("path", "unknown"))),
+                att.get("uri") or str(att.get("path") or "unknown"),
                 skip_summary=skip_video_summary,
             ),
             passphrase,
         )
+
+    active_seen_video_ids: Optional[Set[str]] = (
+        seen_video_file_ids
+        if seen_video_file_ids is not None
+        else (set() if video_part_style == "responses" else None)
+    )
+
+    def _duplicate_video_reference_note(att: Dict[str, Any], file_id: str) -> str:
+        if is_notice:
+            return _note_for_video(att)
+        uri = att.get("uri") or str(att.get("path") or "unknown")
+        return redact_passphrase(
+            f"[動画: {uri} (既出の動画参照: {file_id})]",
+            passphrase,
+        )
+
+    def _resolve_video_part_with_dedup(
+        att: Dict[str, Any],
+    ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+        embedded = _build_video_part(
+            att,
+            video_part_style=video_part_style,
+            video_file_resolver=video_file_resolver,
+        )
+        if embedded is not None and video_part_style == "responses" and active_seen_video_ids is not None:
+            fid = embedded.get("file_id")
+            if isinstance(fid, str) and fid:
+                if fid in active_seen_video_ids:
+                    logging.debug(
+                        "[openai_prep] deduplicated repeated responses video file_id=%s",
+                        fid,
+                    )
+                    return None, fid
+                active_seen_video_ids.add(fid)
+        return embedded, None
 
     preparer_notice_kinds = tuple(
         kind
@@ -398,11 +434,7 @@ def build_message_content_with_attachments(
                     media_parts.append(embedded)
         if supports_video and role == "user":
             for att in video_list:
-                embedded = _build_video_part(
-                    att,
-                    video_part_style=video_part_style,
-                    video_file_resolver=video_file_resolver,
-                )
+                embedded, _dup_fid = _resolve_video_part_with_dedup(att)
                 if embedded is not None:
                     media_parts.append(embedded)
         tagged = tag_presented_system_notice(notice_metadata, notes, passphrase)
@@ -447,13 +479,11 @@ def build_message_content_with_attachments(
         for entry in unresolved_aud:
             parts.append({"type": "text", "text": _note_for_audio(entry)})
         for att in video_list:
-            embedded = _build_video_part(
-                att,
-                video_part_style=video_part_style,
-                video_file_resolver=video_file_resolver,
-            )
+            embedded, dup_fid = _resolve_video_part_with_dedup(att)
             if embedded is not None:
                 parts.append(embedded)
+            elif dup_fid is not None:
+                parts.append({"type": "text", "text": _duplicate_video_reference_note(att, dup_fid)})
             else:
                 parts.append({"type": "text", "text": _note_for_video(att)})
         for entry in unresolved_vid:
@@ -782,6 +812,9 @@ def prepare_openai_messages(
 
     prepared: List[Any] = []
     seen_non_system = False
+    seen_video_file_ids: Optional[Set[str]] = (
+        set() if video_part_style == "responses" else None
+    )
 
     for idx, msg in enumerate(messages):
         if not isinstance(msg, dict):
@@ -910,6 +943,18 @@ def prepare_openai_messages(
             seen_non_system = True
 
         if not (attachments or audio_attachments or video_attachments or has_unresolved_notice_media):
+            if seen_video_file_ids is not None and role == "user":
+                raw_content = clean_msg.get("content")
+                if isinstance(raw_content, list):
+                    for part in raw_content:
+                        if (
+                            isinstance(part, dict)
+                            and part.get("type") == "input_video_reference"
+                            and part.get("execution") == "server"
+                        ):
+                            raw_fid = part.get("file_id")
+                            if isinstance(raw_fid, str) and raw_fid.strip():
+                                seen_video_file_ids.add(raw_fid.strip())
             prepared.append(clean_msg)
             continue
 
@@ -939,6 +984,7 @@ def prepare_openai_messages(
             preloaded_responses_audio=preloaded_responses_audio,
             video_part_style=video_part_style,
             video_file_resolver=video_file_resolver,
+            seen_video_file_ids=seen_video_file_ids,
         )
         prepared.append(clean_msg)
 

@@ -26,6 +26,7 @@ PR 2（#553）で公式 API キー認証の `openai_responses` プロバイダ�
    - トップレベル `tools` に `{"type": "video_read", "execution": "server"}` を **1 回だけ** 指定する（`additional_tools` 入力アイテムの対応ツール一覧に `video_read` は含まれないため、トップレベル `tools` へ置く）。
    - 公式 OpenAPI スキーマ（`responses/create` の `MediaInputItemList = array of ResponseMediaInputItem`）において、`ResponseMediaUserMessage`（`input_video_reference` / `input_audio`）と `ConfigurationUpdate`（`text.format: json_schema`）は同一ユニオン配列内に並存定義されている。実機検証でも Sluice（`configuration_update` + `video_read`）の疎通を確認対象とする。
    - **制約・運用前提**:
+     - *"Each video must have a unique selector. Choose a distinct video_id or file_id."* — 同一リクエスト内の全 `input_video_reference` で `file_id`（`server`）／`video_id`（`client`）が一意である必要がある。SAIVerse ではチャット添付動画が同時に部屋の Open アイテムとして後続の `room_state` 知覚にも現れるため、リクエスト単位の重複排除が必須。
      - *"Hosted reads require unrestricted processing and cannot be combined with tools that require a client handoff."* — 関数呼び出し等のクライアント受け渡し型ツール（`function` / `custom` / `namespace` / `mcp` / `shell` / `apply_patch` / client `video_read` 等）と同時指定できない。
      - サーバーが単一応答内で `video_metadata_call` / `video_metadata_call_output` / `video_read_call` / `video_read_call_output` を実行し、最終回答（`commentary` / `final_answer`）を返す。
      - SAIVerse はステートレス（`store: false`）運用のため、過去の `video_read_call` / `video_read_call_output` は DB 保存せず、元の `user` 発言の `input_video_reference`（キャッシュ済み `file_id`）をそのまま履歴に残す。これにより入力プレフィックス一致は保たれる一方、後続ターンでモデルが動画を再確認したい場合は再 `video_read` が走る（フレーム・音声の標準入力トークン課金のみで追加ツール手数料なし）。
@@ -36,6 +37,7 @@ PR 2（#553）で公式 API キー認証の `openai_responses` プロバイダ�
    - 同一動画・同一 `(base_url, api_key)` に対してはローカル永続キャッシュから同一の `file_id` を再利用し、毎ターンの再アップロードおよび `file_id` 変更によるプロンプトキャッシュ破壊を防ぐ。
    - 単一ターン終了直後に `DELETE /files/{id}` は呼ばない（フォローアップ会話・Sluice 中にファイルが消えて再アップロード＆キャッシュミスするのを防ぐ）。代わりに Files API の `expires_after`（既定 24 時間 = 86,400 秒）で自動失効させる。24 時間経過後の再訪会話では次回ターン時に同期再アップロードされるため、チャンク送信＋キャンセル可能トランスポートで中断可能にする。
    - キャッシュファイル（`SAIVERSE_HOME/cache/openai_files.json`）には API キーの短縮ハッシュ（SHA-256 先頭 16 桁）のみを保存し、生 API キーは一切書き込まない。
+   - **同一リクエスト内の動画セレクタ一意性（先出優先重複排除）**: 同一リクエスト内で同じ `file_id`（または `video_id`）が複数回出現した場合、**最初の 1 回目だけ**を `input_video_reference` として残し、2 回目以降は重複排除する（先出を書き換えないためプロンプトキャッシュ前方一致が壊れず、先出が Metabolism で押し出された後は 2 回目が自動で `input_video_reference` に昇格する）。タグ化システム通知の 2 回目以降は不変条件 6 の固定本文を触らずパートのみ省略し、通常 `user` 発言の 2 回目以降は要約 LLM を呼ばず `[動画: <uri> (既出の動画参照: <file_id>)]` のテキスト参照へ置き換える。さらにワイヤ層（`build_responses_input` / `user_content_to_responses_parts`）でも前後空白を正規化したうえで全 `input_video_reference` の重複セレクタを防御する。
 2. **厳格なホワイトリストによるツール非競合（fail-closed・400 防止）**:
    - 呼び出し元 `tools` および `request_kwargs` / `extra_body` の `tools` をすべて検査し、サーバー完結型ホワイトリスト（`web_search`, `web_search_2025_08_26`, `web_search_preview`, `web_search_preview_2025_03_11`, `file_search`, `code_interpreter`, `image_generation`, `clock`、および `execution == "server"` を明示した `video_read` / `tool_search`）以外の要素（`function`, `custom`, `namespace`, `mcp`, `computer`, `shell`, `apply_patch`, client `video_read`, 非 dict・未知型）が 1 つでも含まれる場合、または `tool_choice` が `"none"` や `video_read` を実行不能にする強制指定の場合は、`input_video_reference` を埋め込まず（アップロードもせず）、既存の動画要約テキスト注記（`_note_for_video`）へフォールバックし、`video_read` ツールも付与しない。
    - `request_kwargs` / `extra_body` 由来の `tools` は破壊的にミューテートせず常に新しいリストへ組み直し、`tools: null` のような不正値も送出しない。
@@ -86,12 +88,13 @@ PR 2（#553）で公式 API キー認証の `openai_responses` プロバイダ�
 - `prepare_openai_messages` および `build_message_content_with_attachments` に後方互換キーワード引数を追加:
   - `video_part_style: str = "chat"`（既定 `"chat"` は既存 `video_url` と完全同一）
   - `video_file_resolver: Optional[Callable[[Dict[str, Any]], Optional[str]]] = None`
-- `_build_video_part(att, *, video_part_style, video_file_resolver)`:
-  - `"responses"` かつ `video_file_resolver` が非 `None` なら `file_id = video_file_resolver(att)` を呼び、取得できたら `{"type": "input_video_reference", "execution": "server", "file_id": file_id}` を返す。`None` 時は `_note_for_video(att)` へフォールバック。
+  - `seen_video_file_ids: Optional[Set[str]] = None`（`build_message_content_with_attachments` に追加。`prepare_openai_messages` がリクエスト単位の集合を共有し、単独呼び出し時も `"responses"` ならローカル集合で先出優先重複排除する）
+- `_build_video_part(att, *, video_part_style, video_file_resolver)` および `_resolve_video_part_with_dedup(att)`:
+  - `"responses"` かつ `video_file_resolver` が非 `None` なら `file_id = video_file_resolver(att)` を呼び、初出なら `{"type": "input_video_reference", "execution": "server", "file_id": file_id}` を返す。既出 `file_id` はタグ化通知なら重複パートを省略、通常 `user` 発言なら要約 LLM を呼ばず `[動画: <uri> (既出の動画参照: <file_id>)]`（合言葉伏せ字済み）を返す。解決失敗（`None`）時は `_note_for_video(att)` へフォールバック。
 
 ### 4.3 ワイヤ層（`llm_clients/openai_responses_wire.py`）
 
-- `user_content_to_responses_parts()` で `ptype == "input_video_reference"` を認識し、`execution == "server"` かつ非空 `file_id`（または `execution == "client"` かつ非空 `video_id`）のパーツを素通しする。
+- `build_responses_input()` がリクエスト単位の `seen_video_selectors: Set[Tuple[str, str]]` を保持し、`user_content_to_responses_parts(..., seen_video_selectors=...)` へ渡す。`ptype == "input_video_reference"` について `execution == "server"` の `file_id.strip()` および `execution == "client"` の `video_id.strip()` を非破壊で正規化したうえで先出優先に重複排除する。
 
 ### 4.4 クライアント層（`llm_clients/openai_responses.py`）
 
@@ -132,3 +135,4 @@ PR 2（#553）で公式 API キー認証の `openai_responses` プロバイダ�
 - 2026-12-12: まはーと Responses API 移行 3 段構成を合意。`gpt-6.3-astra` 動画理解は `video_read` `server` モードで PR 3 とする方針を決定。
 - 2026-12-13: PR 2（#553）が develop にマージ。公式 OpenAI `tools-video-understanding.md`・`responses/create` スキーマ・`files/create`・`files/delete` 仕様を一次確認し、本 intent を起草。Entry-Gate レビューの指摘（ホワイトリスト型ツール競合判定、`merged_cfg` 非破壊・`tool_choice` 整合、失効 `file_id` 精密判定＋CAS 無効化、2 層ロック＋`SAIVERSE_HOME` 別メモリ隔離＋キャンセル可能ロック待機＋チャンク SHA-256、パス走査防止、`MediaInputItemList` + `ConfigurationUpdate` 一次スキーマ確認）をすべて反映。
 - 2026-12-13: Exit-Gate 独立コードレビューの P1 1 件（`_is_stale_video_file_error` の `invalid_file` 形式誤検知・裸 `param_is_file_id`・`file_search`/`profile` 誤一致・`file-1`/`file-10` 境界一致修正）および P2 4 件＋衛生 2 件（`allow_server_video` ゲートと `tool_choice.execution` 厳密化、`_is_payment_files_error` ファイル名誤爆防止と 403 優先順統一、`OpenAIFileCache` の `(mtime_ns, size, ino)` 署名と `os.fdopen` 保護、複数動画リトライ失敗時の追加 CAS 掃除、削除キャッシュ検証テスト、台帳同期）をすべて修正・検証完了。
+- 2026-12-14: 実機（`sophie_city_a`）でチャット添付動画と後続の `room_state` 知覚に同一動画が含まれ、同一 `file_id` の `input_video_reference` が 2 個送出されて 400（`Each video must have a unique selector. Choose a distinct video_id or file_id.`）になる不具合を確認。`openai_message_preparer.py` の先出優先重複排除＋`openai_responses_wire.py` のセレクタ正規化＆重複防御を追加。
