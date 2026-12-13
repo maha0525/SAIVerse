@@ -159,7 +159,7 @@ def test_builtin_openai_responses_provider_and_plan_b1_non_destructive(builtin_c
     assert astra["context_length"] == 272000
     assert astra["supports_images"] is True
     assert astra["supports_audio"] is True
-    assert astra["supports_video"] is False
+    assert astra["supports_video"] is True
     assert astra["parameters"]["reasoning_effort"]["options"] == [
         "low", "medium", "high", "xhigh", "max",
     ]
@@ -185,7 +185,7 @@ def test_builtin_openai_responses_provider_and_plan_b1_non_destructive(builtin_c
     assert client.config_key == "gpt-6.3-astra"
     assert client.supports_images is True
     assert client.supports_audio is True
-    assert client.supports_video is False
+    assert client.supports_video is True
     assert client.response_token_limit() is None
 
 
@@ -702,7 +702,7 @@ def test_audio_hysteresis_byte_valve_and_system_notice_invariant_6(tmp_path, mon
 def test_sluice_media_rules_match_openai_responses(builtin_configs):
     rules = _media_rules("gpt-6.3-astra")
     assert rules.audio_note_roles == _NON_USER_ROLES
-    assert rules.video_note_roles == _ALL_ROLES
+    assert rules.video_note_roles == _NON_USER_ROLES
     assert rules.max_image_bytes == 5 * 1024 * 1024
 
 

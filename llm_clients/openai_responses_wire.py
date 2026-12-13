@@ -161,6 +161,16 @@ def user_content_to_responses_parts(
         if ptype in ("input_text", "input_image"):
             parts.append(part)
             continue
+        if ptype == "input_video_reference":
+            execution = part.get("execution")
+            if execution == "server" and isinstance(part.get("file_id"), str) and part["file_id"].strip():
+                parts.append(part)
+                continue
+            if execution == "client" and isinstance(part.get("video_id"), str) and part["video_id"].strip():
+                parts.append(part)
+                continue
+            log.debug("input_video_reference part missing valid execution/file_id/video_id, skipping")
+            continue
         if ptype == "input_audio":
             if part.get("audio_url") or part.get("file_id"):
                 parts.append(part)

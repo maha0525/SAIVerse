@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import base64
 import logging
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from saiverse.media_utils import (
     iter_audio_media,
@@ -275,6 +275,8 @@ def build_message_content_with_attachments(
     audio_part_style: str = "chat",
     allowed_audio_keys: Optional[Set[Tuple[int, int]]] = None,
     preloaded_responses_audio: Optional[Dict[Tuple[int, int], Tuple[Optional[bytes], Optional[str]]]] = None,
+    video_part_style: str = "chat",
+    video_file_resolver: Optional[Callable[[Dict[str, Any]], Optional[str]]] = None,
 ) -> Any:
     """Build content with image/audio/video embedding or textual summaries.
 
@@ -396,7 +398,11 @@ def build_message_content_with_attachments(
                     media_parts.append(embedded)
         if supports_video and role == "user":
             for att in video_list:
-                embedded = _video_url_part(att)
+                embedded = _build_video_part(
+                    att,
+                    video_part_style=video_part_style,
+                    video_file_resolver=video_file_resolver,
+                )
                 if embedded is not None:
                     media_parts.append(embedded)
         tagged = tag_presented_system_notice(notice_metadata, notes, passphrase)
@@ -441,7 +447,11 @@ def build_message_content_with_attachments(
         for entry in unresolved_aud:
             parts.append({"type": "text", "text": _note_for_audio(entry)})
         for att in video_list:
-            embedded = _video_url_part(att)
+            embedded = _build_video_part(
+                att,
+                video_part_style=video_part_style,
+                video_file_resolver=video_file_resolver,
+            )
             if embedded is not None:
                 parts.append(embedded)
             else:
@@ -631,6 +641,35 @@ def _video_url_part(att: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     }
 
 
+def _responses_video_input_part(
+    att: Dict[str, Any],
+    *,
+    video_file_resolver: Optional[Callable[[Dict[str, Any]], Optional[str]]],
+) -> Optional[Dict[str, Any]]:
+    """OpenAI Responses 向け ``input_video_reference`` (``execution: "server"``) 部品。"""
+    if video_file_resolver is None:
+        return None
+    file_id = video_file_resolver(att)
+    if not isinstance(file_id, str) or not file_id.strip():
+        return None
+    return {
+        "type": "input_video_reference",
+        "execution": "server",
+        "file_id": file_id.strip(),
+    }
+
+
+def _build_video_part(
+    att: Dict[str, Any],
+    *,
+    video_part_style: str,
+    video_file_resolver: Optional[Callable[[Dict[str, Any]], Optional[str]]] = None,
+) -> Optional[Dict[str, Any]]:
+    if video_part_style == "responses":
+        return _responses_video_input_part(att, video_file_resolver=video_file_resolver)
+    return _video_url_part(att)
+
+
 def prepare_openai_messages(
     messages: List[Any],
     *,
@@ -644,6 +683,8 @@ def prepare_openai_messages(
     keep_metadata_keys: Tuple[str, ...] = (),
     convert_system_notices: Optional[bool] = None,
     audio_part_style: str = "chat",
+    video_part_style: str = "chat",
+    video_file_resolver: Optional[Callable[[Dict[str, Any]], Optional[str]]] = None,
 ) -> List[Any]:
     """Prepare messages for OpenAI-compatible APIs by removing internal-only fields.
 
@@ -896,6 +937,8 @@ def prepare_openai_messages(
             audio_part_style=audio_part_style,
             allowed_audio_keys=allowed_audio_keys,
             preloaded_responses_audio=preloaded_responses_audio,
+            video_part_style=video_part_style,
+            video_file_resolver=video_file_resolver,
         )
         prepared.append(clean_msg)
 

@@ -6,7 +6,7 @@
   "context_length": 272000,
   "supports_images": true,
   "supports_audio": true,
-  "supports_video": false,
+  "supports_video": true,
   "parameters": {
     "reasoning_effort": {
       "type": "enum",
