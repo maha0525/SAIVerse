@@ -6,6 +6,7 @@ All tests are strictly offline (no real sockets, isolated SAIVERSE_HOME).
 from __future__ import annotations
 
 import json
+import logging
 import socket
 import threading
 import time
@@ -958,9 +959,387 @@ def test_sse_server_video_tool_items_do_not_interfere_with_phases_or_tool_detect
         {"phase": "final_answer", "text": "0:03に猫がジャンプしたよ！"},
     ]
     assert client.consume_tool_detection() is None
+
     usage = client.consume_usage()
     assert usage is not None
     assert usage.input_tokens == 2500
     assert usage.output_tokens == 45
     assert usage.cached_tokens == 500
     assert usage.cache_write_tokens == 1000
+
+
+# ---------------------------------------------------------------------------
+# 7. Duplicate Video Selector Deduplication (Keep-First & Wire Defense)
+# ---------------------------------------------------------------------------
+
+def _all_video_ref_parts(body: Dict[str, Any]) -> List[Dict[str, Any]]:
+    refs: List[Dict[str, Any]] = []
+    for item in body.get("input") or []:
+        if not isinstance(item, dict) or not isinstance(item.get("content"), list):
+            continue
+        for part in item["content"]:
+            if isinstance(part, dict) and part.get("type") == "input_video_reference":
+                refs.append(part)
+    return refs
+
+
+def test_duplicate_video_in_user_and_tagged_room_state_notice_keeps_first_and_invariant_6(tmp_path):
+    """Sophie live scenario: user video attachment + later room_state tagged notice with same file."""
+    _p, uri = _make_video(tmp_path, "walk.mp4", b"\x00\x00\x00\x18ftypmp42_sophie_walk")
+    uploads = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal uploads
+        if request.url.path == "/v1/files":
+            uploads += 1
+            return httpx.Response(200, json={"id": "file-sophie1", "expires_at": int(time.time()) + 86400})
+        return httpx.Response(200, content=_completed_sse("ok"))
+
+    client = _make_client(handler)
+    messages = [
+        _head_msg("Head", passphrase="PassRoom7777"),
+        _video_user_msg(uri, text="見て見て！！歩いた！！！"),
+        {
+            "role": "system",
+            "content": f"{SYSTEM_NOTICE_PASSPHRASE_PLACEHOLDER} # 部屋の様子\n[item:488] walk.mp4",
+            "metadata": {
+                SYSTEM_NOTICE_KEY: True,
+                "media": [{"type": "video", "mime_type": "video/mp4", "uri": uri, "summary": "歩く動画"}],
+            },
+        },
+    ]
+    with patch("llm_clients.openai_message_preparer.video_summary_note") as summary_mock:
+        body = client._build_body(messages)
+
+    assert uploads == 1
+    assert summary_mock.call_count == 0
+    assert body["tools"] == [{"type": "video_read", "execution": "server"}]
+    assert _all_video_ref_parts(body) == [
+        {"type": "input_video_reference", "execution": "server", "file_id": "file-sophie1"},
+    ]
+    # 1st occurrence (user turn) keeps input_video_reference (prompt cache prefix preserved)
+    user_item = body["input"][1]
+    assert {"type": "input_video_reference", "execution": "server", "file_id": "file-sophie1"} in user_item["content"]
+    # 2nd occurrence (tagged room_state notice) preserves invariant 6 fixed text and omits duplicate ref
+    notice_item = body["input"][2]
+    assert notice_item["role"] == "user"
+    assert len(notice_item["content"]) == 1
+    assert notice_item["content"][0]["type"] == "input_text"
+    assert '<system pass="PassRoom7777">' in notice_item["content"][0]["text"]
+    assert "歩く動画" in notice_item["content"][0]["text"]
+
+
+def test_duplicate_video_across_user_turns_same_message_and_same_sha256_skips_summary_llm(tmp_path):
+    """Duplicates in one message, later user turns, and distinct paths with same SHA-256."""
+    payload = b"\x00\x00\x00\x18ftypmp42_identical_bytes"
+    _p1, uri1 = _make_video(tmp_path, "clip_a.mp4", payload)
+    _p2, uri2 = _make_video(tmp_path, "clip_SecretPass42.mp4", payload)
+    uploads = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal uploads
+        if request.url.path == "/v1/files":
+            uploads += 1
+            return httpx.Response(200, json={"id": "file-dup1", "expires_at": int(time.time()) + 86400})
+        return httpx.Response(200, content=_completed_sse("ok"))
+
+    client = _make_client(handler)
+    messages = [
+        _head_msg("Head", passphrase="SecretPass42"),
+        {
+            "role": "user",
+            "content": "同じ動画を2回貼ったよ",
+            "metadata": {
+                "media": [
+                    {"type": "video", "mime_type": "video/mp4", "uri": uri1},
+                    {"type": "video", "mime_type": "video/mp4", "uri": uri1},
+                ],
+            },
+        },
+        {"role": "assistant", "content": "確認したよ"},
+        _video_user_msg(uri1, text="もう一回同じの"),
+        _video_user_msg(uri2, text="別ファイルだけど中身同一"),
+    ]
+    with patch("llm_clients.openai_message_preparer.video_summary_note") as summary_mock:
+        body = client._build_body(messages)
+
+    assert uploads == 1
+    assert summary_mock.call_count == 0
+    assert _all_video_ref_parts(body) == [
+        {"type": "input_video_reference", "execution": "server", "file_id": "file-dup1"},
+    ]
+    # 1st user message: text + 1st input_video_reference + 2nd duplicate text note
+    first_parts = body["input"][1]["content"]
+    assert first_parts[1] == {"type": "input_video_reference", "execution": "server", "file_id": "file-dup1"}
+    assert first_parts[2] == {
+        "type": "input_text",
+        "text": f"[動画: {uri1} (既出の動画参照: file-dup1)]",
+    }
+    # 2nd user message: text + duplicate text note
+    second_parts = body["input"][3]["content"]
+    assert second_parts[1] == {
+        "type": "input_text",
+        "text": f"[動画: {uri1} (既出の動画参照: file-dup1)]",
+    }
+    # 3rd user message (same SHA-256, URI contains passphrase): passphrase redacted in duplicate note
+    third_parts = body["input"][4]["content"]
+    assert third_parts[1]["type"] == "input_text"
+    assert "SecretPass42" not in third_parts[1]["text"]
+    assert "(既出の動画参照: file-dup1)" in third_parts[1]["text"]
+
+
+def test_evicting_first_video_message_promotes_second_via_cache_without_reupload(tmp_path):
+    """After Metabolism evicts the first message, the later notice promotes to input_video_reference."""
+    _p, uri = _make_video(tmp_path, "promote.mp4", b"\x00\x00\x00\x18ftypmp42_promote")
+    uploads = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal uploads
+        if request.url.path == "/v1/files":
+            uploads += 1
+            return httpx.Response(200, json={"id": "file-evict1", "expires_at": int(time.time()) + 86400})
+        return httpx.Response(200, content=_completed_sse("ok"))
+
+    client = _make_client(handler)
+    head = _head_msg("Head", passphrase="PassEvict123")
+    msg1 = _video_user_msg(uri, text="最初の添付")
+    notice2 = {
+        "role": "system",
+        "content": f"{SYSTEM_NOTICE_PASSPHRASE_PLACEHOLDER} 部屋の様子",
+        "metadata": {
+            SYSTEM_NOTICE_KEY: True,
+            "media": [{"type": "video", "mime_type": "video/mp4", "uri": uri}],
+        },
+    }
+
+    body_before = client._build_body([head, msg1, notice2])
+    assert uploads == 1
+    assert len(_all_video_ref_parts(body_before)) == 1
+    assert {"type": "input_video_reference", "execution": "server", "file_id": "file-evict1"} in body_before["input"][1]["content"]
+    assert len(body_before["input"][2]["content"]) == 1
+
+    # Evict msg1 -> notice2 becomes first occurrence and reuses cached file_id without re-uploading
+    body_after = client._build_body([head, notice2])
+    assert uploads == 1
+    assert _all_video_ref_parts(body_after) == [
+        {"type": "input_video_reference", "execution": "server", "file_id": "file-evict1"},
+    ]
+    assert {"type": "input_video_reference", "execution": "server", "file_id": "file-evict1"} in body_after["input"][1]["content"]
+
+
+def test_stale_file_recovery_with_duplicate_videos_reuploads_once_and_deduplicates_retry(tmp_path):
+    """Stale 404 recovery invalidates once, re-uploads once, and deduplicates the retry request."""
+    _p, uri = _make_video(tmp_path, "recover_dup.mp4", b"\x00\x00\x00\x18ftypmp42_recover_dup")
+    upload_ids = iter(["file-stale1", "file-fresh2"])
+    uploads = 0
+    response_bodies: List[Dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal uploads
+        if request.url.path == "/v1/files":
+            uploads += 1
+            return httpx.Response(200, json={"id": next(upload_ids), "expires_at": int(time.time()) + 86400})
+        req_body = json.loads(request.read().decode("utf-8"))
+        response_bodies.append(req_body)
+        if len(response_bodies) == 1:
+            return httpx.Response(
+                404,
+                json={"error": {"code": "file_not_found", "message": "No such file: file-stale1"}},
+            )
+        return httpx.Response(200, content=_completed_sse("recovered ok"))
+
+    client = _make_client(handler)
+    messages = [
+        _head_msg(),
+        _video_user_msg(uri, text="1回目"),
+        _video_user_msg(uri, text="2回目"),
+    ]
+    out = client.generate(messages)
+
+    assert out == "recovered ok"
+    assert uploads == 2
+    assert len(response_bodies) == 2
+    assert _all_video_ref_parts(response_bodies[0]) == [
+        {"type": "input_video_reference", "execution": "server", "file_id": "file-stale1"},
+    ]
+    assert _all_video_ref_parts(response_bodies[1]) == [
+        {"type": "input_video_reference", "execution": "server", "file_id": "file-fresh2"},
+    ]
+    assert "(既出の動画参照: file-fresh2)" in response_bodies[1]["input"][2]["content"][1]["text"]
+
+
+def test_wire_dedup_prebuilt_server_client_whitespace_and_mixed_with_attachments(tmp_path):
+    """Wire defense-in-depth trims selectors, deduplicates server/client raw parts, and handles mixed/non-user/disallowed cases."""
+    from llm_clients.openai_responses_wire import build_responses_input
+
+    # 1. Raw server + client duplicate selectors with whitespace (no mutation of caller dicts)
+    raw_server_1 = {"type": "input_video_reference", "execution": "server", "file_id": " file-raw1 "}
+    raw_server_2 = {"type": "input_video_reference", "execution": "server", "file_id": "file-raw1"}
+    raw_client_1 = {"type": "input_video_reference", "execution": "client", "video_id": " vid-raw1 "}
+    raw_client_2 = {"type": "input_video_reference", "execution": "client", "video_id": "vid-raw1"}
+    raw_msgs = [
+        {"role": "user", "content": [raw_server_1, raw_client_1, {"type": "text", "text": "first"}]},
+        {"role": "user", "content": [raw_server_2]},  # becomes empty -> fallback input_text ""
+        {"role": "user", "content": [raw_client_2, {"type": "text", "text": "third"}]},
+    ]
+    _instr, items = build_responses_input(
+        raw_msgs, passphrase="", system_placement="developer", log=logging.getLogger("test"),
+    )
+    assert raw_server_1["file_id"] == " file-raw1 "  # caller dict not mutated
+    assert raw_client_1["video_id"] == " vid-raw1 "
+    assert items[0]["content"] == [
+        {"type": "input_video_reference", "execution": "server", "file_id": "file-raw1"},
+        {"type": "input_video_reference", "execution": "client", "video_id": "vid-raw1"},
+        {"type": "input_text", "text": "first"},
+    ]
+    assert items[1]["content"] == [{"type": "input_text", "text": ""}]
+    assert items[2]["content"] == [{"type": "input_text", "text": "third"}]
+
+    # 2. Mix of pre-built input_video_reference + SAIVerse attachment resolving to same file_id,
+    #    plus a dropped pre-built ref (same msg also has metadata image) that must NOT suppress later attachment,
+    #    plus assistant message with same video that must NOT suppress later user attachment.
+    _p_mix, uri_mix = _make_video(tmp_path, "mix.mp4", b"\x00\x00\x00\x18ftypmp42_mix")
+    _p_drop, uri_drop = _make_video(tmp_path, "drop.mp4", b"\x00\x00\x00\x18ftypmp42_drop")
+    img_path = tmp_path / "pic.png"
+    img_path.write_bytes(
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc`\x00\x00"
+        b"\x00\x02\x00\x01H\xaf\xa4q\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    img_uri = f"saiverse://image/{img_path.name}"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/files":
+            raw = request.read()
+            fid = "file-mix1" if b"mix.mp4" in raw else "file-drop1"
+            return httpx.Response(200, json={"id": fid, "expires_at": int(time.time()) + 86400})
+        return httpx.Response(200, content=_completed_sse("ok"))
+
+    client = _make_client(handler)
+    mixed_messages = [
+        _head_msg(),
+        # Pre-built server ref retained on early-continue path -> must seed seen_video_file_ids
+        {"role": "user", "content": [{"type": "input_video_reference", "execution": "server", "file_id": " file-mix1 "}]},
+        # Pre-built server ref in a message WITH metadata.media image -> pre-built ref is dropped by content_to_text,
+        # so it must NOT suppress the later attachment resolving to file-drop1
+        {
+            "role": "user",
+            "content": [{"type": "input_video_reference", "execution": "server", "file_id": "file-drop1"}, {"type": "text", "text": "with img"}],
+            "metadata": {"media": [{"type": "image", "mime_type": "image/png", "uri": img_uri, "path": str(img_path)}]},
+        },
+        # Assistant role with drop.mp4 -> must NOT upload or suppress later user drop.mp4
+        {
+            "role": "assistant",
+            "content": "asst video",
+            "metadata": {"media": [{"type": "video", "mime_type": "video/mp4", "uri": uri_drop}]},
+        },
+        # Later user attachment resolving to file-mix1 -> deduplicated against pre-built msg[1]
+        _video_user_msg(uri_mix, text="same as prebuilt"),
+        # Later user attachment resolving to file-drop1 -> NOT suppressed, emits input_video_reference
+        _video_user_msg(uri_drop, text="must stay native"),
+    ]
+    with patch("llm_clients.openai_message_preparer.video_summary_note", return_value="[動画: asst]"):
+        body = client._build_body(mixed_messages)
+
+    assert _all_video_ref_parts(body) == [
+        {"type": "input_video_reference", "execution": "server", "file_id": "file-mix1"},
+        {"type": "input_video_reference", "execution": "server", "file_id": "file-drop1"},
+    ]
+    assert "(既出の動画参照: file-mix1)" in body["input"][4]["content"][1]["text"]
+    assert {"type": "input_video_reference", "execution": "server", "file_id": "file-drop1"} in body["input"][5]["content"]
+
+    # 3. allow_server_video=False (function tool present) still falls back to _note_for_video without uploading
+    uploads_disallowed = 0
+
+    def handler_disallowed(request: httpx.Request) -> httpx.Response:
+        nonlocal uploads_disallowed
+        if request.url.path == "/v1/files":
+            uploads_disallowed += 1
+        return httpx.Response(200, content=_completed_sse("ok"))
+
+    client_disallowed = _make_client(handler_disallowed)
+    with patch("llm_clients.openai_message_preparer.video_summary_note", return_value="[動画: fallback]") as fb_mock:
+        body_disallowed = client_disallowed._build_body(
+            [_head_msg(), _video_user_msg(uri_mix, text="t1"), _video_user_msg(uri_mix, text="t2")],
+            tools=[{"type": "function", "function": {"name": "ping", "parameters": {"type": "object", "properties": {}}}}],
+        )
+    assert uploads_disallowed == 0
+    assert fb_mock.call_count == 2
+    assert _all_video_ref_parts(body_disallowed) == []
+
+
+def test_standalone_dedup_empty_text_null_uri_and_untagged_notice(tmp_path):
+    """Standalone build_message_content_with_attachments / user_content_to_responses_parts, empty text + uri=None, and untagged notice."""
+    from llm_clients.openai_message_preparer import build_message_content_with_attachments
+    from llm_clients.openai_responses_wire import user_content_to_responses_parts
+
+    p, _uri = _make_video(tmp_path, "null_uri.mp4", b"\x00\x00\x00\x18ftypmp42_null_uri")
+    att_null_uri = {"path": str(p), "mime_type": "video/mp4", "uri": None}
+
+    # 1. Standalone build_message_content_with_attachments (no seen_video_file_ids passed):
+    #    empty text + uri=None + duplicate video -> falls back to path (never "None"), zero summary LLM
+    with patch("llm_clients.openai_message_preparer.video_summary_note") as summary_mock:
+        parts = build_message_content_with_attachments(
+            role="user",
+            original_content="",
+            attachments=[],
+            supports_images=True,
+            max_image_bytes=None,
+            skip_summary=False,
+            allowed_attachment_keys=None,
+            message_index=0,
+            video_attachments=[att_null_uri, att_null_uri],
+            supports_video=True,
+            video_part_style="responses",
+            video_file_resolver=lambda _att: "file-standalone1",
+        )
+    assert summary_mock.call_count == 0
+    assert parts == [
+        {"type": "input_video_reference", "execution": "server", "file_id": "file-standalone1"},
+        {"type": "text", "text": f"[動画: {p} (既出の動画参照: file-standalone1)]"},
+    ]
+
+    # 2. Untagged system notice (is_notice=True, notice_tagged=False) with duplicate video ->
+    #    uses system_notice_media_note (no summary LLM call)
+    notice_meta = {
+        SYSTEM_NOTICE_KEY: True,
+        "media": [{"type": "video", "mime_type": "video/mp4", "uri": "saiverse://video/untagged.mp4", "summary": "保存済み要約"}],
+    }
+    att_notice = {"path": str(p), "mime_type": "video/mp4", "uri": "saiverse://video/untagged.mp4"}
+    with patch("llm_clients.openai_message_preparer.video_summary_note") as summary_mock:
+        untagged_parts = build_message_content_with_attachments(
+            role="user",
+            original_content="通知本文",
+            attachments=[],
+            supports_images=True,
+            max_image_bytes=None,
+            skip_summary=False,
+            allowed_attachment_keys=None,
+            message_index=0,
+            video_attachments=[att_notice, att_notice],
+            supports_video=True,
+            notice_metadata=notice_meta,
+            notice_tagged=False,
+            video_part_style="responses",
+            video_file_resolver=lambda _att: "file-untagged1",
+        )
+    assert summary_mock.call_count == 0
+    assert untagged_parts[1] == {"type": "input_video_reference", "execution": "server", "file_id": "file-untagged1"}
+    assert untagged_parts[2]["type"] == "text"
+    assert "保存済み要約" in untagged_parts[2]["text"]
+
+    # 3. Standalone user_content_to_responses_parts (no seen_video_selectors passed) deduplicates within single content list
+    wire_parts = user_content_to_responses_parts(
+        [
+            {"type": "input_video_reference", "execution": "server", "file_id": " file-solo1 "},
+            {"type": "input_video_reference", "execution": "server", "file_id": "file-solo1"},
+            {"type": "input_video_reference", "execution": "client", "video_id": " vid-solo1 "},
+            {"type": "input_video_reference", "execution": "client", "video_id": "vid-solo1"},
+        ],
+        log=logging.getLogger("test"),
+    )
+    assert wire_parts == [
+        {"type": "input_video_reference", "execution": "server", "file_id": "file-solo1"},
+        {"type": "input_video_reference", "execution": "client", "video_id": "vid-solo1"},
+    ]
+

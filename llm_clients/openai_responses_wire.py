@@ -12,7 +12,7 @@ import codecs
 import json
 import logging
 import re
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 import httpx
 
@@ -139,14 +139,19 @@ def user_content_to_responses_parts(
     content: Any,
     *,
     log: logging.Logger,
+    seen_video_selectors: Optional[Set[Tuple[str, str]]] = None,
 ) -> List[Dict[str, Any]]:
     """Convert SAIVerse / Chat Completions user content to Responses API parts.
 
     Accepts:
         * ``str`` -> ``[{"type": "input_text", "text": ...}]``
         * ``list`` containing ``text``, ``image_url``, ``input_text``,
-          ``input_image``, or ``input_audio`` (Responses ``audio_url`` /
-          ``file_id`` form OR Chat Completions ``{"input_audio": {"data", "format"}}``).
+          ``input_image``, ``input_video_reference``, or ``input_audio``
+          (Responses ``audio_url`` / ``file_id`` form OR Chat Completions
+          ``{"input_audio": {"data", "format"}}``).
+
+    Enforces Responses API selector uniqueness across ``input_video_reference``
+    parts (keep-first by ``("server", file_id)`` or ``("client", video_id)``).
     """
     if isinstance(content, str):
         return [{"type": "input_text", "text": content}]
@@ -154,6 +159,7 @@ def user_content_to_responses_parts(
         text = "" if content is None else str(content)
         return [{"type": "input_text", "text": text}]
 
+    active_selectors = seen_video_selectors if seen_video_selectors is not None else set()
     parts: List[Dict[str, Any]] = []
     for part in content:
         if not isinstance(part, dict):
@@ -166,12 +172,36 @@ def user_content_to_responses_parts(
             continue
         if ptype == "input_video_reference":
             execution = part.get("execution")
-            if execution == "server" and isinstance(part.get("file_id"), str) and part["file_id"].strip():
-                parts.append(part)
-                continue
-            if execution == "client" and isinstance(part.get("video_id"), str) and part["video_id"].strip():
-                parts.append(part)
-                continue
+            if execution == "server" and isinstance(part.get("file_id"), str):
+                file_id = part["file_id"].strip()
+                if file_id:
+                    selector = ("server", file_id)
+                    if selector in active_selectors:
+                        log.debug(
+                            "Skipping duplicate server input_video_reference file_id=%s",
+                            file_id,
+                        )
+                        continue
+                    active_selectors.add(selector)
+                    parts.append(
+                        part if part["file_id"] == file_id else {**part, "file_id": file_id}
+                    )
+                    continue
+            if execution == "client" and isinstance(part.get("video_id"), str):
+                video_id = part["video_id"].strip()
+                if video_id:
+                    selector = ("client", video_id)
+                    if selector in active_selectors:
+                        log.debug(
+                            "Skipping duplicate client input_video_reference video_id=%s",
+                            video_id,
+                        )
+                        continue
+                    active_selectors.add(selector)
+                    parts.append(
+                        part if part["video_id"] == video_id else {**part, "video_id": video_id}
+                    )
+                    continue
             log.debug("input_video_reference part missing valid execution/file_id/video_id, skipping")
             continue
         if ptype == "input_audio":
@@ -300,6 +330,7 @@ def build_responses_input(
     """
     instructions_parts: List[str] = []
     input_items: List[Dict[str, Any]] = []
+    seen_video_selectors: Set[Tuple[str, str]] = set()
 
     def _flat(content: Any) -> str:
         return redact_passphrase(flatten_content_text(content), passphrase)
@@ -378,7 +409,11 @@ def build_responses_input(
             # user is never passphrase-masked here — tagged system notices carry
             # the passphrase in their ``pass`` attribute, and ordinary user text
             # was already masked by present_system_notices.
-            parts = user_content_to_responses_parts(msg.get("content"), log=log)
+            parts = user_content_to_responses_parts(
+                msg.get("content"),
+                log=log,
+                seen_video_selectors=seen_video_selectors,
+            )
             _emit(
                 {
                     "type": "message",
