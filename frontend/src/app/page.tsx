@@ -24,6 +24,7 @@ import { describeChatProgress, progressTextForStatusEvent, type ChatProgressPara
 import { buildPollUrl, buildPollingCursor, resolveChatViewTarget, type PollingCursor } from '@/lib/chatPolling';
 import { formatCost } from '@/lib/formatCost';
 import { prepareMessageMarkdown } from '@/lib/messageMarkdown';
+import SaiverseMarkdownImage from '@/components/SaiverseMarkdownImage';
 import { rehypeBodyEmote } from '@/lib/rehypeBodyEmote';
 import { fetchAllTableRows } from '@/lib/dbTable';
 import { SHUTDOWN_STARTED_EVENT, UPDATE_STARTED_EVENT, isStableCaughtUp, requestChannelSwitch } from '@/lib/releaseChannel';
@@ -94,26 +95,6 @@ const sanitizeSchema = {
     },
 };
 
-/**
- * Convert a saiverse:// URI to an actual API URL for <img src>.
- * - saiverse://item/<id>/content → /api/info/item/<id>  (FileResponse for picture items)
- * - saiverse://image/<filename>  → /api/static/uploads/<filename>
- * - other (https://, etc.) → returned as-is
- */
-function resolveSaiverseImageSrc(src: string): string {
-    if (!src) return src;
-    const itemMatch = src.match(/^saiverse:\/\/item\/([^/]+)/);
-    if (itemMatch) {
-        return `/api/info/item/${itemMatch[1]}`;
-    }
-    if (src.startsWith('saiverse://image/')) {
-        const remainder = src.replace('saiverse://image/', '');
-        const filename = remainder.split('/').pop() || remainder.split('\\').pop() || remainder;
-        return `/api/static/uploads/${filename}`;
-    }
-    return src;
-}
-
 // Stable module-level constants — passing fresh arrays/functions to ReactMarkdown each render
 // causes it to remount its rendered tree, which makes <img> tags re-fetch on every keystroke.
 const MARKDOWN_REMARK_PLUGINS: PluggableList = [remarkGfm, remarkBreaks];
@@ -124,14 +105,39 @@ const markdownUrlTransform = (url: string) =>
     url.startsWith('saiverse://') ? url : defaultUrlTransform(url);
 
 // Message body renderer. memo skips re-parsing Markdown when page.tsx re-renders
-// for unrelated state (content and the useMemo'd components map are unchanged).
-const MessageMarkdown = memo(function MessageMarkdown({ content, components }: { content: string; components: Components }) {
+// for unrelated state (content, components, personaId, and buildingId are unchanged).
+const MessageMarkdown = memo(function MessageMarkdown({
+    content,
+    components,
+    personaId,
+    buildingId,
+}: {
+    content: string;
+    components: Components;
+    personaId?: string;
+    buildingId?: string;
+}) {
+    const resolvedComponents = useMemo<Components>(() => {
+        if (!personaId && !buildingId) return components;
+        return {
+            ...components,
+            img: ({ src, alt }) => (
+                <SaiverseMarkdownImage
+                    src={src}
+                    alt={alt}
+                    className={styles.markdownImage}
+                    context={{ personaId, buildingId }}
+                />
+            ),
+        };
+    }, [components, personaId, buildingId]);
+
     return (
         <ReactMarkdown
             remarkPlugins={MARKDOWN_REMARK_PLUGINS}
             rehypePlugins={MARKDOWN_REHYPE_PLUGINS}
             urlTransform={markdownUrlTransform}
-            components={components}
+            components={resolvedComponents}
         >{prepareMessageMarkdown(content)}</ReactMarkdown>
     );
 });
@@ -569,18 +575,13 @@ export default function Home() {
                 onNavigateBuilding={handleNavigateBuildingFromLink}
             >{children as ReactNode}</SaiverseLink>
         ),
-        img: ({ src, alt }) => {
-            const resolved = typeof src === 'string' ? resolveSaiverseImageSrc(src) : src;
-            return (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                    src={resolved as string}
-                    alt={alt || ''}
-                    className={styles.markdownImage}
-                    onClick={() => typeof resolved === 'string' && window.open(resolved, '_blank')}
-                />
-            );
-        },
+        img: ({ src, alt }) => (
+            <SaiverseMarkdownImage
+                src={src}
+                alt={alt}
+                className={styles.markdownImage}
+            />
+        ),
     }), [handleOpenItemFromLink, handleNavigateBuildingFromLink]);
 
     // Copy message content to clipboard
@@ -4313,7 +4314,12 @@ export default function Home() {
                                         </div>
                                     ) : (
                                         <div className={styles.systemNoticeInner}>
-                                            <MessageMarkdown content={msg.content} components={markdownComponents} />
+                                            <MessageMarkdown
+                                                content={msg.content}
+                                                components={markdownComponents}
+                                                personaId={msg.persona_id || msg._persona_id}
+                                                buildingId={msg.building_id || currentBuildingId || undefined}
+                                            />
                                         </div>
                                     )}
                                     {msg.failure_detail && (
@@ -4531,11 +4537,21 @@ export default function Home() {
                                                 reasoning={msg.reasoning || msg._streamingThinking}
                                                 activities={msg.activity_trace || msg._activities}
                                                 renderMarkdown={(text) => (
-                                                    <MessageMarkdown content={text} components={markdownComponents} />
+                                                    <MessageMarkdown
+                                                        content={text}
+                                                        components={markdownComponents}
+                                                        personaId={msg.persona_id || msg._persona_id}
+                                                        buildingId={msg.building_id || currentBuildingId || undefined}
+                                                    />
                                                 )}
                                             />
                                             {phaseSplit.hasVisibleFinal && (
-                                                <MessageMarkdown content={phaseSplit.visibleMainText} components={markdownComponents} />
+                                                <MessageMarkdown
+                                                    content={phaseSplit.visibleMainText}
+                                                    components={markdownComponents}
+                                                    personaId={msg.persona_id || msg._persona_id}
+                                                    buildingId={msg.building_id || currentBuildingId || undefined}
+                                                />
                                             )}
                                         </>
                                     ) : (
@@ -4614,7 +4630,12 @@ export default function Home() {
                                                     </div>
                                                 </details>
                                             )}
-                                            <MessageMarkdown content={msg.content} components={markdownComponents} />
+                                            <MessageMarkdown
+                                                content={msg.content}
+                                                components={markdownComponents}
+                                                personaId={msg.persona_id || msg._persona_id}
+                                                buildingId={msg.building_id || currentBuildingId || undefined}
+                                            />
                                         </>
                                     )}
                                 </div>
@@ -4740,7 +4761,14 @@ export default function Home() {
                             voicedId={roomViewVoicedId}
                             placement="overlay"
                             caption={roomViewCaptionContent
-                                ? <MessageMarkdown content={roomViewCaptionContent} components={markdownComponents} />
+                                ? (
+                                    <MessageMarkdown
+                                        content={roomViewCaptionContent}
+                                        components={markdownComponents}
+                                        personaId={roomViewSpeakerId ?? undefined}
+                                        buildingId={currentBuildingId ?? undefined}
+                                    />
+                                )
                                 : undefined}
                         />
                     </div>

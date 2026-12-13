@@ -308,6 +308,15 @@
     padding: 0;
 }
 
+.markdownImage {
+    max-width: 100%;
+    height: auto;
+    border-radius: 6px;
+    cursor: pointer;
+    display: block;
+    margin: 0.75rem 0;
+}
+
 .emptyState {
     display: flex;
     justify-content: center;

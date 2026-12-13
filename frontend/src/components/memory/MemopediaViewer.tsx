@@ -6,8 +6,9 @@ import { getFormatLocale } from '@/i18n/core';
 import { t as uiText } from '@/i18n/core';
 import { useLocale } from '@/i18n/useLocale';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
+import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import SaiverseLink from '../SaiverseLink';
+import SaiverseMarkdownImage from '../SaiverseMarkdownImage';
 import { Book, ChevronRight, ChevronDown, ChevronLeft, History, Clock, GitCommit, Tag, Edit2, Trash2, Save, X, Plus, FolderTree, Sparkles, Star } from 'lucide-react';
 import styles from './MemopediaViewer.module.css';
 
@@ -80,8 +81,22 @@ const DEFAULT_CATEGORIES: CategoryMeta[] = [
     { key: "theme", get label() { return uiText("components.memory.MemopediaViewer.text005"); }, label_en: "Themes", hide_when_empty: true, can_generate: false, writable: false },
 ];
 
+const memopediaUrlTransform = (url: string) =>
+    url.startsWith('saiverse://') ? url : defaultUrlTransform(url);
+
 export default function MemopediaViewer({ personaId }: MemopediaViewerProps) {
     useLocale();
+    const markdownComponents = useMemo<Components>(() => ({
+        a: ({ href, children }) => <SaiverseLink href={href} personaId={personaId}>{children}</SaiverseLink>,
+        img: ({ src, alt }) => (
+            <SaiverseMarkdownImage
+                src={src}
+                alt={alt}
+                className={styles.markdownImage}
+                context={{ personaId }}
+            />
+        ),
+    }), [personaId]);
     const [tree, setTree] = useState<TreeStructure | null>(null);
     const [categories, setCategories] = useState<CategoryMeta[]>(DEFAULT_CATEGORIES);
     const [selectedPageId, setSelectedPageId] = useState<string | null>(null);
@@ -1077,10 +1092,8 @@ export default function MemopediaViewer({ personaId }: MemopediaViewerProps) {
                                 )}
                                 <div className={styles.markdown}>
                                     <ReactMarkdown
-                                        urlTransform={(url) => url.startsWith('saiverse://') ? url : defaultUrlTransform(url)}
-                                        components={{
-                                            a: ({ href, children }) => <SaiverseLink href={href} personaId={personaId}>{children}</SaiverseLink>,
-                                        }}
+                                        urlTransform={memopediaUrlTransform}
+                                        components={markdownComponents}
                                     >{pageContent}</ReactMarkdown>
                                 </div>
                                 {pageFragments.length > 0 && (
