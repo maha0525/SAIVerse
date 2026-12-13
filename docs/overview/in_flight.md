@@ -48,7 +48,8 @@
 
 | 状態 | 案件 | 次アクション | 誰待ち | doc / issue | 更新 |
 |---|---|---|---|---|---|
-| 🟣 検証待ち | OpenAI Responses API 正規プロバイダ導入と GPT-6.3 Astra 対応（Responses API 正規移行 第 2 弾） | 公式 API キー向け `openai_responses` プロバイダ・GPT-6 系＋`gpt-6.3-astra`（音声含む）・`verbosity` UI・共通ワイヤ層は PR 2 として実装・自動テスト通過済み。次 = PR 2 をレビュー・マージし、実機でモデル選択・Phase 応答・音声入力を確認のうえ PR 3（`video_read`）へ進む。 | まはー (PR確認・実機検証) | [intent](../intent/openai_responses_provider.md) | 2026-12-13 |
+| 🟣 検証待ち | GPT-6.3 Astra ネイティブ動画理解（`video_read` `server` モード・Responses API 正規移行 第 3 弾） | OpenAI Files API アップロード・永続キャッシュ・失効復旧・ホワイトリスト型ツール競合回避・`gpt-6.3-astra` 動画有効化の実装とオフライン検証が完了。次 = PR 3 を develop へ取り込み、実機で動画添付会話と Sluice 共存を確認する。 | まはー (PR確認・実機検証) | [intent](../intent/openai_responses_video.md) | 2026-12-13 |
+| 🟣 検証待ち | OpenAI Responses API 正規プロバイダ導入と GPT-6.3 Astra 対応（Responses API 正規移行 第 2 弾） | 公式 API キー向け `openai_responses` プロバイダ・GPT-6 系＋`gpt-6.3-astra`（音声含む）・`verbosity` UI・共通ワイヤ層は develop へ取り込み済み。次 = 実機でモデル選択・Phase 応答・音声入力を確認する。 | まはー (実機確認) | [intent](../intent/openai_responses_provider.md) | 2026-12-13 |
 | 🟣 検証待ち | Phase 分け応答の 3 段階 UI・Pulse 視覚グルーピング・TTS 打ち切り切り替え（Responses API 正規移行 第 1 弾） | 本体および `saiverse-voice-tts` の実装は develop / main へ取り込み済み。次 = 実機で 3 段階折りたたみ・同 Pulse 視覚連結・ルームビュー字幕と TTS の打ち切り切り替えを確認する。 | まはー (実機確認) | [intent](../intent/phase_response_ui_and_tts.md) | 2026-12-13 |
 | 🟣 検証待ち | Meta Muse のネイティブ音声・動画入力対応と音声 MP3 正規化統一 | ローカル検証に加え、隔離環境から Meta 実 API への音声・動画疎通 6 パターン（新規 MP3・OGG→MP3 キャッシュ・新規 AAC 動画・旧 Opus 動画・Spark 1.3）がすべて通過済み。次 = PR で develop へ取り込み、実機チャットで添付再生と体感品質を見る。 | まはー (PR 確認・実機確認) | [intent](../intent/meta_muse_audio_video.md) | 2026-12-12 |
 | 🟣 検証待ち | 全体監査の後片付け (Blueprint と DB の Tool の仕組みの削除、LAN に公開しない起動で受け付ける Host を限る修正、使っていないスクリプトの削除) | v0.3.39 で発行済み。次 = まはーが実機で、スマホから Tailscale で画面が開けることと、ワールドエディタと Building の設定が動くことを見る。 | まはー (実機確認) | [構造監査レポート 経緯](architecture_health.md) / [audit_second_batch_hardening](../intent/audit_second_batch_hardening.md) | 2026-12-09 |
