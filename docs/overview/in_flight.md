@@ -48,6 +48,7 @@
 
 | 状態 | 案件 | 次アクション | 誰待ち | doc / issue | 更新 |
 |---|---|---|---|---|---|
+| 🟣 検証待ち | macOS で SearXNG の editable install 用 `.pth` に `UF_HIDDEN` が付いて `No module named 'searx'` になる | SearXNG を `.pth` 不要の通常インストール (`installer_revision = 3`) へ切り替え、既存 editable 環境の自動移行と `site-packages` 実配置の検査を実装した。次 = PR を develop へ取り込み、リリース後に macOS 実機で `No module named 'searx'` が再発しないことと、報告者の `markdown_it` 停止要因を切り分ける。 | まはー (PR確認) → Mac 利用者 | [issue](../issues/macos_searxng_editable_pth_uf_hidden.md) / [intent](../intent/searxng_installation.md) | 2026-12-15 |
 | 🟣 検証待ち | OpenAI Responses API 明示的プロンプトキャッシュ対応（`prompt_cache_options` / `prompt_cache_breakpoint`） | GPT-6 系 8 モデル向けの `openai_explicit` 設定・最大 4 ブレークポイント配置（Head＋stride=8＋直近 2）・TTL 保護・ライフサイクル隔離の実装とオフライン検証・実ログ再生ドライランが完了。次 = PR を develop へ取り込み、実機で 2 ターン目以降のキャッシュヒット率を確認する。 | まはー (PR確認・実機検証) | [intent](../intent/openai_responses_explicit_cache.md) | 2026-12-13 |
 | 🟣 検証待ち | GPT-6.3 Astra ネイティブ動画理解（`video_read` `server` モード・Responses API 正規移行 第 3 弾） | OpenAI Files API アップロード・永続キャッシュ・失効復旧・ホワイトリスト型ツール競合回避・`gpt-6.3-astra` 動画有効化の実装とオフライン検証が完了。次 = PR 3 を develop へ取り込み、実機で動画添付会話と Sluice 共存を確認する。 | まはー (PR確認・実機検証) | [intent](../intent/openai_responses_video.md) | 2026-12-13 |
 | 🟣 検証待ち | OpenAI Responses API 正規プロバイダ導入と GPT-6.3 Astra 対応（Responses API 正規移行 第 2 弾） | 公式 API キー向け `openai_responses` プロバイダ・GPT-6 系＋`gpt-6.3-astra`（音声含む）・`verbosity` UI・共通ワイヤ層は develop へ取り込み済み。次 = 実機でモデル選択・Phase 応答・音声入力を確認する。 | まはー (実機確認) | [intent](../intent/openai_responses_provider.md) | 2026-12-13 |

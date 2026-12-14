@@ -1,6 +1,6 @@
 # SearXNG の導入版を固定する
 
-ステータス: 完了 (2026-10-16 実装・Windows 隔離検証、PR #403 を 2026-10-15 ごろ develop へマージ。既存環境の挙動は変えない — 効くのは次のまっさらな導入。2026-10-22 の依存の下限の上書きは `installer_revision` を上げたので、既存の導入も次の setup・起動で入れ直す)
+ステータス: 完了 (2026-10-16 実装・Windows 隔離検証、PR #403 を 2026-10-15 ごろ develop へマージ。既存環境の挙動は変えない — 効くのは次のまっさらな導入。2026-10-22 の依存の下限の上書きは `installer_revision` を `2` に、2026-12-15 の通常インストール化は `installer_revision` を `3` に上げたので、既存の導入も次の setup・起動・更新で入れ直す)
 
 ## 目的と合意
 
@@ -29,14 +29,21 @@
 
 OS の証明書ストアが空の macOS (python.org 版 Python の既知の挙動) では、固定版の ZIP の取得 (`download_searxng_source.py` の urllib) が `CERTIFICATE_VERIFY_FAILED` で失敗する。`searxng_install.py` の `main()` の先頭で `saiverse/tls_trust.py` の `ensure_default_https_trust()` を呼び、その環境でだけ、検証に使う証明書を同梱の certifi へ切り替える。経緯と残りの検証は [../issues/mac_setup_processes_lack_tls_trust_and_homebrew_path.md](../issues/mac_setup_processes_lack_tls_trust_and_homebrew_path.md)。SearXNG のサーバー本体が TLS で検証に使う証明書 (上の certifi の下限の話) は、この変更では変わらない — サーバーは `run_searxng_server.ps1` / `.sh` から直接起動され、インストーラーで設定した環境変数を引き継がない。画面の Update ボタン経由の再起動が本体 (`main.py`) の `SSL_CERT_FILE` を引き継ぐのは 2026-09-02 からの挙動で、requirements.lock の certifi は上の下限と同じ版。
 
+### 通常インストールへの切り替え (`installer_revision = 3`、2026-12-15)
+
+Python 3.13 の `site.py` はセキュリティ対策 (CPython `gh-113659`) として、macOS の `UF_HIDDEN` (Windows の `FILE_ATTRIBUTE_HIDDEN`) が付いた `.pth` ファイルを読み飛ばす。ドット始まりの `scripts/.searxng-venv` に `pip install -e` (editable install) で導入する構成では、生成された `__editable__.searxng-*.pth` に `UF_HIDDEN` が付くと `import searx` が `ModuleNotFoundError` で失敗する (経緯: [../issues/macos_searxng_editable_pth_uf_hidden.md](../issues/macos_searxng_editable_pth_uf_hidden.md))。
+
+固定コミットの ZIP から導入する SAIVerse では editable install にする必然性がないため、`searxng_install.py` は `pip install --no-build-isolation --no-deps --force-reinstall <source>` で `site-packages/searx/` へ直接インストールする形に切り替えた (`.pth` ファイルを作らず、既存の editable 導入の `.pth` / finder も入れ替え時に削除される)。ビルド時の `source/build/` は前後で掃除する。`PROBE` は `searx.__file__` がこの venv の `site-packages/searx/` にあることと `GIT_BRANCH` が固定コミットに一致することを確かめ、`probe_environment()` は呼び出し元の `PYTHONPATH` を外して実配置をそのまま検証する。`installer_revision` を `3` に上げたので、既存の editable 導入も次の setup・更新・起動で通常インストールへ置き換わる。
+
 ## 不変条件と責任
 
 - 既定の取得先に master や可変タグを使わない。明示的な SEARXNG_REF も完全なコミット SHA に限定する。
-- ソースの準備、設定生成、editable install、起動で参照するディレクトリを一致させる。
+- ソースの準備、互換パッチ適用、設定生成、通常インストール、起動で参照する固定コミットを一致させる。
+- SearXNG 本体は専用 venv の `site-packages/searx/` へ通常インストールし、editable install 用の `.pth` ファイルに依存しない。
 - ZIP 取得でもパッケージ作成に必要なルートファイルを欠落させず、実際の固定版を表すバージョン情報を供給する。
 - 導入完了の記録は依存導入・互換処理・実 import が成功した後だけ保存する。
 - 依存が欠けた既存環境を、パッケージの場所が見つかるという理由で完成扱いしない。
-- `REQUIREMENT_FLOORS` の書き換えは pip install より前に済ませ、requirements.txt・editable install のメタデータ・`pip check` が同じ下限を見る。
+- `REQUIREMENT_FLOORS` の書き換えは pip install より前に済ませ、requirements.txt・導入パッケージのメタデータ・`pip check` が同じ下限を見る。
 
 ## 検証
 
@@ -61,6 +68,13 @@ OS の証明書ストアが空の macOS (python.org 版 Python の既知の挙�
 - 導入した venv の curl_cffi は certifi の cacert.pem を既定の CA として使い、外部サイトへの HTTPS が 200 を返した。SearXNG の HTTP 起動は今回は確かめていない。
 
 ローカルの実行ログ: `tmp/searxng-floor-verification/{setup,upgrade-setup,repeat-setup}.log`。
+
+### 実測結果 (2026-12-15、通常インストール化 `installer_revision = 3`)
+
+- Windows / Python 3.13.2 の隔離 venv で、固定コミット `ff8f5ddcc` の通常インストール (`--no-build-isolation --no-deps --force-reinstall`) が成功。ソース `searx/` と `site-packages/searx/` の全 611 ファイルが完全一致 (`missing=0, extra=0`)、`pip check` は "No broken requirements found."、`__editable__` 系ファイルは 0 件。
+- 隔離 venv を `installer_revision = 2` の editable 導入へ戻し、`__editable__.searxng-*.pth` に Windows 隠し属性 (`attrib +H`、`FILE_ATTRIBUTE_HIDDEN` — CPython `site.py` で macOS `UF_HIDDEN` と同じ読み飛ばし経路) を付与すると `import searx` が `ModuleNotFoundError: No module named 'searx'`、続く `check` が exit 1 になることを再現。
+- その状態から `searxng_install.py setup` を実行すると、旧 editable の `.pth` / finder を削除して `site-packages/searx/` へ通常インストールし、`source/build/` も掃除して `installer_revision = 3` で exit 0。さらに `site-packages/searx` と `__init__.py` に `attrib +H` を付けた状態・呼び出し元に `PYTHONPATH` を設定した状態でも `check` が exit 0、2 回目の `setup` では pip install が走らないことも確認。
+- 単体・回帰テスト `tests/test_searxng_installation.py tests/test_update_engine_searxng.py tests/test_searxng_search.py tests/test_clean_windows_startup.py -n 0` は 123 件全件成功、`ruff check` と `scripts/check_in_flight.py` も通過。macOS 実機での確認は次のリリース後に行う。
 
 ## 経緯
 

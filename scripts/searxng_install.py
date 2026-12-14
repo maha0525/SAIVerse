@@ -34,7 +34,7 @@ REQUIRED_FILES = ("requirements.txt", "requirements-dev.txt", "README.rst", "set
 
 # Lower bounds written over the pinned source's requirements.txt before pip
 # install. SearXNG's setup.py builds install_requires from the same file, so
-# the editable install's metadata carries these bounds and `pip check` agrees.
+# the installed package metadata carries these bounds and `pip check` agrees.
 # - certifi: commit ff8f5ddcc pins certifi==2026.7.22, which still trusts the
 #   emSign root CAs removed in certifi 2026.10.19 after their key compromise
 #   (GHSA-6q48-6c7w-9gw2). Unless SSL_CERT_FILE / CURL_CA_BUNDLE /
@@ -49,10 +49,12 @@ REQUIRED_FILES = ("requirements.txt", "requirements-dev.txt", "README.rst", "set
 REQUIREMENT_FLOORS = {"certifi": "2026.10.19", "anyio": "4.14.2"}
 _REQUIREMENT_NAME = re.compile(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 
-# Import the selected package and an engine that needs IANA timezone data.
+# Import the selected package from this venv's site-packages (not via an
+# editable .pth file) and an engine that needs IANA timezone data.
 # Unlike importing webapp, this does not initialize engine networking/threads.
 PROBE = """
 import sys
+import sysconfig
 from pathlib import Path
 from zoneinfo import ZoneInfo
 import searx
@@ -62,9 +64,14 @@ from lxml import etree
 from searx.engines import load_engine
 from searx.version import GIT_BRANCH
 from searx.webutils import get_static_file_list
-if Path(searx.__file__).resolve().parent != Path(sys.argv[1]).resolve() / 'searx':
-    raise RuntimeError('wrong SearXNG source')
-if GIT_BRANCH != sys.argv[2]:
+installed_roots = {
+    Path(path).resolve() / 'searx'
+    for name in ('purelib', 'platlib')
+    if (path := sysconfig.get_path(name))
+}
+if not getattr(searx, '__file__', None) or Path(searx.__file__).resolve().parent not in installed_roots:
+    raise RuntimeError('SearXNG is not installed in this venv site-packages')
+if GIT_BRANCH != sys.argv[1]:
     raise RuntimeError('wrong SearXNG commit')
 ZoneInfo('Asia/Shanghai')
 ZoneInfo('UTC')
@@ -82,9 +89,12 @@ def run(args: list[str | Path], *, env: dict[str, str] | None = None) -> None:
 
 
 def install_identity() -> dict[str, str]:
-    # Revision 2: REQUIREMENT_FLOORS. A changed revision makes ready() reject
-    # existing installs, so setup reinstalls them with the rewritten requirements.
-    return {**pinned_release(), "source": str(source_directory()), "installer_revision": "2"}
+    # Revision 2: REQUIREMENT_FLOORS.
+    # Revision 3: Non-editable install into site-packages (no .pth file,
+    # avoiding Python 3.13 skipping UF_HIDDEN .pth files on macOS).
+    # A changed revision makes ready() reject existing installs, so setup
+    # reinstalls them.
+    return {**pinned_release(), "source": str(source_directory()), "installer_revision": "3"}
 
 
 def read_json(path: Path) -> dict:
@@ -95,7 +105,11 @@ def read_json(path: Path) -> dict:
 
 
 def probe_environment() -> dict[str, str]:
-    return {**os.environ, "SEARXNG_SETTINGS_PATH": str(source_directory() / "searx/settings.yml")}
+    # Drop PYTHONPATH so a caller-supplied source path cannot shadow the
+    # package actually installed in the SearXNG venv's site-packages.
+    env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+    env["SEARXNG_SETTINGS_PATH"] = str(source_directory() / "searx/settings.yml")
+    return env
 
 
 def ready() -> bool:
@@ -118,7 +132,7 @@ def ready() -> bool:
               f"SAIVerse runs Python {_current_series()}", flush=True)
         return False
     result = subprocess.run(
-        [str(venv_python()), "-c", PROBE, str(source_directory()), pinned_release()["commit"]],
+        [str(venv_python()), "-P", "-c", PROBE, pinned_release()["commit"]],
         env=probe_environment(), capture_output=True, text=True,
     )
     if result.returncode:
@@ -408,6 +422,31 @@ def setup() -> None:
     print("[OK] SearXNG setup complete", flush=True)
 
 
+def _install_searxng_package() -> None:
+    """Install the pinned SearXNG as a regular package in the venv's site-packages.
+
+    Editable installs (``-e``) depend on a ``.pth`` file in site-packages.
+    Python 3.13's ``site.py`` skips ``.pth`` files with macOS ``UF_HIDDEN``
+    (or Windows ``FILE_ATTRIBUTE_HIDDEN``), causing ``ModuleNotFoundError`` for
+    ``searx`` when the flag is set on dot-prefixed venv contents. Installing as
+    a regular package removes any prior editable ``.pth`` and puts ``searx/``
+    directly into site-packages.
+    """
+    build_dir = source_directory() / "build"
+    shutil.rmtree(build_dir, ignore_errors=True)
+    try:
+        run(
+            [
+                venv_python(), "-m", "pip", "install",
+                "--no-build-isolation", "--no-deps", "--force-reinstall",
+                source_directory(),
+            ],
+            env=probe_environment(),
+        )
+    finally:
+        shutil.rmtree(build_dir, ignore_errors=True)
+
+
 def install_into_venv() -> None:
     """Create the venv if needed, install the pinned SearXNG into it, write
     the settings and check it (the part of ``setup`` after the set-aside)."""
@@ -420,8 +459,7 @@ def install_into_venv() -> None:
         run([venv_python(), "-m", "pip", "install", "--upgrade", "pip", "setuptools", "wheel"])
         run([venv_python(), "-m", "pip", "install", "-r", source_directory() / "requirements.txt",
              f"tzdata=={pinned_release()['tzdata']}"])
-        run([venv_python(), "-m", "pip", "install", "--no-build-isolation", "-e", source_directory()],
-            env=probe_environment())
+        _install_searxng_package()
         run([venv_python(), "-m", "pip", "check"])
 
     # The merge script uses these exact source/settings paths, including when
@@ -432,7 +470,7 @@ def install_into_venv() -> None:
     limiter = configured_path("SEARXNG_LIMITER_PATH", SCRIPT_DIR / "limiter.toml")
     limiter.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(source_directory() / "searx/limiter.toml", limiter)
-    run([venv_python(), "-c", PROBE, source_directory(), pinned_release()["commit"]], env=probe_environment())
+    run([venv_python(), "-P", "-c", PROBE, pinned_release()["commit"]], env=probe_environment())
     marker.write_text(json.dumps(install_identity(), indent=2), encoding="utf-8")
 
 
