@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import venv
 import zipfile
 
 import pytest
@@ -503,3 +504,152 @@ def test_venv_series_reads_version_and_version_info(tmp_path):
     (b / "pyvenv.cfg").write_text("version_info = 3.12.4.final.0\n", encoding="utf-8")
     assert installer.venv_series(b) == "3.12"
     assert installer.venv_series(tmp_path / "missing") is None
+
+
+def test_install_into_venv_installs_searxng_non_editably_and_cleans_build_dir(installation, tmp_path, monkeypatch):
+    source = config.source_directory()
+    source.mkdir(parents=True)
+    stale_build = source / "build" / "lib"
+    stale_build.mkdir(parents=True)
+    (stale_build / "stale.py").write_text("", encoding="utf-8")
+    config.venv_python().parent.mkdir(parents=True)
+    config.venv_python().touch()
+    (config.venv_directory() / "pyvenv.cfg").write_text(f"version = {_THIS_SERIES}.0\n", encoding="utf-8")
+
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "shadow"))
+    monkeypatch.setattr(installer, "ready", lambda: False)
+    monkeypatch.setattr(installer, "configured_path", lambda name, default: tmp_path / "limiter.toml")
+    monkeypatch.setattr(installer.shutil, "copyfile", lambda src, dst: None)
+
+    recorded: list[tuple[list[str], dict[str, str] | None]] = []
+    build_existed_before_install: list[bool] = []
+
+    def fake_run(args, *, env=None):  # noqa: ANN001
+        words = [str(a) for a in args]
+        recorded.append((words, env))
+        if "--no-build-isolation" in words:
+            build_existed_before_install.append((source / "build").exists())
+            # Simulate setuptools leaving a build/ directory behind.
+            (source / "build").mkdir()
+            (source / "build" / "temp.txt").write_text("", encoding="utf-8")
+
+    monkeypatch.setattr(installer, "run", fake_run)
+    installer.install_into_venv()
+
+    install_cmds = [(words, env) for words, env in recorded if "--no-build-isolation" in words]
+    assert len(install_cmds) == 1
+    cmd, install_env = install_cmds[0]
+    assert "-e" not in cmd
+    assert "--editable" not in cmd
+    assert cmd[-4:] == ["--no-build-isolation", "--no-deps", "--force-reinstall", str(source)]
+    assert install_env is not None and "PYTHONPATH" not in install_env
+    assert build_existed_before_install == [False]
+    assert not (source / "build").exists()
+
+    probe_cmds = [(words, env) for words, env in recorded if "-c" in words]
+    assert len(probe_cmds) == 1
+    assert "-P" in probe_cmds[0][0]
+    assert probe_cmds[0][0][-1] == config.pinned_release()["commit"]
+    assert probe_cmds[0][1] is not None and "PYTHONPATH" not in probe_cmds[0][1]
+
+
+def test_install_searxng_package_cleans_build_dir_on_failure(installation, monkeypatch):
+    source = config.source_directory()
+    source.mkdir(parents=True)
+
+    def fail_with_build(args, *, env=None):  # noqa: ANN001
+        (source / "build").mkdir()
+        (source / "build" / "partial.txt").write_text("", encoding="utf-8")
+        raise subprocess.CalledProcessError(1, args)
+
+    monkeypatch.setattr(installer, "run", fail_with_build)
+    with pytest.raises(subprocess.CalledProcessError):
+        installer._install_searxng_package()
+    assert not (source / "build").exists()
+
+
+def test_previous_editable_revision_marker_triggers_reinstall(installation, monkeypatch):
+    _installed_venv(_THIS_SERIES)
+    old_identity = {**installer.install_identity(), "installer_revision": "2"}
+    (config.venv_directory() / installer.INSTALL_MARKER).write_text(
+        json.dumps(old_identity), encoding="utf-8"
+    )
+    called = False
+
+    def fail_if_probed(*args, **kwargs):  # noqa: ANN001
+        nonlocal called
+        called = True
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(installer.subprocess, "run", fail_if_probed)
+    assert installer.install_identity()["installer_revision"] == "3"
+    assert installer.ready() is False
+    assert called is False
+
+
+def test_probe_environment_strips_pythonpath_while_keeping_tls_and_settings(installation, monkeypatch):
+    monkeypatch.setenv("PYTHONPATH", str(installation / "shadow"))
+    monkeypatch.setenv("SSL_CERT_FILE", str(installation / "cacert.pem"))
+    env = installer.probe_environment()
+    assert "PYTHONPATH" not in env
+    assert env["SSL_CERT_FILE"] == str(installation / "cacert.pem")
+    assert env["SEARXNG_SETTINGS_PATH"] == str(config.source_directory() / "searx/settings.yml")
+
+
+def _write_probe_stubs(target: Path, commit: str = "abc") -> None:
+    (target / "searx").mkdir(parents=True, exist_ok=True)
+    (target / "searx" / "__init__.py").write_text("", encoding="utf-8")
+    (target / "searx" / "engines.py").write_text("def load_engine(cfg): return object()\n", encoding="utf-8")
+    (target / "searx" / "version.py").write_text(f"GIT_BRANCH = {commit!r}\n", encoding="utf-8")
+    (target / "searx" / "webutils.py").write_text(
+        "def get_static_file_list(): return ['themes/simple/sxng-ltr.min.css']\n", encoding="utf-8"
+    )
+    (target / "flask_babel.py").write_text("", encoding="utf-8")
+    (target / "curl_cffi.py").write_text("", encoding="utf-8")
+    (target / "lxml").mkdir(exist_ok=True)
+    (target / "lxml" / "__init__.py").write_text("", encoding="utf-8")
+    (target / "lxml" / "etree.py").write_text("", encoding="utf-8")
+
+
+def test_probe_accepts_site_packages_install_and_rejects_external_pth(tmp_path):
+    """PROBE succeeds when searx lives in the venv's site-packages (even with
+    cwd inside a shadowing source tree, thanks to -P) and fails when searx
+    resolves outside site-packages via a .pth file."""
+    probe_venv = tmp_path / "probe-venv"
+    venv.create(probe_venv, with_pip=False)
+    vpy = probe_venv / ("Scripts/python.exe" if installer.os.name == "nt" else "bin/python")
+    site_packages = Path(
+        subprocess.check_output(
+            [str(vpy), "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+            text=True,
+        ).strip()
+    )
+    # Stub deps (plus tzdata when installed in this interpreter) inside the venv.
+    _write_probe_stubs(site_packages, commit="abc")
+    if installer.os.name == "nt":
+        import tzdata
+
+        (site_packages / "tzdata_link.pth").write_text(
+            str(Path(tzdata.__file__).resolve().parents[1]) + "\n", encoding="utf-8"
+        )
+
+    # Positive path: searx in site-packages passes even if cwd contains another searx/.
+    shadow_cwd = tmp_path / "shadow_cwd"
+    _write_probe_stubs(shadow_cwd, commit="wrong")
+    ok = subprocess.run(
+        [str(vpy), "-P", "-c", installer.PROBE, "abc"],
+        cwd=shadow_cwd, capture_output=True, text=True, timeout=30,
+    )
+    assert ok.returncode == 0, ok.stderr
+
+    # Negative path: removing site-packages/searx and pointing via a .pth outside fails.
+    installer.shutil.rmtree(site_packages / "searx")
+    external = tmp_path / "external_src"
+    _write_probe_stubs(external, commit="abc")
+    (site_packages / "editable_searx.pth").write_text(str(external) + "\n", encoding="utf-8")
+    bad = subprocess.run(
+        [str(vpy), "-P", "-c", installer.PROBE, "abc"],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert bad.returncode != 0
+    assert "not installed in this venv site-packages" in bad.stderr
