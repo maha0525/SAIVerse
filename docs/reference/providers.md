@@ -180,7 +180,7 @@ Sarashina では `supports_stream_options` / `supports_function_tool_choice` /
 | `supported_types` | 3 型すべて | この宛先が答えられる質問の型。対応しない型が混ざった質問は、ひとまとまりごと「使えなかった」になる |
 | `image_request_headers` | 無し | 画像を含む要求にだけ付けるヘッダ（名前 → 値）。`Content-Type` と `auth_header` の名前（大小文字を区別しない）は書けない（設定ミス）。同梱の `typesafe` は `TypeSafe-Danger-Zone-Images: true` を書いている |
 
-モデル側は `provider_ref` でこれを受け継ぐので、同梱の 6 つのモデル定義（`jev-latest` / `openrouter-jev-latest` / `localjev` / `openai-decisions-gpt-6-luna` / `gemini-decision-1` / `gemini-decision-1-paid`）は宣言を持たない（モデル側に書いた場合は、書いたキーだけが provider の宣言を上書きする）。使用量と費用はモデル設定キー名義で既存の記帳に載るので、単価は普通のモデルと同じく `pricing` に書く。
+モデル側は `provider_ref` でこれを受け継ぐので、同梱の 8 つのモデル定義（`jev-latest` / `openrouter-jev-latest` / `localjev` / `openai-decisions-gpt-6-luna` / `gemini-decision-1` / `gemini-decision-1-paid` / `gemini-decision-2` / `gemini-decision-2-paid`）は宣言を持たない（モデル側に書いた場合は、書いたキーだけが provider の宣言を上書きする）。使用量と費用はモデル設定キー名義で既存の記帳に載るので、単価は普通のモデルと同じく `pricing` に書く。
 
 #### `request_shape: "openai_decisions"` — OpenAI Decisions への変換
 
@@ -196,7 +196,7 @@ OpenAI の [Decisions API](https://developers.openai.com/api/docs/guides/decisio
 
 #### `request_shape: "gemini_decisions"` — Gemini Decisions への変換
 
-Gemini の [Decisions API](https://aistudio.google.com/docs/decisions-api)（`v1beta`、モデル `gemini-decision-1`）は System One とほぼ同じ形で、質問は qid の辞書・型名も同じ・答えも qid の辞書で返る。`saiverse/reflex_judgment.py` が送る直前に変えるのは次の点だけ（設計は [intent §7](../intent/reflex_judgment.md)）。
+Gemini の [Decisions API](https://aistudio.google.com/docs/decisions-api)（`v1beta`、モデル `gemini-decision-2` / `gemini-decision-1`）は System One とほぼ同じ形で、質問は qid の辞書・型名も同じ・答えも qid の辞書で返る。`saiverse/reflex_judgment.py` が送る直前に変えるのは次の点だけ（設計は [intent §7](../intent/reflex_judgment.md)）。
 
 - **キー** は `x-goog-api-key` ヘッダに接頭辞なしで載せる（provider の `auth_header` / `auth_prefix` の宣言）。
 - **状況** は OpenAI Decisions と同じく 1 本の文字列の `input` にする。
@@ -204,11 +204,11 @@ Gemini の [Decisions API](https://aistudio.google.com/docs/decisions-api)（`v1
 - **choice** は `options` の欄が無いので、`criteria` を「選択肢の値 → 説明（無ければ空文字）」の辞書にして送る。選択肢の値の決め方・文字列化・criteria のキーとの対応・断る条件・選択肢に入らなかった基準を末尾の節へ回すことは OpenAI Decisions と同じ規則を使う。加えて、Gemini が選択肢の名前として受け付けない値（前後の空白、制御文字、ASCII 以外の空白、129 文字以上、UTF-8 で 512 バイト超）を持つ choice は「使えなかった」になる。
 - **score** の段階は文字列の配列のまま送る（段階が 2 つ未満・中身の無い段階は OpenAI Decisions と同じく「使えなかった」）。
 
-使用量は `usage.total_input_tokens` / `total_output_tokens` を `usage_fields` で読む（モダリティ別の内訳は記録しない）。安全フィルタに掛かった入力は HTTP 400 で断られ、他の非 200 と同じく「使えなかった」になる。同梱のモデル定義は `gemini-decision-1-paid`（provider `gemini_decisions`、`GEMINI_API_KEY`、入力 $0.10/1M・出力は課金なし）と `gemini-decision-1`（provider `gemini_decisions_free`、`GEMINI_FREE_API_KEY`、無料）。無料のモデルは無料のキーだけを読み、無料のキーが無ければ有料のキーへは落ちずに「使えなかった」になる（会話用の Gemini の無料枠のモデルとはここが違う）。
+使用量は `usage.total_input_tokens` / `total_output_tokens` を `usage_fields` で読む（モダリティ別の内訳は記録しない）。安全フィルタに掛かった入力は HTTP 400 で断られ、他の非 200 と同じく「使えなかった」になる。同梱のモデル定義は `gemini-decision-2-paid` / `gemini-decision-1-paid`（provider `gemini_decisions`、`GEMINI_API_KEY`、入力 $0.10/1M・出力は課金なし）と `gemini-decision-2` / `gemini-decision-1`（provider `gemini_decisions_free`、`GEMINI_FREE_API_KEY`、無料）。無料のモデルは無料のキーだけを読み、無料のキーが無ければ有料のキーへは落ちずに「使えなかった」になる（会話用の Gemini の無料枠のモデルとはここが違う）。
 
 #### 画像を受け付けるモデルへの画像の送り方
 
-反射判断は、割り当てたモデル設定の `supports_images` が true のとき（欄が無ければ会話用クライアントと同じく provider が `gemini` のときだけ true）、呼び出し側が渡した画像を送る（[intent §8](../intent/reflex_judgment.md)）。false なら画像を無視して、渡さなかったときと同じ要求を送る。同梱の既定は、`gemini-decision-1` / `gemini-decision-1-paid` / `openai-decisions-gpt-6-luna` が true、`jev-latest` / `openrouter-jev-latest` / `localjev` が false。画像は送る前に整える（読めない・開けない画像はその 1 枚だけ送らず、PNG / JPEG 以外は PNG に描き直す）。1 回の判断に送るのは渡された順に 4 枚まで、整えた後の合計 8 MiB までで、超えた画像は落として WARNING に出す。送り方は `request_shape` ごとに違う。
+反射判断は、割り当てたモデル設定の `supports_images` が true のとき（欄が無ければ会話用クライアントと同じく provider が `gemini` のときだけ true）、呼び出し側が渡した画像を送る（[intent §8](../intent/reflex_judgment.md)）。false なら画像を無視して、渡さなかったときと同じ要求を送る。同梱の既定は、`gemini-decision-2` / `gemini-decision-2-paid` / `gemini-decision-1` / `gemini-decision-1-paid` / `openai-decisions-gpt-6-luna` が true、`jev-latest` / `openrouter-jev-latest` / `localjev` が false。画像は送る前に整える（読めない・開けない画像はその 1 枚だけ送らず、PNG / JPEG 以外は PNG に描き直す）。1 回の判断に送るのは渡された順に 4 枚まで、整えた後の合計 8 MiB までで、超えた画像は落として WARNING に出す。送り方は `request_shape` ごとに違う。
 
 - `system_one`: トップレベルの `assets` に画像（`data_base64` + `format`）を登録し、参照の文字列（画像ごとの UUID）の一覧を `state` の `attached_images` の欄に置く。各辺は 280〜1568px に縮小・拡大して収め、縦横比が極端で収められない画像は送らない。画像を含む要求にだけ `image_request_headers` を付ける。
 - `gemini_decisions`: `input` を Content ブロックの配列にし、状況の `{"type": "text", ...}` の後ろに `{"type": "image", "data": <base64>, "mime_type": ...}` を置く。
