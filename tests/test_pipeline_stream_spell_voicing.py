@@ -177,3 +177,15 @@ def test_inline_code_citation_ending_with_another_code_span_never_silences_strea
     ])
     assert result.voiced == ["`/spell name='x' args=bad` と `good`\n", "この後の大事な発話です。"]
     assert result.spell_detected is False
+
+
+def test_unclosed_brace_inline_code_citation_is_voiced_normally():
+    """波括弧が未完のコード引用もコマンド扱いせず通常どおり声になること。"""
+    result = _consume([
+        "`/spell name='x' args={...` と書き始めます。\n",
+        "便利だよ。",
+    ])
+    # 未閉じ `{` は 64 字以内のエモート記法待ちで終端 flush にまとまるが、
+    # スペル行扱いされて無音化・欠落せず全文が声になる。
+    assert result.voiced == ["`/spell name='x' args={...` と書き始めます。\n便利だよ。"]
+    assert result.spell_detected is False

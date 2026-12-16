@@ -2457,14 +2457,15 @@ def _rescue_multiline_args(
         bt = m.group("bt") or ""
     except (AttributeError, IndexError):
         bt = ""
+    if bt and _is_inline_code_citation_line(m):
+        if citation_out is not None:
+            citation_out.append(m.end())
+        return None
     pos = m.start("args")
     end_limit = len(text)
     while pos < end_limit and text[pos] in " \t":
         pos += 1
     if pos >= end_limit or text[pos] != "{":
-        if bt and _is_inline_code_citation_line(m):
-            if citation_out is not None:
-                citation_out.append(m.end())
         return None
 
     depth = 0

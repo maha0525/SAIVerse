@@ -57,6 +57,7 @@ const {
     assert.equal(hasVisibleFinalAnswer("`/spell` コマンドで実行できます"), true);
     assert.equal(hasVisibleFinalAnswer("`/spell` と `/quick_spell`"), true);
     assert.equal(hasVisibleFinalAnswer("`/spell name='x' args={}` と `/spell name='y' args={}`"), true);
+    assert.equal(hasVisibleFinalAnswer("`/spell name='x' args={...` と書き始めます。"), true);
     assert.equal(hasVisibleFinalAnswer("`/spell name='x' args={}` はこう使います"), true);
     assert.equal(hasVisibleFinalAnswer('<'), false);
     assert.equal(hasVisibleFinalAnswer('<in_heart>secret'), false);

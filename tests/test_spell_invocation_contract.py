@@ -115,6 +115,7 @@ def test_backtick_wrapped_multiline_args_with_inner_backticks():
     f"`/spell name='{NAME}' args=bad` と `good`",
     f"`/spell name='{NAME}' args={{}}` はこう使います",
     f"`/spell name='{NAME}' args={{...}}` みたいに書いてね",
+    f"`/spell name='{NAME}' args={{...` と書き始めます。",
     f"`/spell name='{NAME}' args=foo` の例",
     f"`/spell name='{NAME}' args={{\"intent\": \"1行目\n2行目\"}}` と書きます",
     f"`/spell name='{NAME}' args={{}}` と `/spell name='{NAME}' args={{}}`",
