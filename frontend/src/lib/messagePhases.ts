@@ -53,8 +53,63 @@ export interface PulseChainMessageLike {
 }
 
 const IN_HEART_BLOCK_RE = /<in_heart>[\s\S]*?<\/in_heart>/gi;
-const SPELL_COMPLETE_LINE_RE = /^[ \t]*\/(?:quick_)?spell\b[^\r\n]*$/i;
+const SPELL_COMPLETE_LINE_RE = /^[ \t]*(`{1,3})?[ \t]*\/[ \t]*(?:quick_)?spell\b[^\n]*$/i;
 const IN_HEART_OPEN_TAG = '<in_heart>';
+
+function findClosingBackticksOutsideQuotes(text: string, btLen: number): [number, number] | null {
+    let inQuote = '';
+    let escaped = false;
+    let i = 0;
+    while (i < text.length) {
+        const ch = text[i];
+        if (inQuote) {
+            if (escaped) {
+                escaped = false;
+            } else if (ch === '\\') {
+                escaped = true;
+            } else if (ch === inQuote) {
+                inQuote = '';
+            }
+            i += 1;
+            continue;
+        }
+        if (ch === "'" || ch === '"') {
+            inQuote = ch;
+            i += 1;
+            continue;
+        }
+        if (ch === '`') {
+            let runEnd = i + 1;
+            while (runEnd < text.length && text[runEnd] === '`') {
+                runEnd += 1;
+            }
+            if (runEnd - i === btLen) {
+                return [i, runEnd];
+            }
+            i = runEnd;
+            continue;
+        }
+        i += 1;
+    }
+    return null;
+}
+
+function isInlineCodeCitationAfterOpen(afterOpen: string, btLen: number): boolean {
+    const closing = findClosingBackticksOutsideQuotes(afterOpen, btLen);
+    if (!closing) return false;
+    return afterOpen.slice(closing[1]).replace(/[ \t\r]+/g, '').length > 0;
+}
+
+function isCompleteSpellLine(line: string): boolean {
+    const normalized = line.replace(/\r$/, '');
+    const match = SPELL_COMPLETE_LINE_RE.exec(normalized);
+    if (!match) return false;
+    const bt = match[1];
+    if (!bt) return true;
+    const btIndex = normalized.indexOf(bt);
+    const afterOpen = normalized.slice(btIndex + bt.length);
+    return !isInlineCodeCitationAfterOpen(afterOpen, bt.length);
+}
 
 export function normalizePhaseKind(value: unknown): MessagePhaseKind {
     if (value === 'commentary' || value === 'final_answer') {
@@ -115,13 +170,28 @@ export function appendStreamingPhaseChunk(
 }
 
 function isIncompleteSpellPrefixLine(line: string): boolean {
-    const trimmed = line.trimStart();
-    if (!trimmed.startsWith('/')) return false;
-    const lower = trimmed.toLowerCase();
-    if (lower.startsWith('/spell') || lower.startsWith('/quick_spell')) {
+    const normalized = line.replace(/\r$/, '');
+    const trimmed = normalized.replace(/^[ \t]+/, '');
+    if (!trimmed) return false;
+    let btLen = 0;
+    while (btLen < trimmed.length && trimmed[btLen] === '`') {
+        btLen += 1;
+    }
+    if (btLen > 3) return false;
+    const afterBtRaw = trimmed.slice(btLen);
+    if (btLen > 0 && !afterBtRaw) return true;
+    const afterBt = afterBtRaw.replace(/^[ \t]+/, '');
+    if (btLen > 0 && !afterBt) return true;
+    if (btLen > 0 && isInlineCodeCitationAfterOpen(afterBtRaw, btLen)) {
+        return false;
+    }
+    if (!afterBt.startsWith('/')) return false;
+    const afterSlash = afterBt.slice(1).replace(/^[ \t]+/, '').toLowerCase();
+    if (!afterSlash) return true;
+    if (afterSlash.startsWith('spell') || afterSlash.startsWith('quick_spell')) {
         return true;
     }
-    return '/spell'.startsWith(lower) || '/quick_spell'.startsWith(lower);
+    return 'spell'.startsWith(afterSlash) || 'quick_spell'.startsWith(afterSlash);
 }
 
 function stripUnclosedInHeartTail(text: string): string {
@@ -152,7 +222,7 @@ export function sanitizeVisiblePhaseText(text: string): string {
     for (let i = 0; i < rawLines.length; i++) {
         const line = rawLines[i];
         const isLast = i === rawLines.length - 1;
-        if (SPELL_COMPLETE_LINE_RE.test(line)) {
+        if (isCompleteSpellLine(line)) {
             continue;
         }
         if (isLast && isIncompleteSpellPrefixLine(line)) {

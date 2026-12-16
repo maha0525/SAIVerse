@@ -1802,10 +1802,19 @@ def _format_spell_limit_exceeded_notice(max_rounds: int) -> str:
 
 # Canonical form: /spell name='tool' args={...}
 # /quick_spell (quick_spell.md): 同形の別動詞 = 「この発話で完了」の宣言。
-# (?:quick_)? は非捕獲 — 既存の group 番号 (1=name, 2=args) を保つため、
-# quick 判定は match.group(0) の動詞接頭辞で行う (_is_quick_match)。
+#
+# 表層ノイズの許容境界 (docs/intent/spell_invocation_contract.md):
+#   1. 行頭の水平空白 (``  /spell ...``)
+#   2. ``/`` と動詞の間の水平空白 (``/ spell ...``)
+#   3. 行全体を包むインラインバッククォート (`` `/spell ...` ``、1〜3連)
+#   4. ``name=`` のクォート種別 (``'...'`` / ``"..."``、開閉一致)
+#
+# 後ろが完全な正規形 (``name=... args=...``) で args がパースできる場合のみ
+# 救済実行し、``_normalize_spell_line`` で正規形にして次ラウンドの messages と
+# SAIMemory の両方へ保存する。名前付きグループ (bt / q / name / args) で参照する。
 _SPELL_PATTERN = re.compile(
-    r"^/(?:quick_)?spell\s+name='([^']+)'\s+args=(.+)$",
+    r"^[ \t]*(?P<bt>`{1,3})?[ \t]*/[ \t]*(?:quick_)?spell[ \t]+"
+    r"name=(?P<q>['\"])(?P<name>[^'\"\r\n]+)(?P=q)[ \t]+args=(?P<args>.+)$",
     re.MULTILINE,
 )
 # Args-omitted form (no explicit ``args=``): ``/spell name='X'``
@@ -1826,18 +1835,149 @@ _SPELL_PATTERN_FUZZY = re.compile(
 
 # Every explicit invocation line must be parsed or reported as malformed.
 # Token boundary avoids treating ordinary words such as /spelling as commands.
+# 表層ノイズ (行頭空白・インラインバッククォート・/ 直後空白) も安全網で拾う。
+# ただしバッククォート囲みの後ろに本文が続く引用文 (例: `` `/spell` で使えるよ ``)
+# は ``_is_complete_spell_line`` / Pass 3 で除外する。
 _SPELL_LINE_PATTERN = re.compile(
-    r"^[ \t]*/(?:quick_)?spell\b[^\r\n]*",
+    r"^[ \t]*(?P<bt>`{1,3})?[ \t]*/[ \t]*(?:quick_)?spell\b[^\r\n]*",
     re.MULTILINE,
 )
+
+_SPELL_SURFACE_PREFIX_RE = re.compile(r"^[ \t]*(?:`{1,3})?[ \t]*/[ \t]*")
+
+
+def _strip_spell_surface_prefix(raw: str) -> str:
+    """スペル行先頭の表層ノイズ (空白・バッククォート・``/``・直後空白) を剥がす。"""
+    return _SPELL_SURFACE_PREFIX_RE.sub("", raw, count=1)
+
+
+def _is_quick_spell_text(raw: str) -> bool:
+    """生テキストが ``/quick_spell`` 動詞の行か (表層ノイズ込みで判定)。"""
+    return _strip_spell_surface_prefix(raw).startswith("quick_spell")
 
 
 def _is_quick_match(m: Any) -> bool:
     """この spell マッチが /quick_spell 動詞で唱えられたか (quick_spell.md §3.1)。"""
     try:
-        return m.group(0).lstrip().startswith("/quick_")
+        return _is_quick_spell_text(m.group(0))
     except (AttributeError, IndexError):
         return False
+
+
+def _find_closing_backticks_outside_quotes(
+    text: str, bt_len: int,
+) -> Optional[Tuple[int, int]]:
+    """``text`` (開始バッククォート直後から行末まで) のクォート文字列外で、
+    最初に現れる厳密長 ``bt_len`` のバッククォート連の ``(start, end)`` を返す。
+
+    ``'...'`` / ``"..."`` の内側 (``\\`` エスケープ考慮) のバッククォートは無視する。
+    見つからなければ None。
+    """
+    in_quote = ""
+    escaped = False
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_quote:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == in_quote:
+                in_quote = ""
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            in_quote = ch
+            i += 1
+            continue
+        if ch == "`":
+            run_end = i + 1
+            while run_end < n and text[run_end] == "`":
+                run_end += 1
+            if run_end - i == bt_len:
+                return (i, run_end)
+            i = run_end
+            continue
+        i += 1
+    return None
+
+
+def _is_inline_code_citation_after_open(after_open: str, bt_len: int) -> bool:
+    """開始バッククォート直後の文字列が「インラインコードの引用文」なら True。
+
+    クォート文字列の外で最初に現れる厳密長 ``bt_len`` の閉じバッククォートの後ろに、
+    同じ行で水平空白以外の本文が続くときだけ True を返す:
+    - `` `/spell` と `/quick_spell` `` → True (引用)
+    - `` `/spell name='x' args={}` と `/spell name='y' args={}` `` → True (引用)
+    - `` `/spell name="x" args={"code": "`a`", "intent": "1行目 `` → False (未閉じ複数行スペル)
+    - `` `/spell name='x' args={}` `` → False (閉じたスペル呼び出し)
+    """
+    closing = _find_closing_backticks_outside_quotes(after_open, bt_len)
+    if closing is None:
+        return False
+    return bool(after_open[closing[1]:].strip(" \t\r"))
+
+
+def _is_inline_code_citation_line(match_obj: Any) -> bool:
+    """``_SPELL_LINE_PATTERN`` / ``_SPELL_PATTERN`` マッチが「インラインコードの引用文」なら True。"""
+    try:
+        bt = match_obj.group("bt")
+    except (AttributeError, IndexError):
+        bt = None
+    if not bt:
+        return False
+    raw = match_obj.group(0)
+    after_open = raw[match_obj.end("bt") - match_obj.start():]
+    return _is_inline_code_citation_after_open(after_open, len(bt))
+
+
+def _is_complete_spell_line(line: str) -> bool:
+    """1 行が明示的なスペル行 (表層ノイズ込み、インライン引用文は除外) なら True。"""
+    m = _SPELL_LINE_PATTERN.match(line)
+    if m is None:
+        return False
+    return not _is_inline_code_citation_line(m)
+
+
+def _has_spell_surface_noise(m: Any) -> bool:
+    """``_SPELL_PATTERN`` マッチに許容対象の表層ノイズが含まれているか。"""
+    if m.group("bt"):
+        return True
+    if m.group("q") != "'":
+        return True
+    raw = m.group(0)
+    return not (raw.startswith("/spell ") or raw.startswith("/quick_spell "))
+
+
+def _log_spell_surface_noise(m: Any, spell_name: str, *, quick: bool) -> None:
+    """表層ノイズを剥がして救済した事実を INFO 記録する (args 本体は伏せる)。"""
+    raw_head = m.group(0)[:m.start("args") - m.start()].rstrip()
+    verb = "/quick_spell" if quick else "/spell"
+    LOGGER.info(
+        "[sea][spell] Normalized surface noise for spell '%s' (head=%r → %s name='%s' args=...)",
+        spell_name, raw_head, verb, spell_name,
+    )
+
+
+def _unwrap_single_line_backtick_args(args_field: str, bt: Optional[str]) -> Optional[str]:
+    """1 行 ``_SPELL_PATTERN`` マッチの ``args`` 部分から閉じバッククォートを剥がす。
+
+    ``bt`` が空なら ``args_field.strip()`` をそのまま返す。
+    ``bt`` がある場合は行末 (水平空白の前) が厳密長 ``len(bt)`` の ``bt`` で
+    閉じているときだけ剥がした文字列を返し、それ以外 (複数行 args や引用文、
+    閉じ忘れ、連数不一致) は None を返す。
+    """
+    if not bt:
+        return args_field.strip()
+    rstripped = args_field.rstrip(" \t\r")
+    if not rstripped.endswith(bt):
+        return None
+    bt_len = len(bt)
+    if len(rstripped) > bt_len and rstripped[-bt_len - 1] == "`":
+        return None
+    return rstripped[:-bt_len].strip()
 # key=value pair within fuzzy args (value may be single/double-quoted, dict literal, or bare word)
 _KV_PATTERN = re.compile(
     r"(\w+)="
@@ -2273,12 +2413,16 @@ class _SpellSpan:
 
 
 def _rescue_multiline_args(
-    text: str, m: Any, *, consumed_end_out: Optional[List[int]] = None,
+    text: str,
+    m: Any,
+    *,
+    consumed_end_out: Optional[List[int]] = None,
+    citation_out: Optional[List[int]] = None,
 ) -> Optional[Tuple[dict, "_SpellSpan"]]:
     """canonical /spell 行の args が 1 行で parse できなかったときの救済パース。
 
     ``_SPELL_PATTERN`` は MULTILINE の行単位マッチ (``.`` は改行を跨がない) の
-    ため、LLM が args の JSON 文字列値に **生の改行** を書くと ``group(2)`` は
+    ため、LLM が args の JSON 文字列値に **生の改行** を書くと ``args`` は
     先頭行で千切れて必ず parse に失敗する (2026-07-05 実 LLM シム 異常 #2:
     document_create の本文入り args が丸ごと無視された)。
 
@@ -2288,21 +2432,39 @@ def _rescue_multiline_args(
     入力の推測修復はしない: brace が閉じない / 正規化後も parse できない場合は
     None を返し、呼び出し側が差し戻しエラー (再試行の機会) にする。
 
+    インラインバッククォートで始まる行 (``bt`` あり) は、閉じ ``}`` の直後に
+    対応する閉じバッククォートがあるかを確認する:
+    - 閉じバッククォートの後ろが行末まで水平空白のみ → バッククォート込みの
+      span を返す (args が不正なら ``consumed_end_out`` に閉じ位置を入れる)。
+    - 閉じバッククォートの後ろに同じ行で非空白文字が続く → 説明・引用文
+      (例: `` `/spell name='x' args={}` はこう書く ``)。``citation_out`` に
+      その行末を入れて None を返し、実行もエラー化もしない。
+    - 閉じバッククォート自体が無い → 閉じ忘れとして救済失敗。
+
     Returns:
-        ``(tool_args, span)``。span は ``/spell`` 行頭から閉じ ``}`` まで。
+        ``(tool_args, span)``。span は ``/spell`` 行頭から閉じ ``}`` (バッククォート
+        囲み時は閉じバッククォート) まで。
 
     ``consumed_end_out`` を渡すと、救済に失敗したときに「args の本文として
     読んだ範囲の終端」を入れて返す。brace が閉じたが parse できなかった場合は
-    閉じ ``}`` の直後、文字列が閉じないまま本文が尽きた場合は本文の末尾。
-    呼び出し側はこの範囲を後続の認識から除外し、壊れた args の本文に含まれる
-    ``/spell`` 行を別の呼び出しとして実行・報告しない (spell_invocation_contract.md)。
-    文字列の外で brace だけが閉じない場合は範囲が曖昧なので何も入れない。
+    閉じ ``}`` (または閉じバッククォート) の直後、文字列が閉じないまま本文が
+    尽きた場合は本文の末尾。呼び出し側はこの範囲を後続の認識から除外し、
+    壊れた args の本文に含まれる ``/spell`` 行を別の呼び出しとして実行・報告しない
+    (spell_invocation_contract.md)。文字列の外で brace だけが閉じない場合は
+    範囲が曖昧なので何も入れない。
     """
-    pos = m.start(2)
+    try:
+        bt = m.group("bt") or ""
+    except (AttributeError, IndexError):
+        bt = ""
+    pos = m.start("args")
     end_limit = len(text)
     while pos < end_limit and text[pos] in " \t":
         pos += 1
     if pos >= end_limit or text[pos] != "{":
+        if bt and _is_inline_code_citation_line(m):
+            if citation_out is not None:
+                citation_out.append(m.end())
         return None
 
     depth = 0
@@ -2343,12 +2505,36 @@ def _rescue_multiline_args(
                 depth -= 1
                 out.append(ch)
                 if depth == 0:
+                    span_end = i + 1
+                    if bt:
+                        j = span_end
+                        while j < end_limit and text[j] in " \t":
+                            j += 1
+                        if text.startswith(bt, j) and (
+                            j + len(bt) >= end_limit or text[j + len(bt)] != "`"
+                        ):
+                            after_bt = j + len(bt)
+                            line_end = text.find("\n", after_bt)
+                            if line_end < 0:
+                                line_end = end_limit
+                            trailing = text[after_bt:line_end].strip(" \t\r")
+                            if trailing:
+                                # 閉じバッククォートの後ろに本文が続く = 引用・説明文
+                                if citation_out is not None:
+                                    citation_out.append(line_end)
+                                return None
+                            span_end = after_bt
+                        else:
+                            # 閉じバッククォート忘れ
+                            if consumed_end_out is not None:
+                                consumed_end_out.append(span_end)
+                            return None
                     candidate = "".join(out)
                     parsed = _parse_spell_args(candidate, silent=True, mute=True)
                     if isinstance(parsed, dict):
-                        return parsed, _SpellSpan(m.start(), i + 1)
+                        return parsed, _SpellSpan(m.start(), span_end)
                     if consumed_end_out is not None:
-                        consumed_end_out.append(i + 1)
+                        consumed_end_out.append(span_end)
                     return None
             else:
                 out.append(ch)
@@ -2395,37 +2581,57 @@ def _parse_spell_lines(
     found: List[ParsedSpell] = []
     matched_spans: List[Tuple[int, int]] = []
 
-    # Pass 1: canonical form
+    # Pass 1: canonical form (with bounded surface-noise normalization)
     for m in _SPELL_PATTERN.finditer(text):
         # 直前の複数行救済が飲み込んだ範囲内 (= args の本文中) の再マッチは無視
         if any(s <= m.start() < e for s, e in matched_spans):
             continue
         quick = _is_quick_match(m)
-        args_raw = m.group(2).strip()
-        tool_args = _parse_spell_args(args_raw, silent=quiet, mute=quiet)
-        if tool_args is not None:
-            normalized = _normalize_spell_line(m.group(1), tool_args, quick=quick)
-            found.append(ParsedSpell(m.group(1), tool_args, m, normalized, quick))
-            matched_spans.append(m.span())
-            continue
+        spell_name = m.group("name")
+        bt = m.group("bt")
+        args_field = m.group("args")
+        single_line_args = _unwrap_single_line_backtick_args(args_field, bt)
+        if single_line_args is not None:
+            tool_args = _parse_spell_args(single_line_args, silent=quiet, mute=quiet)
+            if tool_args is not None:
+                normalized = _normalize_spell_line(spell_name, tool_args, quick=quick)
+                if not quiet and _has_spell_surface_noise(m):
+                    _log_spell_surface_noise(m, spell_name, quick=quick)
+                found.append(ParsedSpell(spell_name, tool_args, m, normalized, quick))
+                matched_spans.append(m.span())
+                continue
         # 1 行で読めない args: 文字列値に生改行を含む複数行 JSON/dict を救済
+        # (バッククォート引用文の判定もここで行う)
         consumed_end: List[int] = []
-        rescued = _rescue_multiline_args(text, m, consumed_end_out=consumed_end)
+        citation_end: List[int] = []
+        rescued = _rescue_multiline_args(
+            text, m, consumed_end_out=consumed_end, citation_out=citation_end,
+        )
         if rescued is not None:
             tool_args, span = rescued
-            normalized = _normalize_spell_line(m.group(1), tool_args, quick=quick)
+            normalized = _normalize_spell_line(spell_name, tool_args, quick=quick)
             if not quiet:
+                if _has_spell_surface_noise(m):
+                    _log_spell_surface_noise(m, spell_name, quick=quick)
                 LOGGER.info(
                     "[sea][spell] Rescued multiline args for spell '%s' → %s",
-                    m.group(1), normalized[:200],
+                    spell_name, normalized[:200],
                 )
-            found.append(ParsedSpell(m.group(1), tool_args, span, normalized, quick))
+            found.append(ParsedSpell(spell_name, tool_args, span, normalized, quick))
             matched_spans.append(span.span())
+            continue
+        if citation_end:
+            # 閉じバッククォートの後ろに本文が続く引用・説明文: 実行もエラー化もせず
+            # Pass 3 からも除外する (spell_invocation_contract.md)。
+            matched_spans.append((m.start(), max([m.end(), *citation_end])))
             continue
         # 救済に失敗しても、args の本文として読んだ範囲は後続の認識から外す
         matched_spans.append((m.start(), max([m.end(), *consumed_end])))
         if malformed_out is not None:
-            malformed_out.append((m.group(1), args_raw, m))
+            args_for_error = (
+                single_line_args if single_line_args is not None else args_field.strip()
+            )
+            malformed_out.append((spell_name, args_for_error, m))
 
     # Pass 2: fuzzy form — skip spans already matched by canonical pattern
     for m in _SPELL_PATTERN_FUZZY.finditer(text):
@@ -2452,7 +2658,16 @@ def _parse_spell_lines(
         for m in _SPELL_LINE_PATTERN.finditer(text):
             if any(s <= m.start() < e for s, e in matched_spans):
                 continue
-            body = re.sub(r"^/(?:quick_)?spell\s*", "", m.group(0).lstrip())
+            if _is_inline_code_citation_line(m):
+                continue
+            raw_line = m.group(0)
+            bt = m.group("bt")
+            if bt:
+                trimmed = raw_line.rstrip(" \t\r")
+                if trimmed.endswith(bt):
+                    raw_line = trimmed[:-len(bt)]
+            stripped = _strip_spell_surface_prefix(raw_line)
+            body = re.sub(r"^(?:quick_)?spell[ \t]*", "", stripped)
             name_body = re.sub(r"^name\s*=\s*", "", body)
             name_match = re.match(r"['\"]?([\w.-]+)", name_body)
             name = name_match.group(1) if name_match else "ツール名"
@@ -2693,7 +2908,7 @@ def _build_malformed_args_error(spell_name: str, args_raw: str) -> str:
 def _build_malformed_spell_error(spell_name: str, spell_line: str) -> str:
     """Unreadable invocation syntax is an error, never ordinary speech."""
     preview = spell_line if len(spell_line) <= 120 else spell_line[:120] + "…"
-    verb = "/quick_spell" if spell_line.lstrip().startswith("/quick_spell") else "/spell"
+    verb = "/quick_spell" if _is_quick_spell_text(spell_line) else "/spell"
     return (
         "スペル行の書式を読み取れなかったため、実行されませんでした。\n"
         f"読み取れなかった行 (先頭部分): {preview}\n"
@@ -3067,13 +3282,29 @@ _IN_HEART_OPEN_TAG = "<in_heart>"
 
 def _is_incomplete_spell_prefix_line(line: str) -> bool:
     """Return True if an unterminated line could still be a ``/spell`` or ``/quick_spell``."""
-    stripped = line.lstrip()
-    if not stripped.startswith("/"):
+    stripped = line.lstrip(" \t")
+    if not stripped:
         return False
-    lower = stripped.lower()
-    if lower.startswith("/spell") or lower.startswith("/quick_spell"):
+    bt_stripped = stripped.lstrip("`")
+    bt_len = len(stripped) - len(bt_stripped)
+    if bt_len > 3:
+        return False
+    if bt_len > 0 and not bt_stripped:
         return True
-    return "/spell".startswith(lower) or "/quick_spell".startswith(lower)
+    after_bt = bt_stripped.lstrip(" \t")
+    if bt_len > 0 and not after_bt:
+        return True
+    if bt_len > 0:
+        if _is_inline_code_citation_after_open(bt_stripped, bt_len):
+            return False
+    if not after_bt.startswith("/"):
+        return False
+    after_slash = after_bt[1:].lstrip(" \t").lower()
+    if not after_slash:
+        return True
+    if after_slash.startswith("spell") or after_slash.startswith("quick_spell"):
+        return True
+    return "spell".startswith(after_slash) or "quick_spell".startswith(after_slash)
 
 
 def _strip_unclosed_in_heart_tail(text: str) -> str:
@@ -3104,7 +3335,7 @@ def _final_answer_ready_to_preempt(final_buf: str) -> bool:
     lines = final_buf.splitlines(keepends=True)
     kept: List[str] = []
     for idx, line in enumerate(lines):
-        if _SPELL_LINE_PATTERN.match(line):
+        if _is_complete_spell_line(line):
             continue
         is_last_unterminated = (idx == len(lines) - 1) and not line.endswith("\n")
         if is_last_unterminated and _is_incomplete_spell_prefix_line(line):
@@ -3271,28 +3502,55 @@ async def _consume_pipeline_stream(
             held_commentary_tail = None
             held_commentary_phase = None
 
-    def _spell_line_skip_to(buf: str, m: Any) -> int:
-        """``m`` が捉えた唱えごとの行の **直後** の位置を返す。まだ行が終わって
-        いなければ ``-1`` (= 次の chunk を待つ)。
+    def _spell_line_skip_to(buf: str, m: Any) -> Tuple[str, int]:
+        """``m`` が捉えた唱えごとの行の状態とスキップ先を返す。
+
+        戻り値は ``(status, pos)``:
+        - ``("skip", next_pos)``: 行が終わったので ``next_pos`` まで音声から飛ばす。
+        - ``("wait", -1)``: まだ args や行末が届いていないので次の chunk を待つ。
+        - ``("citation", line_end)``: バッククォート閉じの後ろに本文が続く引用文
+          なのでコマンド行ではない (通常の本文として読み上げ対象に戻す)。
 
         「終わっている」の条件は二つ: args が読み切れていること (1 行に収まって
-        いれば JSON として、生の改行で千切れていれば波括弧の対応で判定する。
-        後者の判定は救済パース ``_rescue_multiline_args`` に任せるので、救済が
-        唱えごととして読む範囲がそのまま音声から外れる) と、行末の改行が届いて
-        いること。改行が届く前に送り始めると、args の途中までを声にしてしまう。
+        いれば Python dict / JSON として、生の改行で千切れていれば波括弧の対応で
+        判定する。後者は ``_rescue_multiline_args`` に任せるので、救済が唱えごと
+        として読む範囲がそのまま音声から外れる) と、行末の改行が届いていること。
+        改行が届く前に送り始めると、args の途中までを声にしてしまう。
         """
-        end = m.end()
-        try:
-            json.loads(m.group(2))
-        except Exception:
-            rescued = _rescue_multiline_args(buf, m)
+        bt = m.group("bt")
+        single_line_args = _unwrap_single_line_backtick_args(m.group("args"), bt)
+        end = -1
+        if single_line_args is not None and _parse_spell_args(
+            single_line_args, silent=True, mute=True,
+        ) is not None:
+            end = m.end()
+        if end < 0:
+            citation_end: List[int] = []
+            rescued = _rescue_multiline_args(buf, m, citation_out=citation_end)
+            if citation_end:
+                return ("citation", citation_end[0])
             if rescued is None:
-                return -1
+                return ("wait", -1)
             end = rescued[1].end()
         newline = buf.find("\n", end)
         if newline < 0:
-            return -1
-        return newline + 1
+            return ("wait", -1)
+        return ("skip", newline + 1)
+
+    def _find_next_spell_match(buf: str, start_pos: int) -> Optional[Any]:
+        """``start_pos`` 以降で引用文でない最初の ``_SPELL_PATTERN`` マッチを返す。"""
+        cursor = start_pos
+        while True:
+            m = _SPELL_PATTERN.search(buf, cursor)
+            if m is None:
+                return None
+            if m.group("bt"):
+                citation_end: List[int] = []
+                _rescue_multiline_args(buf, m, citation_out=citation_end)
+                if citation_end:
+                    cursor = max(m.end(), citation_end[0])
+                    continue
+            return m
 
     try:
         with bind_llm_cancellation_token(cancellation_token):
@@ -3398,22 +3656,27 @@ async def _consume_pipeline_stream(
                                 # はずだが、起きたら普通の本文として扱い直す)。
                                 spell_line_start = None
                                 continue
-                            _skip_to = _spell_line_skip_to(_buf, _spell_match)
-                            if _skip_to < 0:
+                            _skip_status, _skip_to = _spell_line_skip_to(_buf, _spell_match)
+                            if _skip_status == "wait":
                                 break
+                            if _skip_status == "citation":
+                                # バッククォート閉じの後ろに本文が来た = 引用文。
+                                # コマンド行扱いを取り消して通常の文として送出する。
+                                spell_line_start = None
+                                continue
                             last_emit_pos = _skip_to
+                            spell_detected = True
                             spell_line_start = None
                             continue
                         # ``_buf`` 上の絶対位置で探す — ``^`` は本物の行頭 (文字列の
                         # 先頭か改行の直後) にしか当たらないので、文の途中から始まる
-                        # 断片を唱えごとと見間違えない。
-                        _spell_match = _SPELL_PATTERN.search(_buf, last_emit_pos)
+                        # 断片を唱えごとと見間違えない。引用文マッチは読み飛ばす。
+                        _spell_match = _find_next_spell_match(_buf, last_emit_pos)
                         if _spell_match is not None:
                             _emit_fragment(
                                 _buf[last_emit_pos:_spell_match.start()].rstrip(),
                             )
                             last_emit_pos = _spell_match.start()
-                            spell_detected = True
                             spell_line_start = _spell_match.start()
                             continue
                         while True:
@@ -3439,6 +3702,9 @@ async def _consume_pipeline_stream(
     # 一言も読まれない (2026-09-13 実機: 長い朝の挨拶が丸ごと無音になった)。
     # 唱えごとの行の途中でストリームが終わった回だけは flush しない — その
     # 不完全な行は本文ではない。
+    if pipeline_msg_id and spell_line_start is not None:
+        # 唱えごとの行の途中でストリームが終了した回 (引用文へ取り消されずに残った)
+        spell_detected = True
     if pipeline_msg_id and spell_line_start is None and last_emit_pos < len(text):
         _emit_fragment(text[last_emit_pos:].rstrip())
 
@@ -4669,7 +4935,15 @@ async def _run_spell_loop(
                 })
             for name, args_raw, m in malformed_spells:
                 raw_line = text[m.start():m.end()]
-                if _SPELL_PATTERN.match(raw_line) or _SPELL_PATTERN_FUZZY.match(raw_line):
+                _m_canon = _SPELL_PATTERN.match(raw_line)
+                _bt_unclosed = (
+                    _m_canon is not None
+                    and bool(_m_canon.group("bt"))
+                    and _unwrap_single_line_backtick_args(
+                        _m_canon.group("args"), _m_canon.group("bt"),
+                    ) is None
+                )
+                if (_m_canon is not None and not _bt_unclosed) or _SPELL_PATTERN_FUZZY.match(raw_line):
                     error_text = _build_malformed_args_error(name, args_raw)
                 else:
                     error_text = _build_malformed_spell_error(name, raw_line)
