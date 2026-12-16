@@ -40,24 +40,30 @@ OpenRouter はモデルの利用料金に上乗せをしません。各モデル
 
 ### SAIVerse設定済みモデルの料金（目安）
 
-2026年10月9日時点、OpenRouter の公式モデル一覧（[Models](https://openrouter.ai/models) と、その元になっている公開API）に表示されていた値です。単位は100万トークンあたりの米ドルです。
+OpenRouter の公式モデル一覧（[Models](https://openrouter.ai/models) と、その元になっている公開API）に表示されていた値です（既存モデルは 2026年10月9日時点、2026年11月〜12月15日に追加したモデルは追加時点の開発元公式または代表提供元の通常料金）。単位は100万トークンあたりの米ドルです。
 
 | モデル | 入力 | 出力 |
 |--------|------|------|
 | DeepSeek V3.2 | $0.259 | $0.42 |
 | DeepSeek V4 Flash | $0.0057 | $1.28 |
 | DeepSeek V4 Flash Latest | $0.011 | $0.6101 |
+| DeepSeek V4.1 Flash 1017 | $0.15 | $0.6 |
+| DeepSeek V4.1 Flash 1214 | $0.15 | $0.6 |
 | DeepSeek V4 Pro | $0.2923 | $0.5846 |
 | DeepSeek V4 Pro 0813 | $0.66 | $1.98 |
 | GPT-4o 2024-11-20 | $2.5 | $10 |
 | GPT-OSS 120B | $0.037 | $0.17 |
 | GPT-OSS 20B | $0.018 | $0.09 |
+| Inkling 2 Mini | $0.075 | $0.3 |
+| Inkling 2 Small | $0.3 | $1 |
 | Kimi K2.5 | $0.45 | $2.25 |
 | Kimi K2.7 Code | $0.6712 | $3.35 |
+| Kimi K3.1 Pro | $2 | $10 |
 | Muse Spark 1.2 | $1.25 | $4.25 |
 | MiniMax M2.1 | $0.3 | $1.2 |
 | MiniMax M2.5 | $0.27 | $1.08 |
 | MiniMax M3 | $0.3 | $1.2 |
+| MiniMax M4 | $0.8 | $3.1 |
 | Mistral Medium 3.5 | $1.5 | $7.5 |
 | Nemotron 3 Ultra（有料版） | $0.5 | $2.2 |
 | Qwen3 Next 80B A3B | $0.09 | $1.1 |
@@ -71,13 +77,20 @@ OpenRouter はモデルの利用料金に上乗せをしません。各モデル
 | Qwen3.6 Flash | $0.1875 | $1.125 |
 | Qwen3.7 Plus | $0.32 | $1.28 |
 | Qwen3.7 Max | $1.475 | $4.425 |
+| Qwen3.8 Flash | $0.15 | $0.47 |
 | Qwen3.8 Max 0902 | $2 | $6 |
+| Qwen4 35B A3B | $0.06 | $0.36 |
+| Qwen4 Max | $1.425 | $4.275 |
 | Step 3.7 Flash | $0.2 | $1.15 |
+| Step 5 | $1 | $2.7 |
 | Z.ai GLM-4.6V | $0.3 | $0.9 |
 | Z.ai GLM-4.7 Flash | $0.0605 | $0.4 |
 | Z.ai GLM-4.7 | $0.6 | $2.2 |
 | Z.ai GLM-5 | $0.6 | $1.92 |
 | Z.ai GLM-5.1 | $0.966 | $3.036 |
+| Z.ai GLM-5.3 | $1.4 | $4.4 |
+| Z.ai GLM-5.3 Flash | $0.15 | $0.5 |
+| Z.ai GLM-5.4 | $1.4 | $4.4 |
 
 表の値は、一覧に代表として載っている1つの提供元の値段です。提供元による差が大きいモデルもあります。たとえば DeepSeek V4 Flash は、同じ日の提供元ごとの値段が入力 $0.0046〜$0.44、出力 $0.17〜$1.32 と大きく開いていました。正確な値段は、各モデルのページの「Providers」の欄で確認してください。
 
@@ -115,12 +128,13 @@ SAIVerse に設定済みの無料モデル（2026年10月9日時点）：
 
 ## 6. SAIVerse設定済みモデル
 
-（2026年10月9日時点の SAIVerse 同梱設定です。「画像対応」は、SAIVerse の設定で画像を渡せるようにしてあるモデルです。）
+（2026年12月15日時点の SAIVerse 同梱設定です。「画像対応」は、SAIVerse の設定で画像を渡せるようにしてあるモデルです。）
 
 **DeepSeek**
 - DeepSeek V3.2
 - DeepSeek V4 Flash（OpenRouter では「DeepSeek V4 Flash 0423」という名前で載っています）
 - DeepSeek V4 Flash Latest（DeepSeek V4 Flash の一番新しい版へ自動で転送される名前です）
+- DeepSeek V4.1 Flash 1017 / DeepSeek V4.1 Flash 1214（画像対応）
 - DeepSeek V4 Pro（OpenRouter では「DeepSeek V4 Pro 0423」という名前で載っています）/ DeepSeek V4 Pro 0813
 
 **Qwen**
@@ -129,24 +143,31 @@ SAIVerse に設定済みの無料モデル（2026年10月9日時点）：
 - Qwen3.5 Plus 2026-02-15（画像対応）
 - Qwen3.6 27B / 35B A3B / Flash（画像対応）
 - Qwen3.7 Plus（画像対応）/ Qwen3.7 Max
-- Qwen3.8 Max 0902（画像対応）
+- Qwen3.8 Flash / Qwen3.8 Max 0902（画像対応）
+- Qwen4 35B A3B / Qwen4 Max（画像対応）
 
 **Z.ai**
 - GLM-4.6V（画像対応）
 - GLM-4.7 Flash / GLM-4.7（GLM-4.7 は OpenRouter の一覧で 2026年12月31日に提供終了予定と表示されています）
-- GLM-5 / GLM-5.1
+- GLM-5 / GLM-5.1 / GLM-5.3
+- GLM-5.3 Flash / GLM-5.4（画像対応）
 
 **Moonshot AI**
-- Kimi K2.5（画像対応）/ Kimi K2.7 Code（画像対応）
+- Kimi K2.5 / Kimi K2.7 Code / Kimi K3.1 Pro（画像対応）
 
 **MiniMax**
-- MiniMax M2.1 / MiniMax M2.5 / MiniMax M3（M3 は画像対応）
+- MiniMax M2.1 / MiniMax M2.5 / MiniMax M3（M3 は画像対応）/ MiniMax M4（画像対応、構造化出力は未対応）
+
+**StepFun**
+- Step 3.7 Flash / Step 5（画像対応）
+
+**Thinking Machines**
+- Inkling 2 Mini / Inkling 2 Small（画像対応）
 
 **その他**
 - GPT-4o 2024-11-20（画像対応）/ GPT-OSS 120B / GPT-OSS 20B
 - Muse Spark 1.2（Meta、画像対応）
 - Mistral Medium 3.5（画像対応）
-- Step 3.7 Flash（StepFun、画像対応）
 - Nemotron 3 Ultra（NVIDIA、有料版）
 
 **無料モデル**

@@ -59,7 +59,7 @@ class TestLoadProviders(unittest.TestCase):
 
     def test_seven_builtin_providers_loaded(self):
         configs = provider_configs.load_configs()
-        for pid in ("anthropic", "gemini", "openai", "ollama",
+        for pid in ("anthropic", "gemini", "openai", "openai_responses", "ollama",
                     "nvidia_nim", "xai", "openai_codex"):
             self.assertIn(pid, configs, f"Missing builtin provider: {pid}")
             self.assertEqual(
@@ -1233,7 +1233,7 @@ class TestExistingModelsBackwardCompat(unittest.TestCase):
 
     def test_all_models_resolve_to_known_protocol(self):
         valid_protocols = {
-            "openai_compat", "ollama_compat", "anthropic_native",
+            "openai_compat", "openai_responses", "ollama_compat", "anthropic_native",
             "gemini_native", "xai_native",
             "nvidia_nim", "openai_codex",
             # 反射判断の宛先 (docs/intent/reflex_judgment.md)。llm_clients/factory.py は
@@ -1271,6 +1271,7 @@ class TestProtocolResolution(unittest.TestCase):
     def test_legacy_provider_mapping(self):
         cases = [
             ("openai", "openai_compat"),
+            ("openai_responses", "openai_responses"),
             ("ollama", "ollama_compat"),
             ("anthropic", "anthropic_native"),
             ("gemini", "gemini_native"),

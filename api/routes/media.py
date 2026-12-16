@@ -184,7 +184,7 @@ async def upload_document(file: UploadFile = File(...)):
 @router.post("/upload-audio")
 async def upload_audio(file: UploadFile = File(...)):
     """
-    Upload an audio file. Normalizes to opus 24kbps mono 16kHz ogg via ffmpeg.
+    Upload an audio file. Normalizes to MP3 32kbps mono 16kHz via ffmpeg.
     Rejects audio longer than 5 minutes. Returns:
         {"url": "/api/media/audio/...", "type": "audio", "relative_path": "audio/..."}
     """
@@ -212,7 +212,7 @@ async def upload_audio(file: UploadFile = File(...)):
 
         # Normalize directly to the destination so we don't leave intermediate files
         dest_dir = _ensure_audio_dir()
-        filename = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid4().hex}.ogg"
+        filename = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid4().hex}.mp3"
         dest_path = dest_dir / filename
 
         success, error = normalize_audio(
@@ -230,7 +230,7 @@ async def upload_audio(file: UploadFile = File(...)):
             "filename": filename,
             "type": "audio",
             "relative_path": f"audio/{filename}",
-            "mime_type": "audio/ogg",
+            "mime_type": "audio/mpeg",
         }
     except HTTPException:
         raise
@@ -248,7 +248,7 @@ async def upload_audio(file: UploadFile = File(...)):
 @router.post("/upload-video")
 async def upload_video(file: UploadFile = File(...)):
     """
-    Upload a video file. Normalizes to 1FPS 480p + opus 24kbps mono 16kHz mp4 via ffmpeg.
+    Upload a video file. Normalizes to 1FPS 480p + AAC 32kbps mono 16kHz mp4 via ffmpeg.
     Rejects video longer than 90 seconds. Returns:
         {"url": "/api/media/video/...", "type": "video", "relative_path": "video/..."}
     """
@@ -357,13 +357,15 @@ async def serve_document(filename: str):
 @router.get("/audio/{filename}")
 async def serve_audio(filename: str):
     """Serve a normalized audio file."""
+    from saiverse.media_utils import guess_audio_mime_type
+
     dest_dir = _ensure_audio_dir()
     path = dest_dir / safe_filename(filename)
 
     if not path.exists():
         raise HTTPException(status_code=404, detail="Audio not found")
 
-    return FileResponse(path, media_type="audio/ogg")
+    return FileResponse(path, media_type=guess_audio_mime_type(path))
 
 
 @router.get("/video/{filename}")

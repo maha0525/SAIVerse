@@ -357,6 +357,56 @@ def get_playbook_params(name: str, manager=Depends(get_manager)):
         db.close()
 
 
+def _client_support_scope(model_key: str) -> str:
+    """Resolve the parameter ``client_support`` scope for ``model_key``.
+
+    ``openai_responses`` exposes parameters tagged ``client_support: ["responses"]``
+    (e.g. ``verbosity``); all other protocols use the ``"chat"`` scope.
+    """
+    from llm_clients.factory import resolve_protocol
+
+    config = get_model_config(model_key)
+    provider = str(config.get("provider", "ollama")) if isinstance(config, dict) else "ollama"
+    protocol = resolve_protocol(provider, config if isinstance(config, dict) else None)
+    if protocol == "openai_responses":
+        return "responses"
+    return "chat"
+
+
+def _build_ui_parameter_specs(model_key: str) -> Dict[str, Any]:
+    """Build UI parameter specs for ``model_key`` with protocol-aware ``client_support`` filtering."""
+    raw_specs = get_model_parameters(model_key)
+    client_scope = _client_support_scope(model_key)
+    specs: Dict[str, Any] = {}
+
+    for key, val in raw_specs.items():
+        if not isinstance(val, dict):
+            continue
+        scopes = val.get("client_support")
+        if scopes and client_scope not in (scopes if isinstance(scopes, list) else [scopes]):
+            continue
+
+        spec_type = "text"
+        if "options" in val:
+            spec_type = "dropdown"
+        elif "min" in val and "max" in val:
+            spec_type = "slider"
+        elif val.get("type", "") in ["int", "float"]:
+            spec_type = "number"
+
+        specs[key] = {
+            "label": val.get("label", key),
+            "type": spec_type,
+            "default": val.get("default"),
+            "min": val.get("min"),
+            "max": val.get("max"),
+            "step": val.get("step"),
+            "options": val.get("options"),
+            "description": val.get("description"),
+        }
+    return specs
+
+
 @router.get("/config", response_model=ModelConfigResponse)
 def get_current_config(manager = Depends(get_manager)):
     """Get current model and parameter configuration."""
@@ -373,35 +423,7 @@ def get_current_config(manager = Depends(get_manager)):
         }
 
     # Get param specs
-    raw_specs = get_model_parameters(current_model)
-    specs = {}
-    
-    for key, val in raw_specs.items():
-        if not isinstance(val, dict):
-            continue
-        # Check client support (simplified check)
-        scopes = val.get("client_support")
-        if scopes and "chat" not in (scopes if isinstance(scopes, list) else [scopes]):
-            continue
-            
-        spec_type = "text"
-        if "options" in val:
-            spec_type = "dropdown"
-        elif "min" in val and "max" in val:
-            spec_type = "slider"
-        elif val.get("type", "") in ["int", "float"]:
-            spec_type = "number"
-            
-        specs[key] = {
-            "label": val.get("label", key),
-            "type": spec_type,
-            "default": val.get("default"),
-            "min": val.get("min"),
-            "max": val.get("max"),
-            "step": val.get("step"),
-            "options": val.get("options"),
-            "description": val.get("description")
-        }
+    specs = _build_ui_parameter_specs(current_model)
 
     # Get current values
     current_values = dict(get_model_parameter_defaults(current_model))
@@ -508,34 +530,7 @@ def set_model(req: UpdateModelRequest, manager = Depends(get_manager)):
         }
     
     # Get param specs
-    raw_specs = get_model_parameters(current_model)
-    specs = {}
-    
-    for key, val in raw_specs.items():
-        if not isinstance(val, dict):
-            continue
-        scopes = val.get("client_support")
-        if scopes and "chat" not in (scopes if isinstance(scopes, list) else [scopes]):
-            continue
-            
-        spec_type = "text"
-        if "options" in val:
-            spec_type = "dropdown"
-        elif "min" in val and "max" in val:
-            spec_type = "slider"
-        elif val.get("type", "") in ["int", "float"]:
-            spec_type = "number"
-            
-        specs[key] = {
-            "label": val.get("label", key),
-            "type": spec_type,
-            "default": val.get("default"),
-            "min": val.get("min"),
-            "max": val.get("max"),
-            "step": val.get("step"),
-            "options": val.get("options"),
-            "description": val.get("description")
-        }
+    specs = _build_ui_parameter_specs(current_model)
 
     # Get current values
     current_values = dict(get_model_parameter_defaults(current_model))
@@ -1997,9 +1992,15 @@ def save_model_from_chat(req: SaveModelFromChatRequest):
             updated_params[pname] = spec_copy
         new_config["parameters"] = updated_params
 
-    # Cache settings
-    if req.cache_enabled is not None or req.cache_ttl is not None:
-        cache_cfg = dict(new_config.get("cache") or {})
+    # Cache settings (ChatOptions cache controls are Anthropic explicit-only;
+    # never let Anthropic "5m"/"1h" TTL or disabled state overwrite openai_explicit,
+    # gemini_explicit, or implicit models).
+    existing_cache = new_config.get("cache")
+    if (
+        (req.cache_enabled is not None or req.cache_ttl is not None)
+        and get_cache_config(req.source_model).get("type") == "explicit"
+    ):
+        cache_cfg = dict(existing_cache) if isinstance(existing_cache, dict) else {}
         if req.cache_enabled is not None:
             cache_cfg["default_enabled"] = req.cache_enabled
         if req.cache_ttl is not None:

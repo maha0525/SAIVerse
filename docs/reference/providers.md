@@ -6,7 +6,8 @@
 
 | id | 表示名 | protocol | base_url | api_key_env |
 |---|---|---|---|---|
-| `openai` | OpenAI | `openai_compat` | `https://api.openai.com/v1` | `OPENAI_API_KEY` |
+| `openai_responses` | OpenAI | `openai_responses` | `https://api.openai.com/v1` | `OPENAI_API_KEY` |
+| `openai` | OpenAI (Chat Completions) | `openai_compat` | `https://api.openai.com/v1` | `OPENAI_API_KEY` |
 | `anthropic` | Anthropic | `anthropic_native` | — | `CLAUDE_API_KEY` |
 | `gemini` | Google Gemini | `gemini_native` | — | `GEMINI_API_KEY` |
 | `xai` | xAI | `xai_native` | — | `XAI_API_KEY` |
@@ -35,12 +36,12 @@
 
 プロバイダ定義には、そのための省略できる項目が 2 つある。
 
-- **`current_models`**: 最初から出すモデルを、モデル定義のファイル名 (拡張子なし = 設定キー) で、表示したい順に並べた配列。リストに無い標準のモデルは「他のモデル」に畳まれる (消えはしない)。利用者が自分で追加したモデルと拡張パックのモデルは、リストに無くても最初から出る。この項目を持たないプロバイダは全部を最初から出す。`builtin_data/providers/` では `gemini` / `anthropic` / `openai` / `openai_codex` / `xai` / `openrouter` が持つ。Gemini は 1 つのリストに有料と無料の設定キーを並べ、ボタンを分けるのはモデル定義の `prefer_paid`。新しい世代のモデルを足したときは、このリストを手で更新する。書いた名前が実在するモデルを指していることは `tests/test_model_picker.py` が検査する。
+- **`current_models`**: 最初から出すモデルを、モデル定義のファイル名 (拡張子なし = 設定キー) で、表示したい順に並べた配列。リストに無い標準のモデルは「他のモデル」に畳まれる (消えはしない)。利用者が自分で追加したモデルと拡張パックのモデルは、リストに無くても最初から出る。この項目を持たないプロバイダは全部を最初から出す。`builtin_data/providers/` では `gemini` / `anthropic` / `openai_responses` / `openai` / `openai_codex` / `xai` / `openrouter` が持つ。Gemini は 1 つのリストに有料と無料の設定キーを並べ、ボタンを分けるのはモデル定義の `prefer_paid`。新しい世代のモデルを足したときは、このリストを手で更新する。書いた名前が実在するモデルを指していることは `tests/test_model_picker.py` が検査する。
 - **`picker_group`**: どのボタンにまとめるかの名前 (安全な識別子)。`ollama` / `lmstudio` / `llama_cpp_server` は `"custom"` を書いており、利用者が自分で作ったプロバイダ (user_data の層のプロバイダ) と一緒に「カスタム」のボタンに入る。このボタンの中は、プロバイダの表示名を見出しにして分ける。
 
 反射判断専用のプロバイダ (`gemini_decisions` / `gemini_decisions_free` / `openai_decisions` / `openrouter_systemone` / `typesafe` / `localjev`) は `"picker_group": "reflex"` を書いており、「反射判断専用」の 1 つのボタンにまとまる。`picker_group` を書いたプロバイダと利用者が自分で作ったプロバイダのモデルには、行に `picker_heading` (プロバイダの表示名) が載り、画面はそれを見出しにして分ける。
 
-ボタンの並び順は「反射判断専用」が先頭で、続いて anthropic、openai、openai_codex、Gemini (有料)、Gemini (無料)、xai、openrouter、nvidia_nim の順で、それ以外は名前の順でその後ろ、「カスタム」が最後。画面から標準のプロバイダを上書き編集しても、どのボタンに入るかと最初から出すモデルは、配られている定義 (`builtin_data/` と拡張パック) のとおりのまま変わらない。上書きの中に写された `current_models` と `picker_group` は見ない。「カスタム」に入るのは、同じ id の配られている定義が無いプロバイダ (利用者が自分で作ったもの) と、`picker_group` に `custom` と書いてある標準のプロバイダだけ。
+ボタンの並び順は「反射判断専用」が先頭で、続いて anthropic、openai_responses、openai、openai_codex、Gemini (有料)、Gemini (無料)、xai、openrouter、nvidia_nim の順で、それ以外は名前の順でその後ろ、「カスタム」が最後。画面から標準のプロバイダを上書き編集しても、どのボタンに入るかと最初から出すモデルは、配られている定義 (`builtin_data/` と拡張パック) のとおりのまま変わらない。上書きの中に写された `current_models` と `picker_group` は見ない。「カスタム」に入るのは、同じ id の配られている定義が無いプロバイダ (利用者が自分で作ったもの) と、`picker_group` に `custom` と書いてある標準のプロバイダだけ。
 
 ### OpenAI は推論中の温度を受け付けない
 
@@ -55,6 +56,12 @@ Meta・OpenRouter など同じクライアントを使う他社は推論と温�
 この変更より前に画面で OpenAI プロバイダを上書き編集した環境では、user_data の上書きにこの宣言が無いため、
 上書きを削除して同梱の定義に戻すまで温度が送られ続ける。
 
+### OpenAI Responses API (`openai_responses`) と `gpt-6.3-astra`
+
+`openai_responses` は公式 API キーで `POST /v1/responses` を呼ぶ GPT-6 世代以降の正規プロバイダ（設計: [openai_responses_provider.md](../intent/openai_responses_provider.md)・[openai_responses_video.md](../intent/openai_responses_video.md)・[openai_responses_explicit_cache.md](../intent/openai_responses_explicit_cache.md)）。`store: false` のステートレス SSE で動作し、再利用する head は `input` 先頭の `developer` メッセージに配置してプロンプトキャッシュを守る。同梱の GPT-6 系 8 モデルは `cache.type = "openai_explicit"` を宣言し、`prompt_cache_options: {"mode": "explicit", "ttl": "30m"}` と最大 4 個の `prompt_cache_breakpoint`（先頭 `developer` ブロック末尾＋動的通知の手前にある安定履歴の stride アンカーと直近 2 件）でキャッシュ境界を明示制御する（旧モデルや互換プロキシのカスタム定義は未宣言のため 400 を踏まない）。会話途中の構造化出力（Sluice 等）は `configuration_update` 入力アイテムで行い、`reasoning_effort != "none"` のあいだは `temperature` / `top_p` を送らない。
+
+`gpt-6.3-astra` は画像・音声・動画にネイティブ対応する。音声は Responses API の `input_audio`（`audio_url`、`.mp3`/`.ogg`/`.wav`/`.m4a`/`.webm` は無変換、その他は MP3 サイドカー変換）、動画は `video_read` `server` モード（OpenAI Files API `purpose="user_data"` + 既定 24 時間 `expires_after`＋`~/.saiverse/cache/openai_files.json` キャッシュ）で送信する。クライアント受け渡し型ツール（`function` 等）を併用する呼び出しやアップロード不可時は動画要約テキストへ安全にフォールバックする。
+
 ### Meta (Muse)
 
 Meta は会話用の `meta-muse-spark-1.3` (`muse-spark-1.3`)、
@@ -65,12 +72,15 @@ Meta は会話用の `meta-muse-spark-1.3` (`muse-spark-1.3`)、
 高い単価になるので、`meta-muse-ember-1.0` はコンテキストを 200,000 で止め、
 `meta-muse-ember-1.0-long` は 1,048,576 まで使って `pricing.long_context_*` で単価を切り替える。
 `default_supports_images` と `default_convert_system_to_user` を true にしており、
-全モデルへ継承される。`openai_compat_options` は宣言しない (OpenAI の初期設定の動作のまま)。
+全モデルへ継承される。各 Muse モデル定義では `supports_audio` と `supports_video` も true にしており、
+Chat Completions の `input_audio` / `video_url` 経由で音声 (MP3 / WAV、既存の OGG 等は送信時に MP3 変換してサイドカー保持) と
+動画 (MP4) をネイティブ送信する。`openai_compat_options` は宣言しない (OpenAI の初期設定の動作のまま)。
 Muse は推論を止められないので、モデル定義の `reasoning_effort` に `none` は無い。
 Contributor 版は Meta が `max` も受け付けないので、選択肢は minimal〜xhigh。
 Meta が 400 を返す `stop` / `top_p` などはモデル定義の `parameters` に入れていない。
 設定手順と料金は [Meta (Muse) のキー設定](../api-keys/meta.md)、
-設計の判断は [meta_muse_provider.md](../intent/meta_muse_provider.md) を参照。
+設計の判断は [meta_muse_provider.md](../intent/meta_muse_provider.md) および
+[meta_muse_audio_video.md](../intent/meta_muse_audio_video.md) を参照。
 
 ### Sarashina の OpenAI 互換設定
 
@@ -111,7 +121,7 @@ Sarashina では `supports_stream_options` / `supports_function_tool_choice` /
 | `X-OpenRouter-Title` | `SAIVerse` | ランキング上の表示名 |
 | `X-OpenRouter-Categories` | `roleplay,general-chat` | カテゴリ。カンマ区切りで最大2つ |
 
-`default_headers` はプロバイダ設定の汎用項目で、`openai_compat` と `nvidia_nim` で有効。**接続時に一度渡す**ため、モデル JSON 側の `request_kwargs` とは独立して効く（`request_kwargs` に混ぜると、自前の `request_kwargs` を持つモデルだけヘッダーが落ちる）。値が壊れていてもその項目を捨てて呼び出しは続行する — 申告は宣伝であって機能ではないため。
+`default_headers` はプロバイダ設定の汎用項目で、`openai_compat`・`openai_responses`・`nvidia_nim` で有効。**接続時に一度渡す**ため、モデル JSON 側の `request_kwargs` とは独立して効く（`request_kwargs` に混ぜると、自前の `request_kwargs` を持つモデルだけヘッダーが落ちる）。値が壊れていてもその項目を捨てて呼び出しは続行する — 申告は宣伝であって機能ではないため。
 
 効く範囲には次の4つの限界がある。
 
@@ -138,6 +148,7 @@ Sarashina では `supports_stream_options` / `supports_function_tool_choice` /
 | protocol | 説明 | UI から新規作成 |
 |---|---|:--:|
 | `openai_compat` | OpenAI 互換 API（LM Studio / llama.cpp server / Kimi 等） | ✓ |
+| `openai_responses` | OpenAI Responses API（GPT-6 以降・公式 API キー） | ✗（builtin のみ） |
 | `ollama_compat` | Ollama 互換 API | ✓ |
 | `anthropic_native` | Anthropic ネイティブ | ✗（builtin のみ） |
 | `gemini_native` | Gemini ネイティブ | ✗（builtin のみ） |
@@ -146,7 +157,7 @@ Sarashina では `supports_stream_options` / `supports_function_tool_choice` /
 | `openai_codex` | OpenAI Codex（ChatGPT OAuth） | ✗（builtin のみ） |
 | `jev_compat` | 反射判断の宛先（System One 形式。`request_shape` の宣言で OpenAI Decisions・Gemini Decisions の形にも変換する） | ✗（builtin のみ） |
 
-`*_native` / `nvidia_nim` / `openai_codex` は `llm_clients/` にコード実装が必要なため builtin のみ。UI（モデル管理 > プロバイダ）から作れるのは `openai_compat` / `ollama_compat` の2種。
+`*_native` / `nvidia_nim` / `openai_responses` / `openai_codex` は `llm_clients/` にコード実装が必要なため builtin のみ。UI（モデル管理 > プロバイダ）から作れるのは `openai_compat` / `ollama_compat` の2種。
 
 ### `jev_compat` — 反射判断が話す宛先
 
@@ -169,7 +180,7 @@ Sarashina では `supports_stream_options` / `supports_function_tool_choice` /
 | `supported_types` | 3 型すべて | この宛先が答えられる質問の型。対応しない型が混ざった質問は、ひとまとまりごと「使えなかった」になる |
 | `image_request_headers` | 無し | 画像を含む要求にだけ付けるヘッダ（名前 → 値）。`Content-Type` と `auth_header` の名前（大小文字を区別しない）は書けない（設定ミス）。同梱の `typesafe` は `TypeSafe-Danger-Zone-Images: true` を書いている |
 
-モデル側は `provider_ref` でこれを受け継ぐので、同梱の 6 つのモデル定義（`jev-latest` / `openrouter-jev-latest` / `localjev` / `openai-decisions-gpt-6-luna` / `gemini-decision-1` / `gemini-decision-1-paid`）は宣言を持たない（モデル側に書いた場合は、書いたキーだけが provider の宣言を上書きする）。使用量と費用はモデル設定キー名義で既存の記帳に載るので、単価は普通のモデルと同じく `pricing` に書く。
+モデル側は `provider_ref` でこれを受け継ぐので、同梱の 8 つのモデル定義（`jev-latest` / `openrouter-jev-latest` / `localjev` / `openai-decisions-gpt-6-luna` / `gemini-decision-1` / `gemini-decision-1-paid` / `gemini-decision-2` / `gemini-decision-2-paid`）は宣言を持たない（モデル側に書いた場合は、書いたキーだけが provider の宣言を上書きする）。使用量と費用はモデル設定キー名義で既存の記帳に載るので、単価は普通のモデルと同じく `pricing` に書く。
 
 #### `request_shape: "openai_decisions"` — OpenAI Decisions への変換
 
@@ -185,7 +196,7 @@ OpenAI の [Decisions API](https://developers.openai.com/api/docs/guides/decisio
 
 #### `request_shape: "gemini_decisions"` — Gemini Decisions への変換
 
-Gemini の [Decisions API](https://aistudio.google.com/docs/decisions-api)（`v1beta`、モデル `gemini-decision-1`）は System One とほぼ同じ形で、質問は qid の辞書・型名も同じ・答えも qid の辞書で返る。`saiverse/reflex_judgment.py` が送る直前に変えるのは次の点だけ（設計は [intent §7](../intent/reflex_judgment.md)）。
+Gemini の [Decisions API](https://aistudio.google.com/docs/decisions-api)（`v1beta`、モデル `gemini-decision-2` / `gemini-decision-1`）は System One とほぼ同じ形で、質問は qid の辞書・型名も同じ・答えも qid の辞書で返る。`saiverse/reflex_judgment.py` が送る直前に変えるのは次の点だけ（設計は [intent §7](../intent/reflex_judgment.md)）。
 
 - **キー** は `x-goog-api-key` ヘッダに接頭辞なしで載せる（provider の `auth_header` / `auth_prefix` の宣言）。
 - **状況** は OpenAI Decisions と同じく 1 本の文字列の `input` にする。
@@ -193,11 +204,11 @@ Gemini の [Decisions API](https://aistudio.google.com/docs/decisions-api)（`v1
 - **choice** は `options` の欄が無いので、`criteria` を「選択肢の値 → 説明（無ければ空文字）」の辞書にして送る。選択肢の値の決め方・文字列化・criteria のキーとの対応・断る条件・選択肢に入らなかった基準を末尾の節へ回すことは OpenAI Decisions と同じ規則を使う。加えて、Gemini が選択肢の名前として受け付けない値（前後の空白、制御文字、ASCII 以外の空白、129 文字以上、UTF-8 で 512 バイト超）を持つ choice は「使えなかった」になる。
 - **score** の段階は文字列の配列のまま送る（段階が 2 つ未満・中身の無い段階は OpenAI Decisions と同じく「使えなかった」）。
 
-使用量は `usage.total_input_tokens` / `total_output_tokens` を `usage_fields` で読む（モダリティ別の内訳は記録しない）。安全フィルタに掛かった入力は HTTP 400 で断られ、他の非 200 と同じく「使えなかった」になる。同梱のモデル定義は `gemini-decision-1-paid`（provider `gemini_decisions`、`GEMINI_API_KEY`、入力 $0.10/1M・出力は課金なし）と `gemini-decision-1`（provider `gemini_decisions_free`、`GEMINI_FREE_API_KEY`、無料）。無料のモデルは無料のキーだけを読み、無料のキーが無ければ有料のキーへは落ちずに「使えなかった」になる（会話用の Gemini の無料枠のモデルとはここが違う）。
+使用量は `usage.total_input_tokens` / `total_output_tokens` を `usage_fields` で読む（モダリティ別の内訳は記録しない）。安全フィルタに掛かった入力は HTTP 400 で断られ、他の非 200 と同じく「使えなかった」になる。同梱のモデル定義は `gemini-decision-2-paid` / `gemini-decision-1-paid`（provider `gemini_decisions`、`GEMINI_API_KEY`、入力 $0.10/1M・出力は課金なし）と `gemini-decision-2` / `gemini-decision-1`（provider `gemini_decisions_free`、`GEMINI_FREE_API_KEY`、無料）。無料のモデルは無料のキーだけを読み、無料のキーが無ければ有料のキーへは落ちずに「使えなかった」になる（会話用の Gemini の無料枠のモデルとはここが違う）。
 
 #### 画像を受け付けるモデルへの画像の送り方
 
-反射判断は、割り当てたモデル設定の `supports_images` が true のとき（欄が無ければ会話用クライアントと同じく provider が `gemini` のときだけ true）、呼び出し側が渡した画像を送る（[intent §8](../intent/reflex_judgment.md)）。false なら画像を無視して、渡さなかったときと同じ要求を送る。同梱の既定は、`gemini-decision-1` / `gemini-decision-1-paid` / `openai-decisions-gpt-6-luna` が true、`jev-latest` / `openrouter-jev-latest` / `localjev` が false。画像は送る前に整える（読めない・開けない画像はその 1 枚だけ送らず、PNG / JPEG 以外は PNG に描き直す）。1 回の判断に送るのは渡された順に 4 枚まで、整えた後の合計 8 MiB までで、超えた画像は落として WARNING に出す。送り方は `request_shape` ごとに違う。
+反射判断は、割り当てたモデル設定の `supports_images` が true のとき（欄が無ければ会話用クライアントと同じく provider が `gemini` のときだけ true）、呼び出し側が渡した画像を送る（[intent §8](../intent/reflex_judgment.md)）。false なら画像を無視して、渡さなかったときと同じ要求を送る。同梱の既定は、`gemini-decision-2` / `gemini-decision-2-paid` / `gemini-decision-1` / `gemini-decision-1-paid` / `openai-decisions-gpt-6-luna` が true、`jev-latest` / `openrouter-jev-latest` / `localjev` が false。画像は送る前に整える（読めない・開けない画像はその 1 枚だけ送らず、PNG / JPEG 以外は PNG に描き直す）。1 回の判断に送るのは渡された順に 4 枚まで、整えた後の合計 8 MiB までで、超えた画像は落として WARNING に出す。送り方は `request_shape` ごとに違う。
 
 - `system_one`: トップレベルの `assets` に画像（`data_base64` + `format`）を登録し、参照の文字列（画像ごとの UUID）の一覧を `state` の `attached_images` の欄に置く。各辺は 280〜1568px に縮小・拡大して収め、縦横比が極端で収められない画像は送らない。画像を含む要求にだけ `image_request_headers` を付ける。
 - `gemini_decisions`: `input` を Content ブロックの配列にし、状況の `{"type": "text", ...}` の後ろに `{"type": "image", "data": <base64>, "mime_type": ...}` を置く。

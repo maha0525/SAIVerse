@@ -167,6 +167,15 @@
     color: #93bbfd;
 }
 
+.markdownImage {
+    max-width: 100%;
+    height: auto;
+    border-radius: 6px;
+    cursor: pointer;
+    display: block;
+    margin: 0.5rem 0;
+}
+
 .content table {
     width: 100%;
     border-collapse: collapse;

@@ -5,7 +5,6 @@
   "api_key_env": "GEMINI_API_KEY",
   "api_key_env_alternates": ["GEMINI_FREE_API_KEY"],
   "current_models": [
-    "gemini-4-argon",
     "gemini-4-carbon",
     "gemini-4-neon",
     "gemini-4-hydrogen-paid",

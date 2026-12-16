@@ -1,0 +1,64 @@
+{
+  "model": "gpt-6-sol",
+  "system_prompt": "",
+  "display_name": "GPT-6 Sol (< 272k)",
+  "provider_ref": "openai_responses",
+  "context_length": 272000,
+  "supports_images": true,
+  "cache": {
+    "supported": true,
+    "type": "openai_explicit",
+    "default_enabled": true,
+    "default_ttl": "30m",
+    "ttl_options": [
+      "30m"
+    ],
+    "min_tokens": 1024
+  },
+  "parameters": {
+    "reasoning_effort": {
+      "type": "enum",
+      "options": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "default": "medium",
+      "label": "Reasoning Effort",
+      "description": "Controls how much thinking time the model spends."
+    },
+    "verbosity": {
+      "type": "enum",
+      "options": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "default": "medium",
+      "label": "Verbosity",
+      "description": "Controls how long or detailed responses should be.",
+      "client_support": [
+        "responses"
+      ]
+    },
+    "max_output_tokens": {
+      "type": "int",
+      "min": 32,
+      "max": 128000,
+      "step": 1,
+      "default": 16384,
+      "label": "Max output tokens",
+      "description": "Upper bound on generated tokens, including reasoning tokens."
+    }
+  },
+  "pricing": {
+    "input_per_1m_tokens": 2.0,
+    "cached_input_per_1m_tokens": 0.2,
+    "cache_write_per_1m_tokens": 2.5,
+    "output_per_1m_tokens": 10.0,
+    "currency": "USD"
+  }
+}

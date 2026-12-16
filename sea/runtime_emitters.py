@@ -10,6 +10,62 @@ from saiverse.marker_parser import strip_marks
 
 LOGGER = logging.getLogger(__name__)
 
+
+def _building_metadata_with_display_phases(
+    metadata: Optional[Dict[str, Any]],
+    raw_text: str,
+    building_content: str,
+    *,
+    wrap_spells: bool = False,
+    remove_marks: bool = True,
+) -> Optional[Dict[str, Any]]:
+    """Return metadata whose ``output_phases`` is validated for ``building_content``.
+
+    SAIMemory keeps the raw ``output_phases`` matching raw text (including
+    ``<in_heart>``); building history stores sanitized ``building_content`` so
+    its ``output_phases`` must match the sanitized display form.
+    """
+    if not isinstance(metadata, dict) or "output_phases" not in metadata:
+        return metadata
+    from llm_clients.output_phases import (
+        display_output_phases_for_text,
+        prepare_display_output_phases,
+    )
+
+    raw_phases = metadata.get("output_phases")
+    validated = display_output_phases_for_text(raw_phases, building_content)
+    if validated is None:
+        validated = prepare_display_output_phases(
+            raw_phases,
+            raw_text,
+            display_text=building_content,
+            wrap_spells=wrap_spells,
+            remove_marks=remove_marks,
+        )
+    updated = dict(metadata)
+    if validated is not None:
+        updated["output_phases"] = validated
+    else:
+        updated.pop("output_phases", None)
+    return updated
+
+
+def _voice_text_from_phases(
+    metadata: Optional[Dict[str, Any]],
+    fallback_voice_text: str,
+) -> str:
+    """Prefer ``final_answer`` text for non-streaming voice output when present."""
+    if not isinstance(metadata, dict) or "output_phases" not in metadata:
+        return fallback_voice_text
+    from llm_clients.output_phases import extract_final_answer_text
+    from saiverse.content_tags import strip_in_heart, strip_user_only
+
+    final_text = extract_final_answer_text(metadata.get("output_phases"))
+    if not final_text:
+        return fallback_voice_text
+    cleaned = strip_marks(strip_user_only(strip_in_heart(final_text)))
+    return cleaned if cleaned else fallback_voice_text
+
 #: 「ペルソナの発言が世界に保存された」ことを運ぶイベントの型。
 #:
 #: 画面の完了 (``streaming_complete`` / ``say``) とは別の信号 — あちらは
@@ -332,6 +388,7 @@ class RuntimeEmitters:
         msg["metadata"] = metadata
         building_msg: Optional[Dict[str, Any]] = None
         building_content_for_hook: Optional[str] = None
+        building_metadata: Optional[Dict[str, Any]] = metadata
         msg_id_for_hook: Optional[str] = None
         memory_message_id: Optional[str] = None
         if record_history:
@@ -359,7 +416,10 @@ class RuntimeEmitters:
                 # は通常 wrap_spell_blocks を経由しないが、ペルソナが手書きで
                 # <user_only> を出力するケースに備えて防御的に適用する。
                 building_content_for_hook = strip_user_only(building_content)
-                building_msg_dict = {**msg, "content": building_content}
+                building_metadata = _building_metadata_with_display_phases(
+                    metadata, text, building_content, remove_marks=False,
+                )
+                building_msg_dict = {**msg, "content": building_content, "metadata": building_metadata}
                 building_msg = persona.history_manager.add_to_building_only(
                     building_id, building_msg_dict, heard_by=heard_by_list,
                 )
@@ -387,10 +447,11 @@ class RuntimeEmitters:
             try:
                 from saiverse.addon_hooks import dispatch_hook
                 from saiverse.content_tags import strip_in_heart, strip_user_only
-                voice_text = (
+                voice_text = _voice_text_from_phases(
+                    building_metadata,
                     building_content_for_hook
                     if building_content_for_hook is not None
-                    else strip_user_only(strip_in_heart(text))
+                    else strip_user_only(strip_in_heart(text)),
                 )
                 dispatch_hook(
                     "persona_speak",
@@ -407,7 +468,7 @@ class RuntimeEmitters:
                     message_id=msg_id_for_hook,
                     pulse_id=pulse_id,
                     source="speak",
-                    metadata=dict(metadata),
+                    metadata=dict(building_metadata) if building_metadata else {},
                 )
             except Exception:
                 LOGGER.warning("persona_speak hook dispatch failed", exc_info=True)
@@ -479,6 +540,7 @@ class RuntimeEmitters:
             msg["metadata"] = msg_metadata
         building_msg: Optional[Dict[str, Any]] = None
         building_content_for_hook: Optional[str] = None
+        building_metadata: Optional[Dict[str, Any]] = msg_metadata if msg_metadata else None
         msg_id_for_hook: Optional[str] = None
         try:
             from saiverse.content_tags import strip_in_heart, strip_user_only, wrap_spell_blocks
@@ -493,7 +555,17 @@ class RuntimeEmitters:
             # スペル名・引数・結果といった UI 専用要素を読み上げないようにするため。
             # building_content 自体は UI / 履歴用に <user_only> ラップを保持する。
             building_content_for_hook = strip_user_only(building_content)
+            building_metadata = _building_metadata_with_display_phases(
+                msg_metadata if msg_metadata else None,
+                text,
+                building_content,
+                wrap_spells=True,
+            )
             building_msg_for_hist = {**msg, "content": building_content}
+            if building_metadata:
+                building_msg_for_hist["metadata"] = building_metadata
+            elif "metadata" in building_msg_for_hist:
+                building_msg_for_hist.pop("metadata", None)
             building_msg = persona.history_manager.add_to_building_only(
                 building_id, building_msg_for_hist, heard_by=heard_by_list,
             )
@@ -521,10 +593,11 @@ class RuntimeEmitters:
             try:
                 from saiverse.addon_hooks import dispatch_hook
                 from saiverse.content_tags import strip_in_heart, strip_user_only
-                voice_text = (
+                voice_text = _voice_text_from_phases(
+                    building_metadata,
                     building_content_for_hook
                     if building_content_for_hook is not None
-                    else strip_user_only(strip_in_heart(text))
+                    else strip_user_only(strip_in_heart(text)),
                 )
                 dispatch_hook(
                     "persona_speak",
@@ -541,7 +614,7 @@ class RuntimeEmitters:
                     message_id=msg_id_for_hook,
                     pulse_id=pulse_id,
                     source="say",
-                    metadata=dict(msg_metadata) if msg_metadata else {},
+                    metadata=dict(building_metadata) if building_metadata else {},
                 )
             except Exception:
                 LOGGER.warning("persona_speak hook dispatch failed", exc_info=True)
@@ -664,6 +737,9 @@ class RuntimeEmitters:
         sub_text: str,
         sub_seq: int,
         pulse_id: Optional[str] = None,
+        *,
+        phase: Optional[str] = None,
+        reset_stream: bool = False,
     ) -> None:
         """文区切り sub-text を voice-tts 等の subscriber に届ける hook 発火専用。
 
@@ -671,8 +747,13 @@ class RuntimeEmitters:
         ``persona_speak`` hook を ``sub_seq=N`` + ``is_final=False`` で発火
         するだけ。 voice-tts addon は sub_seq の小さい順で同 message_id 内
         の audio_stream に連結 push する (= Phase 2-α)。
+
+        ``reset_stream=True`` は ``commentary`` → ``final_answer`` 遷移時の即時
+        打ち切り信号で、``sub_text == ""`` でも ``text_for_voice=""`` +
+        ``is_final=False`` + ``reset_stream=True`` として発火する (未対応版アドオン
+        は空文字・非終端として安全に無視する)。
         """
-        if not sub_text:
+        if not sub_text and not reset_stream:
             return
         try:
             from saiverse.addon_hooks import dispatch_hook
@@ -680,9 +761,18 @@ class RuntimeEmitters:
             # 層1マーカーを音声に読み上げさせない。マーカーが文区切りを跨いだ
             # 場合は閉じない "==" として残る (剥がせない) が、ペルソナが記法を
             # 知らない現状では実害なし。
-            text_for_voice = strip_marks(strip_user_only(strip_in_heart(sub_text)))
-            if not text_for_voice:
+            text_for_voice = (
+                strip_marks(strip_user_only(strip_in_heart(sub_text)))
+                if sub_text
+                else ""
+            )
+            if not text_for_voice and not reset_stream:
                 return
+            extra_hook_kwargs: Dict[str, Any] = {}
+            if phase is not None:
+                extra_hook_kwargs["phase"] = phase
+            if reset_stream:
+                extra_hook_kwargs["reset_stream"] = True
             dispatch_hook(
                 "persona_speak",
                 # pulse 優先の排他制御（直列実行） (2026-09-12、emit_speak と同じ理由)。
@@ -697,10 +787,11 @@ class RuntimeEmitters:
                 metadata={},
                 sub_seq=sub_seq,
                 is_final=False,
+                **extra_hook_kwargs,
             )
             LOGGER.debug(
-                "emit_sub_speak: msg=%s sub_seq=%d len=%d",
-                message_id, sub_seq, len(sub_text),
+                "emit_sub_speak: msg=%s sub_seq=%d len=%d phase=%s reset=%s",
+                message_id, sub_seq, len(sub_text), phase, reset_stream,
             )
         except Exception:
             LOGGER.warning("persona_speak (sub_speak) hook dispatch failed", exc_info=True)
@@ -773,6 +864,7 @@ class RuntimeEmitters:
         building_msg: Optional[Dict[str, Any]] = None
         building_content: Optional[str] = None
         text_for_voice: Optional[str] = None
+        finalized_metadata: Dict[str, Any] = dict(metadata)
         result_status = "failed"
         result_error: Optional[str] = None
 
@@ -788,8 +880,11 @@ class RuntimeEmitters:
             building_content = strip_in_heart(text)
             text_for_voice = strip_user_only(building_content)
 
-            update_metadata = dict(metadata)
+            update_metadata = _building_metadata_with_display_phases(
+                dict(metadata), text, building_content,
+            ) or {}
             update_metadata["_streaming_placeholder"] = False
+            finalized_metadata = update_metadata
             building_msg = persona.history_manager.update_building_message(
                 building_id, message_id,
                 content=building_content,
@@ -876,10 +971,14 @@ class RuntimeEmitters:
             if final_voice_text is not None:
                 hook_text_for_voice = final_voice_text
             elif text_for_voice is not None:
-                hook_text_for_voice = text_for_voice
+                hook_text_for_voice = _voice_text_from_phases(
+                    finalized_metadata, text_for_voice,
+                )
             else:
                 from saiverse.content_tags import strip_in_heart, strip_user_only
-                hook_text_for_voice = strip_user_only(strip_in_heart(text))
+                hook_text_for_voice = _voice_text_from_phases(
+                    finalized_metadata, strip_user_only(strip_in_heart(text)),
+                )
             dispatch_hook(
                 "persona_speak",
                 # pulse 優先の排他制御（直列実行） (2026-09-12、emit_speak と同じ理由)。
@@ -891,7 +990,7 @@ class RuntimeEmitters:
                 message_id=message_id,
                 pulse_id=pulse_id,
                 source="speak",
-                metadata=dict(metadata),
+                metadata=dict(finalized_metadata),
                 sub_seq=final_sub_seq,
                 is_final=True,
             )

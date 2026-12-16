@@ -191,7 +191,8 @@ def _add_to_media_list(file_path: str, media_list: List[Dict[str, str]]) -> None
 
 def _add_audio_to_media_list(file_path: str, media_list: List[Dict[str, str]]) -> None:
     """Add an audio file to the media list with its MIME type."""
-    mime_type = mimetypes.guess_type(file_path)[0] or "audio/ogg"
+    from saiverse.media_utils import guess_audio_mime_type
+    mime_type = guess_audio_mime_type(file_path, fallback="audio/ogg")
     media_list.append({
         "path": file_path,
         "mime_type": mime_type,

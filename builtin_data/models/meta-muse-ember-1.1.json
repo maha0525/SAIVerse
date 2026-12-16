@@ -5,6 +5,8 @@
   "provider_ref": "meta",
   "context_length": 1048576,
   "supports_structured_output": true,
+  "supports_audio": true,
+  "supports_video": true,
   "max_image_embeds": 50,
   "parameters": {
     "reasoning_effort": {

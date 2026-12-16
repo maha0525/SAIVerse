@@ -61,13 +61,14 @@ def test_current_models_は実在する自分のプロバイダのモデルだ�
     assert checked >= 6
 
 
-def test_gemini_の_current_models_は有料7つと無料5つ():
+def test_gemini_の_current_models_は有料6つと無料5つ():
     provider = _shipped_providers()["gemini"]
     models = _shipped_models()
     listed = provider["current_models"]
     paid = [key for key in listed if models[key].get("prefer_paid")]
     free = [key for key in listed if not models[key].get("prefer_paid")]
-    assert len(paid) == 7
+    assert "gemini-4-argon" not in listed
+    assert len(paid) == 6
     assert len(free) == 5
 
 
@@ -387,13 +388,23 @@ def test_標準の定義で一覧を作っても全行に置き場所が付く(l
         monkeypatch.setenv(env, "dummy-key-for-isolated-test")
     placements = load(monkeypatch)
     shipped = _shipped_providers()
-    for pid in ("anthropic", "openai", "openai_codex", "xai", "openrouter"):
+    for pid in ("anthropic", "openai_responses", "openai", "openai_codex", "xai", "openrouter"):
         listed = shipped[pid]["current_models"]
         current = [
             key for key in model_picker.sort_model_keys(list(placements), placements)
             if placements[key].picker_group == pid and placements[key].is_current
         ]
         assert current == listed, pid
+    # openai_responses occupies the primary OpenAI slot ahead of legacy openai & openai_codex.
+    assert placements["gpt-6.3-astra"].picker_group == "openai_responses"
+    assert placements["gpt-6.3-astra"].picker_group_label == "OpenAI"
+    assert placements["gpt-6.2-astra"].picker_group == "openai"
+    assert placements["gpt-6.2-astra"].picker_group_label == "OpenAI (Chat Completions)"
+    assert (
+        placements["gpt-6.3-astra"].picker_group_order
+        < placements["gpt-6.2-astra"].picker_group_order
+        < placements["codex-gpt-6.2-astra"].picker_group_order
+    )
     gemini_listed = shipped["gemini"]["current_models"]
     for group in ("gemini_paid", "gemini_free"):
         current = [

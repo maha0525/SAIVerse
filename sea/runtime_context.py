@@ -942,6 +942,7 @@ def _append_history(
     persist_anchor_advance: bool,
     pinned_anchor_id: Optional[str],
     pulse_type: Optional[str],
+    frozen_perception_blocks: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> bool:
     """送る列の履歴の部分 (時刻の目安 + 履歴の発言と知覚のまとめ) を ``messages`` の後ろへ足す。
 
@@ -1247,6 +1248,7 @@ def _append_history(
         recent = _merge_consumed_perceptions(
             runtime, persona, recent, anchor_id=history_anchor_id,
             model_key=model_key,
+            frozen_perception_blocks=frozen_perception_blocks,
         )
 
         # Enrich messages with attachment context
@@ -1319,7 +1321,7 @@ def _append_history(
         return False
 
 
-def prepare_context(runtime, persona: Any, building_id: str, user_input: Optional[str], requirements: Optional[Any] = None, pulse_id: Optional[str] = None, warnings: Optional[List[Dict[str, Any]]] = None, preview_only: bool = False, event_callback: Optional[Callable[[Dict[str, Any]], None]] = None, cancellation_token: Optional[Any] = None, pulse_type: Optional[str] = None, model_key: Optional[str] = None, context_meta: Optional[Dict[str, Any]] = None, persona_voiced: bool = False, persist_anchor_advance: bool = True, pinned_anchor_id: Optional[str] = None) -> List[Dict[str, Any]]:
+def prepare_context(runtime, persona: Any, building_id: str, user_input: Optional[str], requirements: Optional[Any] = None, pulse_id: Optional[str] = None, warnings: Optional[List[Dict[str, Any]]] = None, preview_only: bool = False, event_callback: Optional[Callable[[Dict[str, Any]], None]] = None, cancellation_token: Optional[Any] = None, pulse_type: Optional[str] = None, model_key: Optional[str] = None, context_meta: Optional[Dict[str, Any]] = None, persona_voiced: bool = False, persist_anchor_advance: bool = True, pinned_anchor_id: Optional[str] = None, frozen_perception_blocks: Optional[Sequence[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
     # model_key: この context を届ける Session (persona, model) の実行 model
     # (beat_execution_context.md §3.1 — head は (persona, model) に一つ)。
     # ExecutionContext が届いている呼び出し元 (work_session / sluice /
@@ -1426,6 +1428,7 @@ def prepare_context(runtime, persona: Any, building_id: str, user_input: Optiona
         pulse_id=pulse_id, preview_only=preview_only, model_key=model_key,
         context_meta=context_meta, persist_anchor_advance=persist_anchor_advance,
         pinned_anchor_id=pinned_anchor_id, pulse_type=pulse_type,
+        frozen_perception_blocks=frozen_perception_blocks,
     )
     history_elapsed = time.perf_counter() - history_started
     history_region = list(messages[history_start:])
@@ -2283,6 +2286,7 @@ def _merge_consumed_perceptions(
     *,
     anchor_id: Optional[str] = None,
     model_key: Optional[str] = None,
+    frozen_perception_blocks: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
     """提示履歴に未付記の消費バッチを時刻順マージする (W14, §10.3)。
 
@@ -2291,16 +2295,27 @@ def _merge_consumed_perceptions(
     だけで、規則そのものは持たない。``model_key`` はこの context を届ける
     Session の実行 model。組成は読み取り専用なので、プレビューの列と実際に
     送る列で呼び分けは要らない。
+
+    ``frozen_perception_blocks`` が None でなければ、DB を再照会せずに渡された
+    描画済みブロック列の deep copy を使う (空リスト ``[]`` は「知覚 0 件で凍結」を
+    意味し、ライブ照会にはフォールバックしない)。同一 Metabolism ラウンド内で
+    Chronicle が ``annexed_entry_id`` / 部屋状態置き直し・復元を書き込んだ直後に
+    走る Sluice が、直前ターンの warm prefix cache を保つために使う。
     """
-    blocks = list_presented_perception_blocks(
-        runtime, persona, recent, anchor_id=anchor_id, model_key=model_key,
-    )
+    if frozen_perception_blocks is not None:
+        blocks = copy.deepcopy(list(frozen_perception_blocks))
+    else:
+        blocks = list_presented_perception_blocks(
+            runtime, persona, recent, anchor_id=anchor_id, model_key=model_key,
+        )
     if not blocks:
         return recent
     merged = merge_perception_blocks(recent, blocks)
     LOGGER.debug(
         "[sea][prepare-context] merged %d perception batch block(s) "
-        "into history", len(blocks),
+        "into history%s",
+        len(blocks),
+        " (frozen)" if frozen_perception_blocks is not None else "",
     )
     return merged
 

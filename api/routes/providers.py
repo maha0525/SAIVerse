@@ -418,7 +418,7 @@ def _run_connection_test(
     start = time.monotonic()
 
     try:
-        if protocol == "openai_compat":
+        if protocol in ("openai_compat", "openai_responses"):
             url = f"{base_url}/models"
             headers: dict[str, str] = {}
             if api_key_env:
@@ -451,7 +451,7 @@ def _run_connection_test(
         models: list[str] = []
         try:
             data = resp.json()
-            if protocol == "openai_compat":
+            if protocol in ("openai_compat", "openai_responses"):
                 # OpenAI format: {"data": [{"id": "..."}, ...]}
                 models = [m["id"] for m in data.get("data", []) if isinstance(m, dict) and m.get("id")]
             elif protocol == "ollama_compat":

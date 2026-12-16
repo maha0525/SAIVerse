@@ -1,7 +1,7 @@
 {
   "model": "gemini-4-argon",
   "system_prompt": "",
-  "display_name": "Gemini 4 Argon(有料Tier)",
+  "display_name": "Gemini 4 Argon(有料Tier・廃止→Carbonへ移行)",
   "provider_ref": "gemini",
   "context_length": 1048576,
   "supports_images": true,

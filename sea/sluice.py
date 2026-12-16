@@ -34,7 +34,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Callable, Dict, FrozenSet, List, NamedTuple, Optional, Set, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 from llm_clients.base import usage_event_time
 
@@ -429,6 +429,7 @@ _ROLE_OTHER = "other"
 _ALL_ROLES: FrozenSet[str] = frozenset({_ROLE_SYSTEM, _ROLE_USER, _ROLE_OTHER})
 _NON_SYSTEM_ROLES: FrozenSet[str] = frozenset({_ROLE_USER, _ROLE_OTHER})
 _USER_ROLE_ONLY: FrozenSet[str] = frozenset({_ROLE_USER})
+_NON_USER_ROLES: FrozenSet[str] = _ALL_ROLES - _USER_ROLE_ONLY
 _NO_ROLES: FrozenSet[str] = frozenset()
 
 
@@ -509,6 +510,10 @@ def _media_rules(model: str) -> _MediaRules:
       それが環境変数より優先される。全役割の画像が枠を使う。埋め込むのは画像
       対応のモデルの user の画像だけで、それ以外 (枠の外・user 以外・画像非対応
       のモデル) は全役割で注記。
+    - ``openai_responses`` (OpenAIResponsesClient → openai_message_preparer.py):
+      上限と役割の扱いは ``openai_compat`` と同じ (factory が ``max_image_embeds``
+      および ``max_image_bytes`` を渡し、音声対応モデルは user 役割でネイティブ埋め込み、
+      非 user 役割は注記)。
     - ``openai_codex`` (OpenAICodexClient → openai_message_preparer.py): 上限は
       OPENAI (factory が ``max_image_embeds`` を渡さないので設定は効かない)。
       役割の扱いは openai_compat と同じ。
@@ -541,9 +546,11 @@ def _media_rules(model: str) -> _MediaRules:
     - それ以外の protocol は factory がクライアントを作れない (ValueError)。
       送られない組み合わせなので、ここでは openai_compat と同じ扱いにしておく。
 
-    音声・動画は、Gemini 以外のクライアントでは基底の
-    ``LLMClient._inject_unsupported_media_summaries`` が全役割で注記にする
-    (Gemini 以外は音声・動画に対応しない)。
+    音声・動画は、設定の ``supports_audio`` / ``supports_video`` が真の
+    ``gemini_native`` (全非 system 役割で埋め込み) と ``openai_compat`` /
+    ``openai_responses`` (user 役割で埋め込み、非 user 役割は注記) がネイティブ送信する。それ以外の
+    クライアントと非対応モデルでは基底の
+    ``LLMClient._inject_unsupported_media_summaries`` が全役割で注記にする。
     """
     from llm_clients.factory import _resolve_protocol, _supports_images
     from llm_clients.utils import parse_attachment_limit
@@ -622,23 +629,31 @@ def _media_rules(model: str) -> _MediaRules:
     return _MediaRules(
         image_limit=(
             configured
-            if protocol in ("openai_compat", "nvidia_nim")
+            if protocol in ("openai_compat", "openai_responses", "nvidia_nim")
             and isinstance(configured, int) and configured > 0
             else parse_attachment_limit("OPENAI")
         ),
         image_limit_roles=_ALL_ROLES,
         image_embed_roles=_USER_ROLE_ONLY if supports_images else _NO_ROLES,
         image_note_roles=_ALL_ROLES,
-        audio_note_roles=_ALL_ROLES,
-        video_note_roles=_ALL_ROLES,
+        audio_note_roles=(
+            _NON_USER_ROLES
+            if protocol in ("openai_compat", "openai_responses") and bool(config.get("supports_audio"))
+            else _ALL_ROLES
+        ),
+        video_note_roles=(
+            _NON_USER_ROLES
+            if protocol in ("openai_compat", "openai_responses") and bool(config.get("supports_video"))
+            else _ALL_ROLES
+        ),
         byte_provider="OPENAI",
-        # factory: openai_compat は設定の正の値、無ければ画像対応なら 5MB。
+        # factory: openai_compat / openai_responses は設定の正の値、無ければ画像対応なら 5MB。
         # nvidia_nim は設定の正の値だけ。openai_codex は factory が渡さず、
         # クライアントが 5MB を使う。
         max_image_bytes=(
             positive_bytes if protocol == "nvidia_nim"
             else positive_bytes
-            if positive_bytes is not None and protocol == "openai_compat"
+            if positive_bytes is not None and protocol in ("openai_compat", "openai_responses")
             else 5 * 1024 * 1024
         ),
     )
@@ -747,8 +762,8 @@ def _estimate_input_tokens(
       tool と tool_calls のメッセージ) は、クライアントが注記に
       置き換えるなら注記 1 件 (:func:`_media_note_tokens`) で数え、送らないなら
       数えない。
-    - 音声・動画: 注記に置き換えるクライアントでは 1 件ごとに注記で数える。
-      埋め込むクライアント (Gemini で設定が対応のとき) の音声・動画の量は数えない。
+    - 音声・動画: 注記に置き換えるクライアント・役割では 1 件ごとに注記で数える。
+      埋め込むクライアント (設定が対応の Gemini / OpenAI 互換の user) の音声・動画の量は数えない。
     - ``content`` の部品の列にすでに入っている画像部品: 全部数える。これは
       組み立て済みの部品で、OpenAI 互換のクライアントは上限にも画像対応の設定
       にも関係なくそのまま送る (openai_message_preparer.py は ``metadata`` に
@@ -3031,6 +3046,7 @@ def _call_sluice_llm(
     span_new_count: Optional[int],
     window_anchor_id: Optional[str] = None,
     model_key: Optional[str] = None,
+    frozen_perception_blocks: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """LLM 呼び出しフェーズ (context 組み → generate → usage → 検証)。
 
@@ -3081,12 +3097,16 @@ def _call_sluice_llm(
     # (実行中の前進はむしろ prefix を変えてキャッシュを壊していた)。
     # context_meta: 今回の prefix の anchor を call-local で受け取る (§3.2)。
     context_meta: Dict[str, Any] = {}
+    extra_prepare_kwargs: Dict[str, Any] = {}
+    if frozen_perception_blocks is not None:
+        extra_prepare_kwargs["frozen_perception_blocks"] = frozen_perception_blocks
     context_messages = list(runtime._prepare_context(
         persona, building_id, None, model_key=execution_context.model_key,
         context_meta=context_meta,
         # コア記憶・手帳の記憶抽出はメインラインへの一手 = ペルソナ本人の判断として残る。
         persona_voiced=True,
         pinned_anchor_id=window_anchor_id,
+        **extra_prepare_kwargs,
     ) or [])
     # 見た集合の一次情報 (Codex 第四巡 修正 1): _prepare_context が**実際に
     # プロンプトへ組み込んだ**履歴メッセージの ID 列を out-param で受け取る。
@@ -3238,6 +3258,7 @@ def run_sluice(
     finalize: bool = True,
     window_anchor_id: Optional[str] = None,
     model_key: Optional[str] = None,
+    frozen_perception_blocks: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Sluice (記憶抽出) 本体。押し出し直前のメインライン prefix に 1 手足して抽出を判断させる。
 
@@ -3276,6 +3297,12 @@ def run_sluice(
         model_key: 呼び出し元 (run_metabolism) が窓を撮った model。プロンプト
             組成 (head / 圧縮 / prefix) と LLM 呼び出しをこの model の
             Session に揃える。None は互換経路で standard tier を解決する。
+        frozen_perception_blocks: 呼び出し元 (run_metabolism) が Chronicle 生成前に
+            取得・凍結した描画済み知覚ブロック列。渡されると Sluice のプロンプト
+            組成は DB の ``perception_batches`` を再照会せずこの凍結列を使う
+            (Chronicle の付記刻印 ``annexed_entry_id`` や部屋状態の置き直し・復元で
+            直前ターンの warm prefix cache が割れるのを防ぐ)。空リスト ``[]`` は
+            「知覚 0 件で凍結」、``None`` は互換経路・取得失敗時のライブ照会。
 
     Returns:
         {"ops_applied": int, "ops_failed": int,
@@ -3449,6 +3476,7 @@ def run_sluice(
                 lifecycle, persona, building_id, span_end_full,
                 span_new_count, window_anchor_id=window_anchor_id,
                 model_key=model_key,
+                frozen_perception_blocks=frozen_perception_blocks,
             )
         except Exception as exc:
             # LLM 失敗・出力不適合 = 適用前の検証棄却 (副作用ゼロ) → failed。

@@ -69,9 +69,9 @@ SAIVerse の `generate_image` ツールで Nano Banana 系を選ぶと、次の�
 - `nano_banana_3` / `nano_banana_2_1` / `nano_banana_2` では、ツール側の品質が `low` なら 1K、`medium` なら 2K、`high` 以上なら 4K で生成します。
 - 画像生成には有料版のキー（`GEMINI_API_KEY`）が必要です。
 
-### 反射判断（Gemini Decisions）の料金（2026年11月時点、[公式の料金ページ](https://aistudio.google.com/docs/pricing)で確認）
+### 反射判断（Gemini Decisions）の料金（2026年12月時点、[公式の料金ページ](https://ai.google.dev/gemini-api/docs/pricing)で確認）
 
-反射判断用の Gemini Decision 1（`gemini-decision-1`）は、入力 100 万トークンあたり $0.10 です（文字・画像などの種類を問わず同じ値段）。答えは出力トークンを使わないので、出力の料金はかかりません。コンテキストキャッシュと Batch API は使えません。
+反射判断用の Gemini Decision 2（`gemini-decision-2`）および Gemini Decision 1（`gemini-decision-1`）は、いずれも入力 100 万トークンあたり $0.10 です（文字・画像などの種類を問わず同じ値段）。答えは出力トークンを使わないので、出力の料金はかかりません。コンテキストキャッシュと Batch API は使えません。
 
 ### 特徴
 - **従量課金制**: 使った分だけ支払います（前払いの場合は、先に買ったクレジットから引かれます）。
@@ -94,7 +94,7 @@ SAIVerse のモデル選択では、名前に「(有料Tier)」が付いてい�
 
 ### 反射判断に使うモデル
 
-- **Gemini Decision 1(有料Tier)**: Gemini の Decisions API（`gemini-decision-1`）で答える反射判断用のモデルです。会話には使えず、グローバル設定の「モデルロール」の「反射判断」か、ペルソナ設定の「反射判断モデル（任意）」に選んで使います。添付した画像も判断に使います（画像の分も入力トークンとして課金されます）。料金は上の「反射判断（Gemini Decisions）の料金」のとおりです。
+- **Gemini Decision 2(有料Tier)** / **Gemini Decision 1(有料Tier)**: Gemini の Decisions API（`gemini-decision-2` / `gemini-decision-1`）で答える反射判断用のモデルです。会話には使えず、グローバル設定の「モデルロール」の「反射判断」か、ペルソナ設定の「反射判断モデル（任意）」に選んで使います。添付した画像も判断に使います（画像の分も入力トークンとして課金されます）。料金は上の「反射判断（Gemini Decisions）の料金」のとおりです。Gemini Decision 2 は 2026年12月15日リリースの最新世代です。
 
 ## 5. レート制限（有料版）
 

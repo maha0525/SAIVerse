@@ -37,15 +37,26 @@ def test_hyphen_shorthand_unwraps_the_complete_args_object(verb):
 
 @pytest.mark.parametrize("text", [
     "/spell",
+    "/ spell",
+    "`/spell`",
     f"/spell name='{NAME}'",
-    f'/spell name="{NAME}" args={{}}',
+    f"/ spell name='{NAME}'",
+    f"`/spell name='{NAME}'`",
     f"/spell name={NAME} args={{}}",
-    f"  /spell name='{NAME}' args={{}}",
+    f"/spell name='{NAME}\" args={{}}",
     f"/spell {NAME} args={{bad",
+    f"/ spell {NAME} args={{}}",
+    f"/ spell name='{NAME}' args={{bad",
+    f"`/spell name='{NAME}' args={{bad}}`",
+    f"`/spell name='{NAME}' args={{}}",
+    f"`/spell name='{NAME}' args={{}}``",
+    f"``/spell name='{NAME}' args={{}}`",
     f"/spell {NAME} intent='unterminated",
     f"/spell {NAME} ignored intent='wave'",
     f"/spell {NAME} intent='wave' ignored",
     f"/quick_spell name='{NAME}'",
+    f"/ quick_spell name='{NAME}'",
+    f"`/quick_spell name='{NAME}'`",
     f"/spell(name='{NAME}')",
     "/quick_spell()",
 ])
@@ -56,13 +67,147 @@ def test_each_unreadable_invocation_has_one_failure(text):
     assert text[malformed[0][2].start():malformed[0][2].end()] == text
 
 
+@pytest.mark.parametrize("text,expected_quick", [
+    (f"/ spell name='{NAME}' args={{'intent': 'friendly_wave'}}", False),
+    (f"  /spell name='{NAME}' args={{'intent': 'friendly_wave'}}", False),
+    (f"  / spell name=\"{NAME}\" args={{'intent': 'friendly_wave'}}", False),
+    (f'`/spell name="{NAME}" args={{"intent": "friendly_wave"}}`', False),
+    (f"  ` / spell name='{NAME}' args={{'intent': 'friendly_wave'}}`  ", False),
+    (f"``/spell name='{NAME}' args={{'intent': 'friendly_wave'}}``", False),
+    (f"/ quick_spell name='{NAME}' args={{'intent': 'friendly_wave'}}", True),
+    (f"`/quick_spell name=\"{NAME}\" args={{'intent': 'friendly_wave'}}`", True),
+])
+def test_bounded_surface_noise_is_parsed_and_normalized(text, expected_quick):
+    malformed = []
+    parsed = runtime_llm._parse_spell_lines(text, malformed_out=malformed)
+    assert malformed == []
+    assert len(parsed) == 1
+    assert parsed[0].name == NAME
+    assert parsed[0].args == {"intent": "friendly_wave"}
+    assert parsed[0].quick is expected_quick
+    verb = "/quick_spell" if expected_quick else "/spell"
+    assert parsed[0].norm == f"{verb} name='{NAME}' args={{\"intent\": \"friendly_wave\"}}"
+
+
+def test_backtick_wrapped_multiline_args_with_inner_backticks():
+    text = (
+        "始めるよ。\n"
+        f'`/spell name="{NAME}" args={{"code": "`x`", "intent": "1行目\n2行目"}}`\n'
+        "終わったよ。"
+    )
+    malformed = []
+    parsed = runtime_llm._parse_spell_lines(text, malformed_out=malformed)
+    assert malformed == []
+    assert len(parsed) == 1
+    assert parsed[0].args == {"code": "`x`", "intent": "1行目\n2行目"}
+    assert text[:parsed[0].m.start()].rstrip() == "始めるよ。"
+    assert text[parsed[0].m.end():].strip() == "終わったよ。"
+
+
 @pytest.mark.parametrize("text", [
-    "普通の発言です。", "/spelling is an ordinary word", "説明中の /spell はコマンドではない",
+    "普通の発言です。",
+    "/spelling is an ordinary word",
+    "説明中の /spell はコマンドではない",
+    "説明中の / spell はコマンドではない",
+    "`/spell` コマンドで実行できます",
+    "`/spell` と `/quick_spell`",
+    f"`/spell name='{NAME}'` は `args={{}}`",
+    f"`/spell name='{NAME}' args=bad` と `good`",
+    f"`/spell name='{NAME}' args={{}}` はこう使います",
+    f"`/spell name='{NAME}' args={{...}}` みたいに書いてね",
+    f"`/spell name='{NAME}' args={{...` と書き始めます。",
+    f"`/spell name='{NAME}' args=foo` の例",
+    f"`/spell name='{NAME}' args={{\"intent\": \"1行目\n2行目\"}}` と書きます",
+    f"`/spell name='{NAME}' args={{}}` と `/spell name='{NAME}' args={{}}`",
 ])
 def test_ordinary_speech_is_not_an_invocation(text):
     malformed = []
     assert runtime_llm._parse_spell_lines(text, malformed_out=malformed) == []
     assert malformed == []
+
+
+def test_space_after_slash_executes_and_persists_canonical_form():
+    # 実機事故再現: DeepSeek 系が `/ spell name=...` を出し、続けて本文まで発話する形
+    raw = (
+        f"/ spell name='{NAME}' args={{'intent': 'friendly_wave'}}\n\n"
+        "うわあああ〜！！白米です〜！！"
+    )
+    result, runtime, client, calls, messages, state = _loop(raw, ["受け取ったよ"])
+    assert result.loop_count == 1
+    assert calls == [(NAME, {"intent": "friendly_wave"})]
+    assert not any("[Spell Error:" in m.get("content", "") for m in messages)
+    canonical_line = f"/spell name='{NAME}' args={{\"intent\": \"friendly_wave\"}}"
+    assert any(canonical_line in text for text in runtime.stored)
+    assert not any("/ spell " in text for text in runtime.stored)
+    assert any("うわあああ〜！！白米です〜！！" in text for text in runtime.stored)
+    assert any(
+        m.get("role") == "assistant" and canonical_line in m.get("content", "")
+        for m in messages
+    )
+
+
+def test_malformed_space_after_slash_quick_spell_keeps_quick_verb_in_hint():
+    malformed = []
+    text = f"/ quick_spell name='{NAME}'"
+    runtime_llm._parse_spell_lines(text, malformed_out=malformed)
+    assert len(malformed) == 1
+    assert malformed[0][0] == NAME
+    err = runtime_llm._build_malformed_spell_error(malformed[0][0], text)
+    assert f"/quick_spell name='{NAME}' args={{}}" in err
+
+
+def test_unclosed_backtick_reports_syntax_error_not_args_error():
+    bad = f"`/quick_spell name='{NAME}' args={{}}"
+    result, runtime, client, calls, messages, state = _loop(bad, [GOOD, "訂正したよ"])
+    assert calls == [(NAME, {"intent": "friendly_wave"})]
+    err_msg = client.calls[0][-1]["content"]
+    assert "スペル行の書式を読み取れなかった" in err_msg
+    assert f"/quick_spell name='{NAME}' args={{}}" in err_msg
+    assert "JSON として読み取れなかった" not in err_msg
+
+
+def test_final_answer_preempt_guards_surface_noise_but_allows_citations():
+    assert runtime_llm._final_answer_ready_to_preempt("/ ") is False
+    assert runtime_llm._final_answer_ready_to_preempt("/ sp") is False
+    assert runtime_llm._final_answer_ready_to_preempt("`") is False
+    assert runtime_llm._final_answer_ready_to_preempt("`/sp") is False
+    assert runtime_llm._final_answer_ready_to_preempt(f"/ spell name='{NAME}' args={{}}") is False
+    assert runtime_llm._final_answer_ready_to_preempt(f'`/spell name="{NAME}" args={{}}`') is False
+    assert runtime_llm._final_answer_ready_to_preempt(
+        f'`/spell name="{NAME}" args={{"code": "`a`", "intent": "1行目'
+    ) is False
+    assert runtime_llm._final_answer_ready_to_preempt("`/spell` コマンドで実行できます") is True
+    assert runtime_llm._final_answer_ready_to_preempt("`/spell` と `/quick_spell`") is True
+    assert runtime_llm._final_answer_ready_to_preempt(
+        f"`/spell name='{NAME}' args={{}}` と `/spell name='{NAME}' args={{}}`"
+    ) is True
+    assert runtime_llm._final_answer_ready_to_preempt(
+        f"`/spell name='{NAME}' args={{}}` はこう使います"
+    ) is True
+
+
+def test_surface_noise_normalization_emits_info_log_only_when_noisy(caplog):
+    import logging
+
+    with caplog.at_level(logging.INFO, logger=runtime_llm.LOGGER.name):
+        # 完全な正規形ではノイズ扱いログを出さない
+        caplog.clear()
+        runtime_llm._parse_spell_lines(GOOD)
+        assert "Normalized surface noise" not in caplog.text
+
+        # `/ spell` のような表層ノイズは head のみ INFO 記録し、args 値は漏らさない
+        caplog.clear()
+        runtime_llm._parse_spell_lines(
+            f"/ spell name='{NAME}' args={{\"secret\": \"DO_NOT_LOG\"}}"
+        )
+        assert "Normalized surface noise" in caplog.text
+        assert f"/ spell name='{NAME}' args=" in caplog.text
+        assert "DO_NOT_LOG" not in caplog.text
+
+        # quiet=True (表示系の再パース等) ではログを出さない
+        caplog.clear()
+        runtime_llm._parse_spell_lines(f"/ spell name='{NAME}' args={{}}", quiet=True)
+        assert "Normalized surface noise" not in caplog.text
 
 
 def test_malformed_unquoted_name_keeps_the_intended_name_in_the_hint():

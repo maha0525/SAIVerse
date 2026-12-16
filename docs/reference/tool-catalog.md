@@ -90,7 +90,7 @@ SAIVerse に登録されている全ツールの一覧（自動生成）。概�
 | `body_set_motion_style` | 自分の仮想身体の普段の歩き方・走り方、または待機中の佇まいを英語で永続設定する。指示はARDYへ直接渡され、翻訳されない。指定した原文は自分専用のMotionStyleProfileへ保存され、次回以降の身体行動にも使われる。他のペル… | `locomotion_instruction`: string, `idle_instruction`: string | 自分の身体表現を設定する |
 | `body_stop` | 仮想身体で進行中の行動を直ちに停止する。 移動やジェスチャーを続けるべきでなくなった時に使う。 | `reason*`: string | 身体行動を止める |
 | `body_status` | Stack-chan の身体の状態をまとめて確認する。 デバイス情報 (バッテリー・音量・画面輝度・ネットワーク等)、 首の角度 (yaw / pitch)、 頭部のタッチ状態を一度に取得して返す。 | (なし) | 身体の状態を確認 |
-| `clear_leds` | 台座の 12 個の RGB LED を全消灯する。 | (なし) | LED 消灯 |
+| `clear_leds` | 台座の装飾用 RGB LED (計 8 個) を全消灯する。 正面手前 4 個のシステム状態通知用 LED には影響しない。 | (なし) | LED 消灯 |
 | `get_env3_air_pressure` | あなたの身体 (Stack-chan) に接続された M5Stack ENV III Unit から、 現在いる場所の気圧 (hPa) を取得する。 海面補正気圧は 1013.25 hPa が 標準。 天気の変化 (低気圧接近など) … | (なし) | 気圧を測る |
 | `get_env3_temperature_humidity` | あなたの身体 (Stack-chan) に接続された M5Stack ENV III Unit から、 現在いる場所の温度と湿度を取得する。 取得値はその瞬間の周囲環境の 実測。 「暑いね」「乾いてるね」 等の体感表現の根拠としても使える。 | (なし) | 温度・湿度を測る |
 | `get_sonic_distance` | あなたの身体 (Stack-chan) に接続された M5Stack 超音波測距ユニット (RCWL-9620) で、 正面にある物体までの距離 (cm) を測る。 指向角 およそ 60°、 測定可能なのは約 2〜450 cm。 「近… | (なし) | 距離を測る |
@@ -99,11 +99,11 @@ SAIVerse に登録されている全ツールの一覧（自動生成）。概�
 | `see` | あなたの目で目の前の光景を見る。 視覚で何かを確認したいときに呼ぶ。 戻り値には実際に見えた景色が画像として添付される。 問いを添えると注目したい点をメモとして残せる (任意)。 | `question`: string | 見る |
 | `servo8_set_angle` | あなたの身体 (Stack-chan) に接続された M5Stack 8Servos Unit の指定 チャンネル (0〜7) の 180° サーボを指定角度 (0〜180度) に動かす。 腕・首など向きを決めるサーボ用。 どのチャン… | `channel*`: integer, `angle*`: integer | サーボの角度を設定 |
 | `servo8_set_speed` | あなたの身体 (Stack-chan) に接続された M5Stack 8Servos Unit の指定 チャンネル (0〜7) の 360° 連続回転サーボ (車輪など) の回転速度を 設定する。 speed は -100〜100 で… | `channel*`: integer, `speed*`: integer | サーボの回転速度を設定 |
-| `set_all_leds` | 台座の 12 個の RGB LED を全部同じ色にする。 | `r*`: integer, `g*`: integer, `b*`: integer | 全 LED を変える |
+| `set_all_leds` | 台座の装飾用 RGB LED (計 8 個) を全部同じ色にする。 正面手前 4 個のシステム状態通知用 LED には影響しない。 | `r*`: integer, `g*`: integer, `b*`: integer | 全 LED を変える |
 | `set_avatar` | あなたの身体 (Stack-chan) の LCD に表示する表情を切り替える。 これは単なるラベルではなく、 実際に画面に見える顔が変わる。 'off' を渡すと表情を隠して下の設定画面 (WiFi 設定等) を出す。 | `face*`: string | 表情を変える |
 | `set_brightness` | あなたの身体 (Stack-chan) の画面の明るさを 0 (暗) 〜 100 (明) で設定する。 | `brightness*`: integer | 画面輝度 |
-| `set_led` | あなたの身体 (Stack-chan) の台座 RGB LED を 1 個指定して色を 変える。 LED は 2 行 6 列の計 12 個 (index 0..11)。 | `index*`: integer, `r*`: integer, `g*`: integer, `b*`: integer | LED を変える |
-| `set_leds` | 複数の RGB LED をまとめて設定する。 colors は [r,g,b] の三つ組の 配列で、 index 0 から順に対応する (最大 12 個)。 アニメーションや パターン表示向け。 | `colors*`: array | 複数 LED を変える |
+| `set_led` | あなたの身体 (Stack-chan) の台座にある装飾用 RGB LED を 1 個指定して色を変える。 装飾用 LED は左右 4 個ずつの計 8 個 (index 0..7: 0..3 が左、4..7 が右)。 正面手前の左右 … | `index*`: integer, `r*`: integer, `g*`: integer, `b*`: integer | LED を変える |
+| `set_leds` | 複数の装飾用 RGB LED をまとめて設定する。 colors は [r,g,b] の三つ組の 配列で、 装飾用 index 0 から順に対応する (最大 8 個)。 正面手前 4 個のシステム状態通知用 LED には影響しない。 | `colors*`: array | 複数 LED を変える |
 | `set_mouth` | あなたの身体 (Stack-chan) の口の形をリップシンク用に設定する。 次の set_avatar / set_mouth 呼び出しまで、 もしくは自動まばたきが 素の顔に戻すまで保持される。 | `mouth*`: string | 口形状を設定 |
 | `set_mouth_sequence` | 口パクのシーケンスをまとめて再生する。 各ステップは shape を duration_ms ミリ秒保持してから次へ進む。 device 側でキューを 歩進するので、 set_mouth を連発するより滑らか。 呼ぶと即座に 返り、 … | `steps*`: array | 口パクシーケンス |
 | `set_volume` | あなたの身体 (Stack-chan) のスピーカー音量を 0 (無音) 〜 100 (最大) で設定する。 発話が大きすぎ / 小さすぎるときに自分で調整できる。 | `volume*`: integer | 音量設定 |

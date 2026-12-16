@@ -1683,4 +1683,29 @@ HANDLERS: List[UpgradeHandler] = [
         run=_no_op_ai_upgrade,
         description="Empty release edge 0.3.38 -> 0.3.39 (no world-data changes in the chain).",
     ),
+    # ---- v0.3.40 ----
+    # 同梱 Node.js 24.24.0 更新、orjson 脆弱性対応 (langgraph 系統の meteorjson 移行と退避掃除)、
+    # npm semver 7.8.6 更新、Meta Muse ネイティブ音声・動画入力と MP3 正規化統一、
+    # Phase 分け応答の 3 段階 UI・同 Pulse 連結・TTS 打ち切り切り替え、
+    # OpenAI Responses API 正規プロバイダ・GPT-6.3 Astra (API/Codex)・ネイティブ動画理解・明示的プロンプトキャッシュ、
+    # Markdown の building/persona 画像 URI 描画、Sluice 知覚ブロック凍結、
+    # SearXNG 通常インストール化 (installer_revision=3)、OpenRouter 最新 8 モデル + Gemini Decision 2 追加、
+    # スペル表層ノイズ 4 種の正規化保存、AdminService 経由新規作成時の manager_ref 修正。
+    # DB スキーマ変更は無く、世界のデータを書き換える処理も無いため、このバージョンのエッジは空。
+    UpgradeHandler(
+        name="city_noop_v0_3_40",
+        scope="city",
+        from_version="0.3.39",
+        to_version="0.3.40",
+        run=_no_op_city_upgrade,
+        description="Empty release edge 0.3.39 -> 0.3.40 (no schema or world-data changes).",
+    ),
+    UpgradeHandler(
+        name="ai_noop_v0_3_40",
+        scope="ai",
+        from_version="0.3.39",
+        to_version="0.3.40",
+        run=_no_op_ai_upgrade,
+        description="Empty release edge 0.3.39 -> 0.3.40 (no schema or world-data changes).",
+    ),
 ]

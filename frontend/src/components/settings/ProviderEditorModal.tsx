@@ -257,7 +257,7 @@ export default function ProviderEditorModal({ isOpen, mode, providerId, onClose,
                                     onChange={e => setBaseUrl(e.target.value)}
                                     placeholder={uiText("components.settings.ProviderEditorModal.text018")}
                                 />
-                                {protocol === 'openai_compat' && (
+                                {(protocol === 'openai_compat' || protocol === 'openai_responses') && (
                                     <span data-i18n="components.settings.ProviderEditorModal.text019" className={styles.hint}>{uiText("components.settings.ProviderEditorModal.text019")}</span>
                                 )}
                                 {protocol === 'ollama_compat' && (

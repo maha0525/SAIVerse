@@ -46,6 +46,8 @@ API_KEY = "test-key-not-real"
 GEMINI_HOST = "generativelanguage.googleapis.com"
 GEMINI_PAID = "gemini-decision-1-paid"
 GEMINI_FREE = "gemini-decision-1"
+GEMINI_2_PAID = "gemini-decision-2-paid"
+GEMINI_2_FREE = "gemini-decision-2"
 GEMINI_URL = f"https://{GEMINI_HOST}/v1beta/decisions"
 
 _CANONICAL_DIALECT = {
@@ -178,7 +180,9 @@ def _shipped_configs(*provider_ids, model_keys=()):
 @pytest.fixture
 def shipped_gemini(monkeypatch, mock_provider_network):
     providers, configs = _shipped_configs(
-        "gemini_decisions", "gemini_decisions_free", model_keys=(GEMINI_PAID, GEMINI_FREE),
+        "gemini_decisions",
+        "gemini_decisions_free",
+        model_keys=(GEMINI_PAID, GEMINI_FREE, GEMINI_2_PAID, GEMINI_2_FREE),
     )
     _set_providers(monkeypatch, providers)
     _set_configs(monkeypatch, configs)
@@ -191,11 +195,17 @@ def shipped_gemini(monkeypatch, mock_provider_network):
 def test_the_shipped_gemini_models_resolve_and_pass_the_credential_check(shipped_gemini):
     from saiverse.provider_security import validate_model_config_connection
 
-    for key, env in ((GEMINI_PAID, "GEMINI_API_KEY"), (GEMINI_FREE, "GEMINI_FREE_API_KEY")):
+    cases = (
+        (GEMINI_PAID, "GEMINI_API_KEY", "gemini-decision-1"),
+        (GEMINI_FREE, "GEMINI_FREE_API_KEY", "gemini-decision-1"),
+        (GEMINI_2_PAID, "GEMINI_API_KEY", "gemini-decision-2"),
+        (GEMINI_2_FREE, "GEMINI_FREE_API_KEY", "gemini-decision-2"),
+    )
+    for key, env, expected_api_model in cases:
         validate_model_config_connection(key, shipped_gemini[key])  # must not raise
         backend = resolve_backend(key, required_type="noul")
         assert backend.url == GEMINI_URL
-        assert backend.api_model == "gemini-decision-1"
+        assert backend.api_model == expected_api_model
         assert backend.api_key_env == env
         assert backend.request_shape == reflex_judgment.REQUEST_SHAPE_GEMINI_DECISIONS
         assert backend.auth_header == "x-goog-api-key"
@@ -206,7 +216,13 @@ def test_the_shipped_gemini_models_resolve_and_pass_the_credential_check(shipped
             "input_tokens": "total_input_tokens", "output_tokens": "total_output_tokens",
         }
         assert is_available(model_key=key, required_type="noul") is True
-    assert shipped_gemini[GEMINI_FREE].get("api_key_env_alternates") is None
+    for free_key in (GEMINI_FREE, GEMINI_2_FREE):
+        assert shipped_gemini[free_key].get("api_key_env_alternates") is None
+        assert "pricing" not in shipped_gemini[free_key]
+    for paid_key in (GEMINI_PAID, GEMINI_2_PAID):
+        assert shipped_gemini[paid_key]["pricing"]["input_per_1m_tokens"] == 0.1
+        assert shipped_gemini[paid_key]["pricing"]["output_per_1m_tokens"] == 0.0
+        assert shipped_gemini[paid_key]["context_length"] == 262144
 
 
 def test_gemini_usage_fields_default_by_shape_when_not_declared(shipped_gemini, monkeypatch):
@@ -243,19 +259,22 @@ def test_the_gemini_models_are_kept_out_of_the_conversation_pickers(shipped_gemi
 
     assert model_defaults.is_reflex_only_model(GEMINI_PAID) is True
     assert model_defaults.is_reflex_only_model(GEMINI_FREE) is True
+    assert model_defaults.is_reflex_only_model(GEMINI_2_PAID) is True
+    assert model_defaults.is_reflex_only_model(GEMINI_2_FREE) is True
 
 
 def test_the_free_gemini_model_never_falls_back_to_the_paid_key(shipped_gemini, monkeypatch):
     """無料のキーが無ければ、有料のキーがあってもキーの欠落として「使えなかった」。"""
     monkeypatch.delenv("GEMINI_FREE_API_KEY")
-    captured = {}
-    assert is_available(model_key=GEMINI_FREE, required_type="noul") is False
-    with pytest.raises(ReflexJudgmentUnavailable, match="GEMINI_FREE_API_KEY"):
-        evaluate(
-            STATE, NOUL_QUESTIONS, timeout=2.0, backend=resolve_backend(GEMINI_FREE),
-            transport=_capture(captured, {}),
-        )
-    assert "count" not in captured  # 何も送っていない
+    for free_key in (GEMINI_FREE, GEMINI_2_FREE):
+        captured = {}
+        assert is_available(model_key=free_key, required_type="noul") is False
+        with pytest.raises(ReflexJudgmentUnavailable, match="GEMINI_FREE_API_KEY"):
+            evaluate(
+                STATE, NOUL_QUESTIONS, timeout=2.0, backend=resolve_backend(free_key),
+                transport=_capture(captured, {}),
+            )
+        assert "count" not in captured  # 何も送っていない
 
 
 MIXED = {

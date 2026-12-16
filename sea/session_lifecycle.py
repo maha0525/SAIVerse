@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import hashlib
 import logging
 import os
@@ -1206,6 +1207,7 @@ class SessionLifecycle:
 
         - Models with metabolism_token_threshold: effectively infinite (token-based trigger only)
         - Anthropic (explicit cache): per-persona TTL override or global manager.state.cache_ttl (300s or 3600s)
+        - OpenAI Responses explicit cache (openai_explicit): 1800s (matches OpenAI's 30m minimum TTL)
         - Others (implicit/no cache): 1200s (20 min)
         """
         try:
@@ -1217,6 +1219,8 @@ class SessionLifecycle:
             if cache_type == "explicit":
                 current_ttl = self.runtime._resolve_cache_ttl_str(persona_id)
                 return 300 if current_ttl == "5m" else 3600
+            if cache_type == "openai_explicit":
+                return 1800
         except Exception:
             LOGGER.warning("Failed to resolve cache TTL for model %s", model_key, exc_info=True)
         return 1200  # 20 minutes default
@@ -5370,11 +5374,39 @@ class SessionLifecycle:
         # 覆うあらすじが確定すると、その期間のブロックには付記フラグが付いて提示から
         # 除外される (reduce_presentation) ので、削減見込みには数える。下見 (context-status の fold_ready) も
         # 同じ構成で渡すこと (下見と本走行が別の答えを出すリグレッションの再発防止)。
-        plan = plan_eviction(
-            self.presented_with_perceptions(
+        # Chronicle 生成 (step 2) は対象期間の知覚バッチに付記印 (annexed_entry_id) を打ち、
+        # 同一トランザクションで部屋状態の置き直し (reseat_current_room) や差分土台の復元
+        # (restore_room_state_bases) も走らせる。そのまま step 2.8 の Sluice が DB を
+        # 読み直すと、先頭知覚ブロックの脱落・history_time_anchor のズレ・部屋全文の差し替えで
+        # 直前ターンの warm prefix cache が割れる。plan_eviction 用の読み込みと同じ時点で
+        # 描画済み知覚ブロックを deep copy で凍結し、window.anchor_id とセットで Sluice へ渡す
+        # (空リスト [] = 「正常に 0 件」はそのまま凍結、取得失敗時だけ None で fail-open)。
+        frozen_perception_blocks: Optional[List[Dict[str, Any]]]
+        try:
+            pre_chronicle_blocks = self.perception_blocks_for(
                 persona, current_messages, window.anchor_id,
-                model_key=model_key,
-            ),
+                raise_on_error=True, model_key=model_key,
+            )
+            frozen_perception_blocks = copy.deepcopy(pre_chronicle_blocks)
+        except Exception:
+            LOGGER.warning(
+                "[metabolism] perception block lookup failed; counting the "
+                "window without perceptions (persona=%s)",
+                persona_id, exc_info=True,
+            )
+            pre_chronicle_blocks = []
+            frozen_perception_blocks = None
+
+        if pre_chronicle_blocks:
+            from sea.runtime_context import merge_perception_blocks
+            presented_for_plan = merge_perception_blocks(
+                list(current_messages), pre_chronicle_blocks,
+            )
+        else:
+            presented_for_plan = list(current_messages)
+
+        plan = plan_eviction(
+            presented_for_plan,
             set(), watermarks, target_chars=band_budget,
             close_undersized_tail=close_undersized_tail,
         )
@@ -5553,6 +5585,7 @@ class SessionLifecycle:
                     event_callback, finalize=False,
                     window_anchor_id=window.anchor_id,
                     model_key=model_key,
+                    frozen_perception_blocks=frozen_perception_blocks,
                 )
                 sluice_seen_ids = (sluice_summary or {}).get("seen_ids")
                 sluice_seen_end = (sluice_summary or {}).get("seen_span_end")

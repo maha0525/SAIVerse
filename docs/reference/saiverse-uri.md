@@ -23,7 +23,8 @@ saiverse://{global_scheme}/{path}?{params}               # グローバル (下�
 | `document` | `saiverse://document/{filename}` | ドキュメントファイルの本文 |
 | `item` | `saiverse://item/{item_ref}` | アイテム情報（`item_ref` = 安定 short_id。短縮参照 `item:N` の N。UUID も裏方フォールバックで受理） |
 | `item` | `saiverse://item/{item_ref}/content?lines=10-50` | アイテム本文（`picture` は画像 URL、`document` は本文。`lines` で行範囲） |
-| `persona` | `saiverse://persona/{id}/image` / `saiverse://persona/self/image` | ペルソナのアバター等のリソースパス |
+| `persona` | `saiverse://persona/{id}/image` / `saiverse://persona/self/image` | ペルソナの外見画像（`UriResolver` / `resolve_extended_media_uri` は `APPEARANCE_IMAGE_PATH` のみ解決。UI のインライン画像表示は `GET /api/info/persona/{id}/image` 経由で未設定時のみアバターへフォールバック） |
+| `building` | `saiverse://building/{id}/image` / `saiverse://building/current/image` | Building の内装画像（`resolve_extended_media_uri` で解決。UI のインライン画像表示は `GET /api/info/building/{id}/image` 経由。`UriResolver` には未登録） |
 | `building` | `saiverse://building/{id}/items` | Building 内アイテム一覧 |
 | `building` | `saiverse://building/{id}/history?last=N` | Building 履歴（直近 N 件） |
 | `building` | `saiverse://building/{id}`（サブパス無し） | **画面の導線専用**（2026-09-12〜）。移動イベントの部屋名リンクに使い、チャット UI がクリックで閲覧先をその Building に切り替える。`UriResolver` で解決しても中身は無く、従来どおり `Unknown building path` エラーが返る |

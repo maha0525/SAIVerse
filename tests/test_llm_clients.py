@@ -533,6 +533,8 @@ class TestLLMClients(unittest.TestCase):
         mock_prepare.assert_called_once_with(
             messages=messages,
             supports_images=True,
+            supports_audio=False,
+            supports_video=False,
             max_image_bytes=2048,
             max_image_embeds=3,
             convert_system_to_user=True,

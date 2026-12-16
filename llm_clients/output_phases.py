@@ -234,13 +234,304 @@ def align_output_phases_to_spell_round(
     return aligned
 
 
+def _clean_display_text(
+    text: str, *, wrap_spells: bool = False, remove_marks: bool = True,
+) -> str:
+    """Apply the same display sanitization as building history persistence."""
+    from saiverse.content_tags import strip_in_heart, wrap_spell_blocks
+    from saiverse.marker_parser import strip_marks
+
+    cleaned = strip_marks(text) if remove_marks else text
+    cleaned = strip_in_heart(cleaned)
+    if wrap_spells:
+        cleaned = wrap_spell_blocks(cleaned)
+    return cleaned
+
+
+def display_output_phases_for_text(
+    value: Any,
+    text: Any,
+) -> Optional[List[Dict[str, Any]]]:
+    """Validate a display ``output_phases`` list against persisted building ``content``.
+
+    Unlike :func:`output_phases_for_text` (which enforces exact ``join_message_texts``
+    equality for LLM passback in SAIMemory), persisted building history can have
+    extra blank lines at phase boundaries (e.g. ``</user_only>\\n\\n`` after a spell
+    block in ``commentary`` followed by ``final_answer``).
+
+    This check requires every non-empty entry's stripped text to appear in order
+    within ``text`` with **only whitespace** allowed before, between, and after
+    entries — so every non-whitespace character of ``text`` is accounted for
+    exactly once. Cross-phase tags/fences or edited messages fail and return None.
+    """
+    cleaned = coerce_output_phases(value)
+    if cleaned is None or not isinstance(text, str):
+        return None
+    trimmed: List[Dict[str, Any]] = []
+    for entry in cleaned:
+        piece = entry["text"].strip()
+        if piece:
+            trimmed.append({"phase": entry["phase"], "text": piece})
+    if not trimmed:
+        return None
+
+    cursor = 0
+    length = len(text)
+    for entry in trimmed:
+        while cursor < length and text[cursor].isspace():
+            cursor += 1
+        piece = entry["text"]
+        if not text.startswith(piece, cursor):
+            return None
+        cursor += len(piece)
+    while cursor < length and text[cursor].isspace():
+        cursor += 1
+    if cursor != length:
+        return None
+    return trimmed
+
+
+def prepare_display_output_phases(
+    phases: Any,
+    raw_text: str,
+    *,
+    display_text: Optional[str] = None,
+    wrap_spells: bool = False,
+    remove_marks: bool = True,
+) -> Optional[List[Dict[str, Any]]]:
+    """Convert raw LLM ``output_phases`` into building-history display ``output_phases``.
+
+    When ``display_text`` is already materialized (e.g. ``building_content``), it is
+    validated directly without re-running sanitization on it so the stored phases are
+    guaranteed to match the exact persisted ``content``.
+    """
+    entries = output_phases_for_sent_text(phases, raw_text)
+    if entries is None or not isinstance(raw_text, str):
+        return None
+    expected = (
+        display_text
+        if display_text is not None
+        else _clean_display_text(
+            raw_text, wrap_spells=wrap_spells, remove_marks=remove_marks,
+        )
+    )
+    if not expected:
+        return None
+    candidate: List[Dict[str, Any]] = []
+    for entry in entries:
+        piece = _clean_display_text(
+            entry["text"], wrap_spells=wrap_spells, remove_marks=remove_marks,
+        )
+        if piece:
+            candidate.append({"phase": entry["phase"], "text": piece})
+    return display_output_phases_for_text(candidate, expected)
+
+
+def align_display_output_phases_to_spell_round(
+    raw_text: str,
+    phases: Any,
+    spell_blocks: Sequence[Tuple[int, int, str]],
+    display_text: str,
+    *,
+    keep_between: bool = False,
+    wrap_spells: bool = False,
+) -> Optional[List[Dict[str, Any]]]:
+    """Align raw LLM ``output_phases`` to a spell round's display ``BeatSegment.text``.
+
+    ``spell_blocks`` is a list of ``(start, end, user_only_html_block)`` referencing
+    spans in ``raw_text``. Each ``<user_only>`` block is attributed to the phase
+    entry that contained the original ``/spell`` line.
+
+    When ``keep_between=False`` (normal spell round), prose between two spell lines
+    is omitted just like ``BeatSegment.text``. When ``keep_between=True`` (round-limit
+    overflow closing beat), prose between overflow spells is kept in order.
+    """
+    entries = output_phases_for_text(phases, raw_text)
+    if entries is None or not spell_blocks or not isinstance(raw_text, str):
+        return None
+    ranges = _message_ranges(entries)
+
+    def _split(start: int, end: int) -> List[Dict[str, Any]]:
+        pieces: List[Dict[str, Any]] = []
+        for index, msg_start, msg_end in ranges:
+            lo, hi = max(start, msg_start), min(end, msg_end)
+            if lo < hi:
+                pieces.append({"index": index, "text": raw_text[lo:hi]})
+        return pieces
+
+    def _owner(start: int, end: int) -> Optional[int]:
+        for index, msg_start, msg_end in ranges:
+            if msg_start <= start and end <= msg_end:
+                return index
+        return None
+
+    ordered = sorted(spell_blocks, key=lambda item: item[0])
+    pieces: List[Dict[str, Any]] = []
+    if not keep_between:
+        pieces.extend(
+            _strip_edge_entries(_split(0, ordered[0][0]), leading=False, trailing=True)
+        )
+        for start, end, block in ordered:
+            index = _owner(start, end)
+            if index is None:
+                return None
+            pieces.append({"index": index, "text": block})
+        pieces.extend(
+            _strip_edge_entries(
+                _split(ordered[-1][1], len(raw_text)), leading=True, trailing=True,
+            )
+        )
+    else:
+        cursor = 0
+        for start, end, block in ordered:
+            if start > cursor:
+                pieces.extend(
+                    _strip_edge_entries(
+                        _split(cursor, start), leading=True, trailing=True,
+                    )
+                )
+            index = _owner(start, end)
+            if index is None:
+                return None
+            pieces.append({"index": index, "text": block})
+            cursor = max(cursor, end)
+        if cursor < len(raw_text):
+            pieces.extend(
+                _strip_edge_entries(
+                    _split(cursor, len(raw_text)), leading=True, trailing=True,
+                )
+            )
+
+    grouped: List[Dict[str, Any]] = []
+    for piece in pieces:
+        if not piece["text"]:
+            continue
+        if grouped and grouped[-1]["index"] == piece["index"]:
+            grouped[-1]["text"] += "\n" + piece["text"]
+        else:
+            grouped.append(dict(piece))
+
+    candidate: List[Dict[str, Any]] = []
+    for g in grouped:
+        cleaned = _clean_display_text(g["text"], wrap_spells=wrap_spells)
+        if cleaned:
+            candidate.append({"phase": entries[g["index"]]["phase"], "text": cleaned})
+
+    expected = _clean_display_text(display_text, wrap_spells=wrap_spells)
+    if not expected:
+        return None
+    return display_output_phases_for_text(candidate, expected)
+
+
+def slice_display_output_phases_prefix(
+    raw_text: str,
+    phases: Any,
+    prefix_text: str,
+    *,
+    wrap_spells: bool = False,
+) -> Optional[List[Dict[str, Any]]]:
+    """Slice display ``output_phases`` for an early-emitted leading ``prefix_text``."""
+    entries = output_phases_for_text(phases, raw_text)
+    if entries is None or not prefix_text or not isinstance(raw_text, str):
+        return None
+    if not raw_text.startswith(prefix_text):
+        return None
+    ranges = _message_ranges(entries)
+    limit = len(prefix_text)
+    candidate: List[Dict[str, Any]] = []
+    for index, msg_start, msg_end in ranges:
+        lo, hi = msg_start, min(limit, msg_end)
+        if lo < hi:
+            cleaned = _clean_display_text(raw_text[lo:hi], wrap_spells=wrap_spells)
+            if cleaned:
+                candidate.append({"phase": entries[index]["phase"], "text": cleaned})
+    expected = _clean_display_text(prefix_text, wrap_spells=wrap_spells)
+    if not expected:
+        return None
+    return display_output_phases_for_text(candidate, expected)
+
+
+def strip_display_output_phases_prefix(
+    phases: Any,
+    strip_prefix: str,
+    remaining_display_text: str,
+    *,
+    wrap_spells: bool = False,
+) -> Optional[List[Dict[str, Any]]]:
+    """Remove an early-emitted leading ``strip_prefix`` from display ``output_phases``."""
+    cleaned = coerce_output_phases(phases)
+    if cleaned is None:
+        return None
+    prefix_clean = _clean_display_text(strip_prefix, wrap_spells=wrap_spells)
+    expected = _clean_display_text(remaining_display_text, wrap_spells=wrap_spells)
+    if not expected:
+        return None
+    if not prefix_clean:
+        return display_output_phases_for_text(cleaned, expected)
+
+    # Walk the cleaned entries, consuming characters that match prefix_clean
+    # (allowing whitespace differences only at entry boundaries).
+    p_cursor = 0
+    p_len = len(prefix_clean)
+    remaining: List[Dict[str, Any]] = []
+    for entry in cleaned:
+        text = entry["text"].strip()
+        if not text:
+            continue
+        if p_cursor >= p_len:
+            remaining.append({"phase": entry["phase"], "text": text})
+            continue
+        while p_cursor < p_len and prefix_clean[p_cursor].isspace():
+            p_cursor += 1
+        rem_prefix = prefix_clean[p_cursor:]
+        if not rem_prefix:
+            remaining.append({"phase": entry["phase"], "text": text})
+            continue
+        if rem_prefix.startswith(text):
+            p_cursor += len(text)
+            continue
+        if text.startswith(rem_prefix):
+            tail = text[len(rem_prefix):].lstrip()
+            p_cursor = p_len
+            if tail:
+                remaining.append({"phase": entry["phase"], "text": tail})
+            continue
+        return None
+    while p_cursor < p_len and prefix_clean[p_cursor].isspace():
+        p_cursor += 1
+    if p_cursor != p_len:
+        return None
+    return display_output_phases_for_text(remaining, expected)
+
+
+def extract_final_answer_text(phases: Any) -> Optional[str]:
+    """Return joined non-empty ``final_answer`` text from ``phases``, or None."""
+    cleaned = coerce_output_phases(phases)
+    if not cleaned:
+        return None
+    finals = [
+        entry["text"].strip()
+        for entry in cleaned
+        if entry.get("phase") == "final_answer" and entry["text"].strip()
+    ]
+    if not finals:
+        return None
+    return "\n".join(finals)
+
+
 __all__ = [
     "OUTPUT_PHASES_METADATA_KEY",
     "VALID_PHASES",
+    "align_display_output_phases_to_spell_round",
     "align_output_phases_to_spell_round",
     "coerce_output_phases",
+    "display_output_phases_for_text",
+    "extract_final_answer_text",
     "join_message_texts",
     "normalize_phase",
     "output_phases_for_sent_text",
     "output_phases_for_text",
+    "prepare_display_output_phases",
+    "slice_display_output_phases_prefix",
+    "strip_display_output_phases_prefix",
 ]

@@ -5,7 +5,7 @@
 
 API 全エンドポイントの一覧（自動生成）。すべて `/api` 配下にマウントされる。メソッド WS は WebSocket。
 
-**エンドポイント数**: 407（tag グループ: 27）
+**エンドポイント数**: 409（tag グループ: 27）
 
 ## addon
 
@@ -210,6 +210,7 @@ API 全エンドポイントの一覧（自動生成）。すべて `/api` 配�
 
 | メソッド | パス | 説明 |
 |---|---|---|
+| GET | `/api/info/building/{building_id}/image` | Serve a building's interior image (target of ``saiverse://building/<id>/image``). |
 | GET | `/api/info/city-map` | Return one map scope in one shot: its Buildings plus their current occupants. |
 | GET | `/api/info/details` | Get detailed info about a building: occupants, items. |
 | GET | `/api/info/item/{item_id}` |  |
@@ -217,6 +218,7 @@ API 全エンドポイントの一覧（自動生成）。すべて `/api` 配�
 | PUT | `/api/info/item/{item_id}/content` | Update the content of a document item. |
 | POST | `/api/info/item/{item_id}/toggle-open` | Toggle the open/close state of an item. |
 | GET | `/api/info/models` | Get list of available models for persona configuration. |
+| GET | `/api/info/persona/{persona_id}/image` | Serve a persona's appearance image (target of ``saiverse://persona/<id>/image``). |
 
 ## mcp
 
@@ -238,11 +240,11 @@ API 全エンドポイントの一覧（自動生成）。すべて `/api` 配�
 | GET | `/api/media/documents/{filename}` | Serve an uploaded document. |
 | GET | `/api/media/images/{filename}` | Serve an uploaded image. |
 | POST | `/api/media/upload` | Upload an image file. Resizes to max 768px long edge for LLM optimization. |
-| POST | `/api/media/upload-audio` | Upload an audio file. Normalizes to opus 24kbps mono 16kHz ogg via ffmpeg. |
+| POST | `/api/media/upload-audio` | Upload an audio file. Normalizes to MP3 32kbps mono 16kHz via ffmpeg. |
 | POST | `/api/media/upload-document` | Upload a text document file. |
 | POST | `/api/media/upload-file` | Upload any file (image, audio, video, or document). Auto-detects type and returns |
 | POST | `/api/media/upload-hires` | Upload an image without LLM-oriented downscaling. |
-| POST | `/api/media/upload-video` | Upload a video file. Normalizes to 1FPS 480p + opus 24kbps mono 16kHz mp4 via ffmpeg. |
+| POST | `/api/media/upload-video` | Upload a video file. Normalizes to 1FPS 480p + AAC 32kbps mono 16kHz mp4 via ffmpeg. |
 | GET | `/api/media/video/{filename}` | Serve a normalized video file. |
 
 ## oauth

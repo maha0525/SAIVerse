@@ -129,14 +129,20 @@ REQUIREMENTS_LOCK = "requirements.lock"
 LEGACY_REQUIREMENTS = "requirements.txt"
 
 # Core packages that left requirements.lock and are removed from the venv on
-# every update. ``pip install -r`` never removes a package the lock no longer
-# lists, so a package dropped from the lock stays in every user's .venv.
-# fastembed left the lock with the EmbeddingGemma 2 migration on 2026-10-12
-# (docs/intent/embedding_gemma2_migration.md); after the Pillow 13 update
-# (2026-10-22) ``pip check`` reports its Pillow<12 requirement as a conflict.
+# every update (and by setup.bat / setup.sh via ``--remove-retired-packages``).
+# ``pip install -r`` never removes a package the lock no longer lists, so a
+# package dropped from the lock stays in every user's .venv.
+# - fastembed left the lock with the EmbeddingGemma 2 migration on 2026-10-12
+#   (docs/intent/embedding_gemma2_migration.md); after the Pillow 13 update
+#   (2026-10-22) ``pip check`` reports its Pillow<12 requirement as a conflict.
+# - orjson left the lock on 2026-12-11 after unpatched critical CVEs
+#   (CVE-2026-111182 / CVE-2026-111189 / CVE-2026-120506) led langgraph-sdk and
+#   langsmith to switch to meteorjson. Leaving orjson installed in .venv is an
+#   active exposure because discord.py opportunistically imports orjson
+#   (discord/utils.py) for all Discord JSON payloads whenever it is present.
 # A name here must not appear in requirements.lock (a test holds that), or the
 # update would install it and remove it again.
-RETIRED_CORE_PACKAGES: tuple[str, ...] = ("fastembed",)
+RETIRED_CORE_PACKAGES: tuple[str, ...] = ("fastembed", "orjson")
 
 # Exit codes of ``--check-complete``. The launchers branch on these, so they are
 # part of the contract with start.bat / start.sh.
@@ -2340,16 +2346,35 @@ def _upgrade_pip(project_dir: Path, python: str) -> None:
         )
 
 
-def _remove_retired_core_packages(project_dir: Path, python: str, requirements: str) -> None:
+def _remove_retired_core_packages(
+    project_dir: Path,
+    python: str,
+    requirements: str,
+    *,
+    only_if_installed: bool = False,
+) -> None:
     """Uninstall ``RETIRED_CORE_PACKAGES`` after the requirements are installed.
 
     ``pip uninstall -y`` only warns, and exits 0, for a package that is not
     installed, so an environment without them is left as it is. A name the
     requirements file just installed is kept: a rollback to a revision from
     before the package was retired reinstalls that revision's own lock, and
-    removing the package would break the code it was rolled back to. A failure
-    is logged and the update goes on.
+    removing the package would break the code it was rolled back to. When
+    ``only_if_installed`` is True (used by setup's ``--remove-retired-packages``
+    hook), packages not present in this interpreter's installed distributions
+    are skipped so a fresh install does not spawn ``pip uninstall`` needlessly.
+    A failure is logged and the update/setup goes on.
     """
+    if Path(requirements).name != REQUIREMENTS_LOCK:
+        # Legacy rollbacks (v0.3.3 and earlier) install from requirements.txt,
+        # which only lists direct dependencies. Removing a retired transitive
+        # dependency like orjson here could break the rolled-back packages.
+        LOGGER.info(
+            "[deps] Skipping retired-package removal for non-lock %s "
+            "(transitive dependencies are not enumerated there)",
+            requirements,
+        )
+        return
     scan = scan_requirements(project_dir / requirements)
     if scan is None:
         # The file was just installed from, so an unreadable file here is an
@@ -2364,6 +2389,12 @@ def _remove_retired_core_packages(project_dir: Path, python: str, requirements: 
     retired = [name for name in RETIRED_CORE_PACKAGES if _canonical_package_name(name) not in wanted]
     if not retired:
         return
+    if only_if_installed:
+        installed = _installed_versions()
+        if installed is not None:
+            retired = [name for name in retired if _canonical_package_name(name) in installed]
+            if not retired:
+                return
     try:
         result = _run(
             [python, "-m", "pip", "uninstall", "-y", *retired],
@@ -2382,6 +2413,14 @@ def _remove_retired_core_packages(project_dir: Path, python: str, requirements: 
             result.returncode,
             f": {detail}" if detail else "",
         )
+    else:
+        removed = [
+            line.split("Successfully uninstalled ", 1)[1].strip()
+            for line in (result.stdout or "").splitlines()
+            if "Successfully uninstalled " in line
+        ]
+        if removed:
+            LOGGER.info("[deps] Removed retired core packages: %s", ", ".join(removed))
 
 
 def _report_addon_conflicts(project_dir: Path, python: str) -> None:
@@ -2539,6 +2578,10 @@ _LEGACY_CHILD_TIMEOUT_SECONDS = 7200
 # that does not have it never replaces the portable Node.js in that step and
 # needs nothing passed.
 KEEP_PORTABLE_NODE_OPTION = "--keep-portable-node"
+# Standalone hook for setup.bat / setup.sh: remove RETIRED_CORE_PACKAGES still
+# installed in a reused .venv (VENV_ACTION=keep) after pip install -r
+# requirements.lock.
+REMOVE_RETIRED_PACKAGES_OPTION = "--remove-retired-packages"
 
 
 def _engine_on_disk_text(script: Path) -> str:
@@ -4567,6 +4610,35 @@ def install_dependencies_main(
     return 0
 
 
+def remove_retired_packages_main(
+    project_dir: Path,
+    requirements_file: str | None = None,
+) -> int:
+    """``REMOVE_RETIRED_PACKAGES_OPTION``: remove retired core packages still
+    installed in this interpreter's environment.
+
+    Called by ``setup.bat`` / ``setup.sh`` after ``pip install -r
+    requirements.lock`` so an existing ``.venv`` kept across setup runs drops
+    retired packages just like ``update_dependencies`` does. Failures are
+    logged as warnings and exit 0 so setup is not aborted.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+    setup_logging(project_dir, to_file=False)
+    _remove_retired_core_packages(
+        project_dir,
+        sys.executable,
+        requirements_file or REQUIREMENTS_LOCK,
+        only_if_installed=True,
+    )
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Canonical SAIVerse updater")
     parser.add_argument("--manual", action="store_true", help="Update while SAIVerse is stopped")
@@ -4603,6 +4675,14 @@ def main(argv: list[str] | None = None) -> int:
         help=f"Internal, with {INSTALL_DEPENDENCIES_OPTION}: leave the portable Node.js as it is (rollback).",
     )
     parser.add_argument(
+        REMOVE_RETIRED_PACKAGES_OPTION,
+        action="store_true",
+        help=(
+            "Internal, run by setup.bat / setup.sh after pip install -r requirements.lock: "
+            "uninstall any RETIRED_CORE_PACKAGES still installed in this .venv (non-fatal)."
+        ),
+    )
+    parser.add_argument(
         CHECK_STOPPED_OPTION,
         action="store_true",
         help=(
@@ -4633,6 +4713,8 @@ def main(argv: list[str] | None = None) -> int:
             args.install_dependencies or None,
             replace_portable_node=not args.keep_portable_node,
         )
+    if args.remove_retired_packages:
+        return remove_retired_packages_main(project_dir)
     if args.check_stopped:
         return check_stopped_for_setup(project_dir)
     if args.check_complete:
