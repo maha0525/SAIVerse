@@ -15,7 +15,7 @@ Tool を平文応答の中で `/spell name='スペル名' args={...}` 構文で�
 ペルソナの [Beat](beat.md) 内の発話ノード（LLM）が平文中に **`/spell ` で始まる行**を書く → `_run_spell_loop` が各 round で全 `/spell` 行を検出 → **テキスト順に逐次実行**（以前は並列 gather だったが `_line_stack` 破壊・デバイス spell 等のレースで撤去）→ 結果を `<user_only>` ブロックに包んで次の LLM round に渡す → spell が出なくなるまで繰り返す。結果は Beat に統合されて表示・記憶される。
 
 構文には2形式がある（`_parse_spell_lines`）:
-- **正規形**: `/spell name='ツール名' args={...JSONオブジェクト...}`（`_normalize_spell_line` が生成する形。SAIMemory にはこの形で保存し、ペルソナが正しい構文を学習する）
+- **正規形**: `/spell name='ツール名' args={...JSONオブジェクト...}`（`_normalize_spell_line` が生成する形。SAIMemory と次ラウンド履歴にはこの形で保存し、ペルソナが正しい構文を学習する）。表層ノイズ 4 種（行頭空白・`/` 直後の空白・行全体を包む 1〜3 連のインラインバッククォート・`name="..."` のダブルクォート）に限り、後ろが完全な正規形で読める行を救済実行し、正規形で保存する（閉じバッククォートの後ろに本文が続く引用文は除外）。
 - **略式（fuzzy、既存入力の救済）**: `/spell ツール名 key='value' key2='value2'`。ハイフン入りの名前と `args={...}` ラッパーも読める。供給する説明・例は正規形に揃え、救済した入力も正規形に正規化する。
 
 例: `/spell name='item_view' args={'item_id': 'it_3'}` / `/spell name='resolve_uri' args={'uris': ['saiverse://self/message/msg/recent?depth=5']}`

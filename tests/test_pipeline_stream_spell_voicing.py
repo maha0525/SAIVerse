@@ -131,3 +131,61 @@ def test_a_spell_with_raw_newlines_in_its_args_is_skipped_whole():
     ])
     assert result.voiced == ["書いておくね。", "書けたよ。"]
     assert not any("行目" in fragment for fragment in result.voiced)
+
+
+def test_surface_noise_spell_lines_are_also_skipped_from_voice():
+    """表層ノイズ付き (/ spell・先頭空白・バッククォート・name="...") も声にならない。"""
+    result = _consume([
+        "おはよう。\n",
+        "/ spell name='item_move' args={'item_ids': 'item:645'}\n",
+        "白米だ！\n",
+        '  `/spell name="look_around" args={}`\n',
+        "いただきます。",
+    ])
+    assert result.voiced == ["おはよう。", "白米だ！", "いただきます。"]
+    assert result.spell_detected is True
+    assert not any("spell" in fragment for fragment in result.voiced)
+
+
+def test_backtick_wrapped_multiline_spell_is_skipped_from_voice():
+    result = _consume([
+        "書いておくね。\n",
+        '`/spell name=\'document_create\' args={"body": "1 行目\n',
+        '2 行目"}`\n',
+        "書けたよ。",
+    ])
+    assert result.voiced == ["書いておくね。", "書けたよ。"]
+    assert not any("行目" in fragment for fragment in result.voiced)
+
+
+def test_inline_code_citation_line_is_voiced_normally_without_looping():
+    """バッククォートの後ろに本文が続く引用文はスペル行扱いせず声になる。"""
+    result = _consume([
+        "`/spell name='look_around' args={}`",
+        " はこう使います。\n",
+        "便利だよ。",
+    ])
+    assert result.voiced == ["`/spell name='look_around' args={}` はこう使います。", "便利だよ。"]
+    assert result.spell_detected is False
+
+
+def test_inline_code_citation_ending_with_another_code_span_never_silences_stream():
+    """行末が別のインラインコードで終わる引用文が後続発話を無音化しないこと。"""
+    result = _consume([
+        "`/spell name='x' args=bad` と `good`\n",
+        "この後の大事な発話です。",
+    ])
+    assert result.voiced == ["`/spell name='x' args=bad` と `good`\n", "この後の大事な発話です。"]
+    assert result.spell_detected is False
+
+
+def test_unclosed_brace_inline_code_citation_is_voiced_normally():
+    """波括弧が未完のコード引用もコマンド扱いせず通常どおり声になること。"""
+    result = _consume([
+        "`/spell name='x' args={...` と書き始めます。\n",
+        "便利だよ。",
+    ])
+    # 未閉じ `{` は 64 字以内のエモート記法待ちで終端 flush にまとまるが、
+    # スペル行扱いされて無音化・欠落せず全文が声になる。
+    assert result.voiced == ["`/spell name='x' args={...` と書き始めます。\n便利だよ。"]
+    assert result.spell_detected is False

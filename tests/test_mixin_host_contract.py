@@ -96,6 +96,34 @@ class MixinHostContractTestCase(unittest.TestCase):
             + "\n".join(missing),
         )
 
+    def test_mixins_never_pass_bare_self_as_manager_ref(self):
+        """AdminService に載るミックスインが ``manager_ref=self`` と直渡ししていないこと。
+
+        ``AdminService`` 上で走ったときに ``self`` をそのまま渡すと、作成された
+        PersonaCore の ``manager_ref`` が ``SAIVerseManager`` ではなく ``AdminService``
+        になり、ツール／スペル実行時に ``AttributeError`` を起こす。
+        """
+        violations = []
+        for module_path in MIXIN_MODULES:
+            tree = ast.parse((REPO_ROOT / module_path).read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                for kw in node.keywords:
+                    if (
+                        kw.arg == "manager_ref"
+                        and isinstance(kw.value, ast.Name)
+                        and kw.value.id == "self"
+                    ):
+                        violations.append(f"  {module_path}:{kw.lineno} — manager_ref=self")
+        self.assertEqual(
+            violations,
+            [],
+            "AdminService に載るミックスインで manager_ref=self が渡されています。\n"
+            "getattr(self, 'manager', None) or self 経由で SAIVerseManager を渡してください:\n"
+            + "\n".join(violations),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

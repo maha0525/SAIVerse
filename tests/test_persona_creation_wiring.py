@@ -82,6 +82,72 @@ class AdminServiceHookWiringTestCase(unittest.TestCase):
         svc._on_persona_registered("persona_1")
         manager._on_persona_registered.assert_called_once_with("persona_1")
 
+    def test_create_persona_via_admin_service_binds_real_manager_ref(self):
+        """AdminService 経由の新規作成でも PersonaCore.manager_ref には SAIVerseManager が入る。
+
+        `manager_ref=self` のままだと新規作成したペルソナが再起動するまで
+        `item_view` / `resolve_uri` 等の manager_ref 依存スペルが
+        `AttributeError: 'AdminService' object has no attribute ...` で失敗する。
+        """
+        from unittest.mock import MagicMock
+
+        from manager.admin import AdminService
+
+        fd, db_path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        engine = create_engine(f"sqlite:///{db_path}")
+        Base.metadata.create_all(engine)
+        SessionLocal = sessionmaker(bind=engine)
+        try:
+            db = SessionLocal()
+            try:
+                db.add(CityModel(
+                    CITYID=1, USERID=1, CITY_SLUG="city_a", UI_PORT=3000, API_PORT=8000,
+                ))
+                db.commit()
+            finally:
+                db.close()
+
+            manager = MagicMock()
+            manager.SessionLocal = SessionLocal
+            manager.db_path = db_path
+            manager.backup_dir = Path(tempfile.mkdtemp())
+            manager.model = "test-model"
+            manager.model_parameter_overrides = {}
+
+            state = MagicMock()
+            state.saiverse_home = Path(tempfile.mkdtemp())
+            state.city_id = 1
+            state.city_name = "city_a"
+            state.buildings = []
+            state.building_map = {}
+            state.building_memory_paths = {}
+            state.building_histories = {}
+            state.capacities = {}
+            state.items = {}
+            state.items_by_persona = {}
+            state.personas = {}
+            state.avatar_map = {}
+            state.persona_map = {}
+            state.occupants = {}
+            state.id_to_name_map = {}
+            state.default_avatar = "avatar.png"
+            state.user_room_id = "user_room_city_a"
+            state.timezone_info = None
+            state.timezone_name = "UTC"
+
+            svc = AdminService(manager, MagicMock(), state)
+            with patch("manager.persona.PersonaCore", _StubPersonaCore), \
+                 patch.dict(model_configs.MODEL_CONFIGS, {"test-model": _TEST_MODEL_DEFINITION}):
+                ok, msg, _err, ai_id, _room_id = svc._create_persona("NewPersona", "sys")
+            self.assertTrue(ok, msg)
+            created = state.personas[ai_id]
+            self.assertIs(created.manager_ref, manager)
+            self.assertIsNot(created.manager_ref, svc)
+        finally:
+            engine.dispose()
+            os.unlink(db_path)
+
 
 class PersonaCreationWiringTestCase(unittest.TestCase):
     def setUp(self):
