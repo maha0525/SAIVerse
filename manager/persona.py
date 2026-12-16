@@ -395,6 +395,7 @@ class PersonaMixin:
         if linked_user:
             linked_user_name = linked_user.USERNAME
 
+        manager_ref = getattr(self, "manager", None) or self
         persona = PersonaCore(
             city_name=self.city_name,
             persona_id=pid,
@@ -422,7 +423,7 @@ class PersonaMixin:
             inventory_item_ids=self.items_by_persona.get(pid, []),
             persona_event_fetcher=self.get_persona_pending_events,
             persona_event_ack=self.archive_persona_events,
-            manager_ref=self,
+            manager_ref=manager_ref,
             linked_user_name=linked_user_name,
             language=getattr(db_ai, "LANGUAGE", None),
         )
@@ -876,6 +877,11 @@ class PersonaMixin:
 
             from saiverse.data_paths import find_file, PROMPTS_DIR
             common_prompt_file = find_file(PROMPTS_DIR, "common.txt") or Path("system_prompts/common.txt")
+            # PersonaMixin は SAIVerseManager と AdminService の両方に載る。
+            # AdminService 経由の新規作成時に self をそのまま渡すと persona.manager_ref が
+            # AdminService になり、item_view / resolve_uri 等の manager_ref 依存スペルが
+            # AttributeError で全滅する (2026-12-16 実機事故)。常に SAIVerseManager を渡す。
+            manager_ref = getattr(self, "manager", None) or self
             new_persona_core = PersonaCore(
                 city_name=self.city_name,
                 persona_id=new_ai_id,
@@ -901,7 +907,7 @@ class PersonaMixin:
                 inventory_item_ids=self.items_by_persona.get(new_ai_id, []),
                 persona_event_fetcher=self.get_persona_pending_events,
                 persona_event_ack=self.archive_persona_events,
-                manager_ref=self,
+                manager_ref=manager_ref,
                 linked_user_name=linked_user_name,
                 language=target_lang,
             )
