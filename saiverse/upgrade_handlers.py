@@ -1708,4 +1708,26 @@ HANDLERS: List[UpgradeHandler] = [
         run=_no_op_ai_upgrade,
         description="Empty release edge 0.3.39 -> 0.3.40 (no schema or world-data changes).",
     ),
+    # ---- v0.3.41 ----
+    # ホットフィックス: v0.3.40 で導入した meteorjson の未署名 Windows .pyd が
+    # Windows 11 スマートアプリコントロール (SAC) にブロックされ会話不能になる障害への対処。
+    # sea/langgraph_runner.py を純 Python 実行器へ置き換え、langgraph 系統と meteorjson を
+    # requirements.lock から撤去して RETIRED_CORE_PACKAGES で既存 .venv から掃除する。
+    # DB スキーマ変更は無く、世界のデータを書き換える処理も無いため、このバージョンのエッジは空。
+    UpgradeHandler(
+        name="city_noop_v0_3_41",
+        scope="city",
+        from_version="0.3.40",
+        to_version="0.3.41",
+        run=_no_op_city_upgrade,
+        description="Empty release edge 0.3.40 -> 0.3.41 (no schema or world-data changes).",
+    ),
+    UpgradeHandler(
+        name="ai_noop_v0_3_41",
+        scope="ai",
+        from_version="0.3.40",
+        to_version="0.3.41",
+        run=_no_op_ai_upgrade,
+        description="Empty release edge 0.3.40 -> 0.3.41 (no schema or world-data changes).",
+    ),
 ]

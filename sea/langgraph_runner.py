@@ -1,7 +1,9 @@
-"""Optional LangGraph executor for SEA playbooks.
+"""Pure-Python state-graph executor for SEA playbooks.
 
-If langgraph is not installed, this module falls back to a no-op compile that
-returns None. SEARuntime will detect None and use its lightweight runner.
+Compiles a :class:`~sea.playbook_models.PlaybookSchema` into an async
+``ainvoke(initial_state, config=None) -> dict`` coroutine without any external
+graph library (previously backed by LangGraph; replaced on 2026-12-17 so
+playbook execution carries no native-extension or remote-SDK dependencies).
 """
 
 from __future__ import annotations
@@ -12,11 +14,124 @@ from typing import Any, Callable, Optional
 
 from sea.message_stamp import drop_stamp_material
 
-try:  # pragma: no cover - optional dependency
-    from langgraph.graph import StateGraph, END, START
-except Exception:  # langgraph missing or import error
-    StateGraph = None  # type: ignore
-    END = START = None  # type: ignore
+START = "__start__"
+END = "__end__"
+
+
+class _CompiledPlaybookGraph:
+    """Sequential state-machine runner with the same ``ainvoke`` contract as LangGraph."""
+
+    def __init__(
+        self,
+        nodes: dict[str, Callable[[dict], Any]],
+        start_node: str,
+        edges: dict[str, str],
+        conditional_edges: dict[str, tuple[Callable[[dict], str], dict[str, str]]],
+    ) -> None:
+        self._nodes = nodes
+        self._start_node = start_node
+        self._edges = edges
+        self._conditional_edges = conditional_edges
+
+    async def ainvoke(
+        self,
+        initial_state: dict,
+        config: Optional[dict[str, Any]] = None,
+    ) -> dict:
+        recursion_limit = 25 if config is None else config.get("recursion_limit", 25)
+        if not isinstance(recursion_limit, int) or isinstance(recursion_limit, bool) or recursion_limit < 1:
+            raise ValueError(f"Invalid recursion_limit: {recursion_limit!r}")
+
+        state: dict = initial_state if type(initial_state) is dict else dict(initial_state)
+        current: str = self._start_node
+        steps = 0
+
+        while current != END:
+            if steps >= recursion_limit:
+                raise RecursionError(
+                    f"Recursion limit of {recursion_limit} reached without hitting a stop condition."
+                )
+            steps += 1
+            node_fn = self._nodes[current]
+            if inspect.iscoroutinefunction(node_fn):
+                result = await node_fn(state)
+            else:
+                result = node_fn(state)
+                if inspect.isawaitable(result):
+                    result = await result
+            if result is not None:
+                if not isinstance(result, dict):
+                    raise TypeError(
+                        f"Node '{current}' must return a dict or None, got {type(result).__name__}"
+                    )
+                state = result
+
+            if current in self._conditional_edges:
+                router_fn, path_map = self._conditional_edges[current]
+                route_key = router_fn(state)
+                if route_key not in path_map:
+                    raise KeyError(
+                        f"Conditional router for node '{current}' returned unknown route key {route_key!r}"
+                    )
+                current = path_map[route_key]
+            else:
+                current = self._edges.get(current, END)
+
+        return state
+
+
+class _PlaybookGraphBuilder:
+    """Minimal builder validating nodes and edges before producing a compiled graph."""
+
+    def __init__(self) -> None:
+        self._nodes: dict[str, Callable[[dict], Any]] = {}
+        self._start_node: Optional[str] = None
+        self._edges: dict[str, str] = {}
+        self._conditional_edges: dict[str, tuple[Callable[[dict], str], dict[str, str]]] = {}
+
+    def add_node(self, node_id: str, node_fn: Callable[[dict], Any]) -> None:
+        if not node_id or node_id in (START, END):
+            raise ValueError(f"Invalid node ID: {node_id!r}")
+        if node_id in self._nodes:
+            raise ValueError(f"Node '{node_id}' is already present")
+        self._nodes[node_id] = node_fn
+
+    def add_edge(self, source: str, target: str) -> None:
+        if source == START:
+            if target not in self._nodes:
+                raise ValueError(f"Found edge starting at START ending at unknown node `{target}`")
+            self._start_node = target
+            return
+        if source not in self._nodes:
+            raise ValueError(f"Found edge starting at unknown node `{source}`")
+        if target != END and target not in self._nodes:
+            raise ValueError(f"Found edge ending at unknown node `{target}`")
+        self._edges[source] = target
+
+    def add_conditional_edges(
+        self,
+        source: str,
+        router_fn: Callable[[dict], str],
+        path_map: dict[str, str],
+    ) -> None:
+        if source not in self._nodes:
+            raise ValueError(f"Found conditional edge starting at unknown node `{source}`")
+        for case_key, target in path_map.items():
+            if target != END and target not in self._nodes:
+                raise ValueError(
+                    f"Found conditional edge from `{source}` (case {case_key!r}) ending at unknown node `{target}`"
+                )
+        self._conditional_edges[source] = (router_fn, dict(path_map))
+
+    def compile(self) -> _CompiledPlaybookGraph:
+        if self._start_node is None:
+            raise ValueError("Graph has no entry point (START edge missing)")
+        return _CompiledPlaybookGraph(
+            nodes=dict(self._nodes),
+            start_node=self._start_node,
+            edges=dict(self._edges),
+            conditional_edges=dict(self._conditional_edges),
+        )
 
 
 def _may_rewrite_last_with_non_generated_text(node_def: Any) -> bool:
@@ -61,13 +176,13 @@ def _drop_stamp_material_after(node_fn: Callable[[dict], Any]) -> Callable[[dict
     """ノード関数を包み、終わった後に ``drop_stamp_material`` を呼ぶ (sea/message_stamp.py)。
 
     正常終了・早期 return・例外のどれでも呼ぶ (例外は ``finally`` で消してから
-    そのまま投げ直す)。LangGraph の ``StateGraph(dict)`` は state の dict を
-    そのままノードへ渡し、ノードが返した dict が次のノードへ渡る。SAIVerse の
+    そのまま投げ直す)。``_CompiledPlaybookGraph`` は state の dict をそのまま
+    ノードへ渡し、ノードが返した dict が次のノードへ渡る。SAIVerse の
     ノードは受け取った dict を書き換えて同じ dict を返すが、別の dict を返す
     ノードでも次のノードが見るのは返した方なので、両方から消す。
 
     async のノード関数 (例: ``lg_subplay_node`` の ``async def node``) は async の
-    関数で、同期のノード関数は同期の関数で包む — LangGraph はノード関数が
+    関数で、同期のノード関数は同期の関数で包む — 実行器はノード関数が
     コルーチン関数かどうかで呼び方を決めるので、包んでも変えない。
     """
     if inspect.iscoroutinefunction(node_fn):
@@ -113,20 +228,17 @@ def compile_playbook(
     stelis_end_node_factory: Optional[Callable[[Any], Callable[[dict], Any]]] = None,
     tool_call_node_factory: Optional[Callable[[Any], Callable[[dict], Any]]] = None,
 ) -> Optional[Callable[[dict], Any]]:
-    """Compile a PlaybookSchema into a LangGraph runnable coroutine.
+    """Compile a PlaybookSchema into an async runnable coroutine.
 
-    Returns None if langgraph is unavailable.
+    Returns ``None`` if the playbook definition fails graph validation.
     """
-
-    if StateGraph is None:
-        return None
 
     from sea.playbook_models import NodeType
     import logging
     logger = logging.getLogger(__name__)
 
     try:
-        graph = StateGraph(dict)
+        graph = _PlaybookGraphBuilder()
         logger.debug("[langgraph] Compiling playbook '%s' with %d nodes", playbook.name, len(playbook.nodes))
 
         # 書き込み時の機械刻印 (sea/message_stamp.py): state["last"] を生成以外の

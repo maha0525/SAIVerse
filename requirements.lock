@@ -25,6 +25,7 @@
 # langsmith 0.16.12) updated to replace unpatched orjson with meteorjson 3.13.0
 # (CVE-2026-111182/111189/120506; meteorjson is Trail of Bits' temporary
 # security fork supported until 2027-05-31).
+# 2026-12-17: removed langgraph (replaced by pure-Python runner in sea/langgraph_runner.py) to drop unsigned meteorjson binary blocked by Windows Smart App Control.
 aiohappyeyeballs==2.6.1
     # via aiohttp
 aiohttp==3.14.5
@@ -45,7 +46,6 @@ anyio==4.15.1
     #   google-genai
     #   httpx
     #   httpx2
-    #   langsmith
     #   mcp
     #   openai
     #   sse-starlette
@@ -66,7 +66,6 @@ certifi==2026.10.19
     #   curl-cffi
     #   httpcore
     #   httpx
-    #   langchain-core
     #   requests
 cffi==2.0.0
     # via
@@ -93,9 +92,7 @@ curl-cffi==0.15.0
 discord-py==2.6.4
     # via -r requirements.txt
 distro==1.9.0
-    # via
-    #   google-genai
-    #   langsmith
+    # via google-genai
 docstring-parser==0.17.0
     # via anthropic
 execnet==2.1.2
@@ -143,8 +140,6 @@ httpx==0.28.1
     # via
     #   -r requirements.txt
     #   google-genai
-    #   langchain-core
-    #   langgraph-sdk
     #   mcp
 httpx-sse==0.4.3
     # via mcp
@@ -152,7 +147,6 @@ httpx2==2.12.0
     # via
     #   -r requirements.txt
     #   anthropic
-    #   langsmith
     #   openai
 httpx2-jsfetch==1.0 ; python_full_version >= '3.12' and sys_platform == 'emscripten'
     # via httpx2
@@ -177,38 +171,10 @@ jiter==0.16.0
     # via
     #   anthropic
     #   openai
-jsonpatch==1.33
-    # via langchain-core
-jsonpointer==3.0.0
-    # via
-    #   jsonpatch
-    #   langchain-core
 jsonschema==4.26.0
     # via mcp
 jsonschema-specifications==2025.9.1
     # via jsonschema
-langchain-core==1.9.4
-    # via
-    #   langgraph
-    #   langgraph-checkpoint
-    #   langgraph-prebuilt
-    #   langgraph-sdk
-langchain-protocol==0.0.22
-    # via
-    #   langchain-core
-    #   langgraph-sdk
-langgraph==1.3.2
-    # via -r requirements.txt
-langgraph-checkpoint==4.3.2
-    # via
-    #   langgraph
-    #   langgraph-prebuilt
-langgraph-prebuilt==1.1.3
-    # via langgraph
-langgraph-sdk==0.4.16
-    # via langgraph
-langsmith==0.16.12
-    # via langchain-core
 markdown-it-py==4.0.0
     # via rich
 markdownify==1.2.2
@@ -217,10 +183,6 @@ mcp==1.30.0
     # via -r requirements.txt
 mdurl==0.1.2
     # via markdown-it-py
-meteorjson==3.13.0
-    # via
-    #   langgraph-sdk
-    #   langsmith
 mpmath==1.3.0
     # via sympy
 multidict==7.1.0
@@ -247,13 +209,9 @@ opentelemetry-sdk==1.45.2
     # via xai-sdk
 opentelemetry-semantic-conventions==0.66b2
     # via opentelemetry-sdk
-ormsgpack==1.12.2
-    # via langgraph-checkpoint
 packaging==25.0
     # via
     #   huggingface-hub
-    #   langchain-core
-    #   langsmith
     #   onnxruntime
     #   pytest
     #   xai-sdk
@@ -284,9 +242,6 @@ pydantic==2.13.5
     #   anthropic
     #   fastapi
     #   google-genai
-    #   langchain-core
-    #   langgraph
-    #   langsmith
     #   mcp
     #   openai
     #   pydantic-settings
@@ -327,9 +282,7 @@ python-multipart==0.0.32
 pywin32==311 ; sys_platform == 'win32'
     # via mcp
 pyyaml==6.0.3
-    # via
-    #   huggingface-hub
-    #   langchain-core
+    # via huggingface-hub
 referencing==0.37.0
     # via
     #   jsonschema
@@ -340,11 +293,7 @@ requests==2.34.2
     #   google-auth
     #   google-genai
     #   huggingface-hub
-    #   langsmith
-    #   requests-toolbelt
     #   xai-sdk
-requests-toolbelt==1.0.0
-    # via langsmith
 rich==14.3.2
     # via curl-cffi
 rpds-py==0.30.0
@@ -359,7 +308,6 @@ sniffio==1.3.1
     # via
     #   anthropic
     #   google-genai
-    #   langsmith
     #   openai
 soupsieve==2.10 ; python_full_version < '3.11.5'
     # via beautifulsoup4
@@ -376,9 +324,7 @@ starlette==1.6.0
 sympy==1.14.0
     # via onnxruntime
 tenacity==9.1.4
-    # via
-    #   google-genai
-    #   langchain-core
+    # via google-genai
 tokenizers==0.21.4
     # via -r requirements.txt
 tqdm==4.67.3
@@ -399,9 +345,6 @@ typing-extensions==4.16.0
     #   grpcio
     #   httpx2
     #   huggingface-hub
-    #   langchain-core
-    #   langchain-protocol
-    #   langsmith
     #   mcp
     #   openai
     #   opentelemetry-api
@@ -425,10 +368,6 @@ tzdata==2025.3
     # via -r requirements.txt
 urllib3==2.8.0
     # via requests
-uuid-utils==0.14.0
-    # via
-    #   langchain-core
-    #   langsmith
 uvicorn==0.52.4
     # via
     #   -r requirements.txt
@@ -437,15 +376,7 @@ websockets==16.1.1
     # via
     #   -r requirements.txt
     #   google-genai
-    #   langgraph-sdk
-    #   langsmith
 xai-sdk==1.19.0
     # via -r requirements.txt
-xxhash==3.6.0
-    # via
-    #   langgraph
-    #   langsmith
 yarl==1.25.1
     # via aiohttp
-zstandard==0.25.0
-    # via langsmith
