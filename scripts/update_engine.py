@@ -140,9 +140,26 @@ LEGACY_REQUIREMENTS = "requirements.txt"
 #   langsmith to switch to meteorjson. Leaving orjson installed in .venv is an
 #   active exposure because discord.py opportunistically imports orjson
 #   (discord/utils.py) for all Discord JSON payloads whenever it is present.
+# - langgraph and its family (including meteorjson) left the lock on 2026-12-17
+#   when sea/langgraph_runner.py was replaced with a pure-Python executor:
+#   meteorjson's freshly published unsigned Windows .pyd was blocked by Windows
+#   Smart App Control (SAC), breaking langgraph import via langgraph_sdk.
+#   Removing the whole family together keeps ``pip check`` clean (otherwise
+#   langgraph-sdk / langsmith would report missing meteorjson).
 # A name here must not appear in requirements.lock (a test holds that), or the
 # update would install it and remove it again.
-RETIRED_CORE_PACKAGES: tuple[str, ...] = ("fastembed", "orjson")
+RETIRED_CORE_PACKAGES: tuple[str, ...] = (
+    "fastembed",
+    "orjson",
+    "langgraph",
+    "langgraph-checkpoint",
+    "langgraph-prebuilt",
+    "langgraph-sdk",
+    "langchain-core",
+    "langchain-protocol",
+    "langsmith",
+    "meteorjson",
+)
 
 # Exit codes of ``--check-complete``. The launchers branch on these, so they are
 # part of the contract with start.bat / start.sh.
