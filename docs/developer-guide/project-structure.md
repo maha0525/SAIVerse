@@ -110,6 +110,9 @@ saiverse/
 │                           #   timeout_diagnostics.log に書く。main.py の _lifespan から始まる（backend_stall_handling.md）
 ├── update_dependencies_alert.py # 起動前のパッケージの入れ直し（update_engine --check-complete）が失敗した
 │                           #   記録を読み、画面のバナー（startup_alerts）に載せる警告にする
+├── node_runtime_check.py   # 起動時に PATH 上の `node --version` を読み、既知の脆弱なバージョン（表 VULNERABLE_NODE_RANGES）
+│                           #   なら画面上部のお知らせのバナー（startup_alerts）に載せる critical の警告を返す。
+│                           #   environment_alerts.py が集める。文言は ui_message のキーで画面の言語に訳す
 ├── runtime_alerts.py       # 動作中に見つけた、部屋に結びつかない警告を runtime_alerts 表に書き（同じ識別キーは
 │                           #   一枚にまとめて回数を数える）、常設 SSE（addon_events）で画面右下へ送る。
 │                           #   ユーザーが閉じるまで残る（runtime_alerts.md）
