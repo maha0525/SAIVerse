@@ -187,6 +187,7 @@
     font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
     word-break: break-all;
     overflow-wrap: anywhere;
+    white-space: pre-line;
     color: #1e293b;
 }
 

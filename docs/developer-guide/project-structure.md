@@ -110,7 +110,8 @@ saiverse/
 │                           #   timeout_diagnostics.log に書く。main.py の _lifespan から始まる（backend_stall_handling.md）
 ├── update_dependencies_alert.py # 起動前のパッケージの入れ直し（update_engine --check-complete）が失敗した
 │                           #   記録を読み、画面のバナー（startup_alerts）に載せる警告にする
-├── node_runtime_check.py   # 起動時に PATH 上の `node --version` を読み、画面上部のお知らせのバナー（startup_alerts）に
+├── node_runtime_check.py   # 起動時にフロントエンドが動く node（`.node` があればそれ、無ければ PATH 上の node）の
+│                           #   `node --version` を読み、画面上部のお知らせのバナー（startup_alerts）に
 │                           #   載せる警告を 1 件まで返す。種類は重いほうから、重大度 critical の勧告の修正が無い（critical）、
 │                           #   重大度 high の勧告の修正が無い（warning）、サポートが終わったバージョン（warning）の三つ。
 │                           #   勧告は表 NODE_ADVISORIES、サポート中の系列と終了日は表 SUPPORTED_NODE_LINES に 1 行ずつ足す。

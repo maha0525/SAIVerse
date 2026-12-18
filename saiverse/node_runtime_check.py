@@ -1,16 +1,27 @@
-"""起動時に、PATH 上の Node.js が脆弱性の修正の入っていないバージョンかを確かめる。
+"""起動時に、フロントエンドが動く Node.js が脆弱性の修正の入っていないバージョンかを確かめる。
 
-フロントエンド (Next.js) は ``start.bat`` / ``start.sh`` / ``main.py`` が ``npm start``
-で起動し、PATH 上の ``node`` で動く。``start.bat`` は ``.node\\`` を PATH の先頭に足して
-からバックエンドとフロントエンドの両方を起動するので、バックエンドから見える ``node``
-はフロントエンドが動いている ``node`` と同じものになる。
+フロントエンド (Next.js) は ``start.bat`` / ``start.sh`` が ``npm start`` で起動する。
+調べる ``node`` は、SAIVerse の他の場所と同じ決まりで選ぶ (:func:`select_node`):
+SAIVerse のフォルダに ``.node`` の ``node`` (Windows では ``.node\\node.exe``) があれば
+それ、無ければ PATH 上の ``node``。``start.bat`` / ``start-dev.bat`` は ``.node`` を
+PATH の先頭に足してからフロントエンドを起動し、SAIVerse の更新処理 (``scripts/update_engine.py``
+の ``_find_npm``) も ``.node`` を先に選ぶので、フロントエンドが動いている ``node`` と
+同じものになる。
 
 当たるバージョンなら、画面上部のお知らせのバナー (``manager.startup_alerts``、
 ``GET /api/system/alerts``) に載せる警告 (:func:`node_runtime_alerts`) を返す。
 ``saiverse/environment_alerts.py`` の ``environment_alerts`` が起動時に一度だけ集める
-(docs/intent/runtime_alerts.md)。利用者がすることは「Node.js を入れ直して SAIVerse を
-起動し直す」だけなので、文面もそれだけを書く。文面は ``ui_message`` のキーで渡し、
-画面の言語に訳す (frontend/src/i18n/messages.json)。
+(docs/intent/runtime_alerts.md)。文面は ``ui_message`` のキーで渡し、画面の言語に訳す
+(frontend/src/i18n/messages.json)。
+
+利用者がすることは、調べた ``node`` がどこから来たかで変わる:
+
+- PATH 上の ``node``: nodejs.org から最新の LTS バージョンを入れ直し、SAIVerse の窓を
+  すべて閉じてから起動し直す (バックエンドだけ起動し直すと、フロントエンドは古い
+  ``node`` のまま動き続ける)
+- ``.node`` の ``node``: SAIVerse を最新のバージョンに更新する。nodejs.org から入れても
+  ``start.bat`` は ``.node`` を使い続ける。SAIVerse を更新すると ``.node`` が
+  ``scripts/install_node_portable.ps1`` の固定のバージョンに入れ替わる
 
 警告の種類は三つで、当たるもののうち一番重いものを 1 件だけ出す
 (``critical`` > ``high`` > ``end_of_life``):
@@ -27,26 +38,29 @@
 
 1. :data:`SUPPORTED_NODE_LINES` に載っているメジャーバージョンは、その行のサポート終了日が
    今日より前なら終わっている
-2. 載っていないメジャーバージョンは、載っている一番低いものより低いか、奇数で載っている
-   一番高いものより低ければ終わっている
+2. 載っていないメジャーバージョンは、載っている一番高いものより低ければ終わっている
 3. それ以外 (載っている一番高いものより上、例: 27 以上) は終わっていない扱いにする
 
 サポート中の系列がサポート終了日を過ぎ、しかも high の勧告の修正も入っていないときは
-``high`` を出す (上の重さの順のとおり)。どちらの文面も「最新の LTS バージョンを入れ直す」
-ことを勧めるので、利用者のすることは変わらない。
+``high`` を出す (上の優先順のとおり)。どちらも利用者のすることは同じ。
 
 確かめられなかったとき (``node`` が無い・時間切れ・異常終了・出力が読めない) は警告を
-出さずにログだけ残す。この確認は起動を止めない。
+出さずにログだけ残す。この確認は起動を止めない。``node --version`` は別のスレッドで
+走らせ、:data:`NODE_VERSION_TIMEOUT_SECONDS` 秒で見切る (Windows の ``subprocess.run``
+は時間切れのあと、孫のプロセスが出力をつないだままだと待ち続けることがあるため)。
 
 表の足し方:
 
 - 新しい勧告が出たら、:data:`NODE_ADVISORIES` に、勧告 1 件・系列 1 つにつき 1 行足す。
   重大度が critical か high のものだけを足す。系列ごとの修正の入ったバージョンと CVE は
   nodejs.org の脆弱性のお知らせ (https://nodejs.org/en/blog/vulnerability/) で確かめる。
-- 新しい LTS の系列ができたら (偶数のメジャーバージョンが LTS になる 10 月ごろ)、
-  :data:`SUPPORTED_NODE_LINES` に 1 行足す。サポート終了日は
-  https://github.com/nodejs/Release の予定表で確かめる。その時点で一つ前の奇数の系列は
-  サポートが終わっている。
+- その勧告が ``scripts/install_node_portable.ps1`` の固定のバージョン (``$NodeVersion``)
+  にも当たるなら、同じ変更でそのバージョン (と ``$ExpectedSha256``) を上げる。上げないと、
+  ``.node`` の利用者は「SAIVerse を更新して」と案内されても何も変わらない。
+- 新しいメジャーバージョンが出たら、:data:`SUPPORTED_NODE_LINES` に、そのサポート終了日と
+  一緒に 1 行足す。サポート終了日は https://github.com/nodejs/Release の予定表で確かめる。
+  27 からはどのメジャーバージョンも LTS になる予定なので、奇数も足す。表に無く、表の
+  一番高いものより低いメジャーバージョンはサポート終了として扱うので、一つも飛ばさない。
 """
 
 from __future__ import annotations
@@ -56,7 +70,9 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 from datetime import date
+from pathlib import Path
 from typing import Any, Dict, List, Literal, NamedTuple, Optional, Tuple
 
 LOGGER = logging.getLogger(__name__)
@@ -91,7 +107,9 @@ _DECEMBER_2026_SECURITY_RELEASES = (
     "https://nodejs.org/en/blog/vulnerability/december-2026-security-releases"
 )
 _DECEMBER_2026_CVES = ("CVE-2026-143941", "CVE-2026-143942", "CVE-2026-143943", "CVE-2026-143948")
-_OCTOBER_2026_SECURITY_RELEASES = "https://github.com/nodejs/security-wg/blob/main/vuln/core/204.json"
+_OCTOBER_2026_SECURITY_RELEASES = (
+    "https://nodejs.org/en/blog/vulnerability/october-2026-security-releases"
+)
 
 #: 重大度が critical か high の勧告。``line`` が一致し ``fixed_in`` より前のバージョンが当たる。
 NODE_ADVISORIES: Tuple[NodeAdvisory, ...] = (
@@ -107,8 +125,8 @@ NODE_ADVISORIES: Tuple[NodeAdvisory, ...] = (
     NodeAdvisory(26, (26, 12, 1), "high", ("CVE-2026-111497",), _OCTOBER_2026_SECURITY_RELEASES),
 )
 
-#: サポート中の系列 (https://github.com/nodejs/Release)。18 / 20 と 27 より下の奇数の系列は
-#: サポートが終わっているので載せない。
+#: サポート中の系列 (https://github.com/nodejs/Release、2026-12-18 に確認)。これより低い
+#: 系列 (18 / 20 と 26 より下の奇数) はサポートが終わっているので載せない。
 SUPPORTED_NODE_LINES: Tuple[SupportedNodeLine, ...] = (
     SupportedNodeLine(22, date(2027, 4, 30)),
     SupportedNodeLine(24, date(2028, 4, 30)),
@@ -125,14 +143,22 @@ NODE_RUNTIME_ALERT_LEVELS: Dict[str, str] = {
     "end_of_life": "warning",
 }
 
-#: 種類ごとの画面の文言のキー (frontend/src/i18n/messages.json)。どれも ``{p1}`` に
-#: バージョンが入る。
+#: 種類ごとの画面の文言のキー (frontend/src/i18n/messages.json)。見出しは ``{p1}`` に
+#: バージョン、本文は ``{p1}`` にバージョン、``{p2}`` に直し方の文
+#: (:data:`NODE_RUNTIME_ACTION_KEYS` の ``ui_message``) が入る。
 NODE_RUNTIME_ALERT_KEYS: Dict[str, Tuple[str, str]] = {
     kind: (
         f"api.startupAlerts.nodeRuntime.{kind_key}.title",
         f"api.startupAlerts.nodeRuntime.{kind_key}.message",
     )
     for kind, kind_key in (("critical", "critical"), ("high", "high"), ("end_of_life", "endOfLife"))
+}
+
+#: 調べた ``node`` の出どころごとの、直し方の文のキー。``system`` は PATH 上の ``node``、
+#: ``portable`` は SAIVerse のフォルダの ``.node`` の ``node``。
+NODE_RUNTIME_ACTION_KEYS: Dict[str, str] = {
+    "system": "api.startupAlerts.nodeRuntime.action.system",
+    "portable": "api.startupAlerts.nodeRuntime.action.portable",
 }
 
 #: ``node --version`` を待つ上限 (秒)。
@@ -186,11 +212,7 @@ def is_end_of_life(version: Version, today: Optional[date] = None) -> bool:
     supported = {line.major: line.end_of_life for line in SUPPORTED_NODE_LINES}
     if major in supported:
         return supported[major] < today
-    lowest = min(supported)
-    highest = max(supported)
-    if major < lowest:
-        return True
-    return major % 2 == 1 and major < highest
+    return major < max(supported)
 
 
 def classify_node_version(
@@ -226,12 +248,17 @@ def _format_version(version: Version) -> str:
 
 
 def build_node_runtime_alert(
-    version_text: str, executable: str, finding: NodeVersionFinding,
+    version_text: str, executable: str, finding: NodeVersionFinding, portable: bool = False,
 ) -> Dict[str, Any]:
-    """``startup_alerts`` に積む警告。``version_text`` は ``node --version`` の出力のまま。"""
+    """``startup_alerts`` に積む警告。``version_text`` は ``node --version`` の出力のまま。
+
+    ``portable`` は、調べた ``node`` が SAIVerse のフォルダの ``.node`` のものなら True
+    (本文の直し方の文が「SAIVerse を更新する」になる)。
+    """
     from api.ui_messages import ui_message
 
     title_key, message_key = NODE_RUNTIME_ALERT_KEYS[finding.kind]
+    action_key = NODE_RUNTIME_ACTION_KEYS["portable" if portable else "system"]
     # 種類は見出しの文で伝わるので details には入れない (SystemAlertBanner は ``kind`` の
     # 項目を旧ログの検算の状態として訳すため、入れると英語の値が「状態」の欄に出る)。
     details: Dict[str, Any] = {
@@ -246,20 +273,29 @@ def build_node_runtime_alert(
         "id": NODE_RUNTIME_ALERT_ID,
         "level": NODE_RUNTIME_ALERT_LEVELS[finding.kind],
         "title": ui_message(title_key, p1=version_text),
-        "message": ui_message(message_key, p1=version_text),
+        "message": ui_message(message_key, p1=version_text, p2=ui_message(action_key)),
         "details": details,
     }
 
 
-def _read_node_version() -> Optional[Tuple[str, str]]:
-    """PATH 上の ``node`` の場所と ``node --version`` の出力を返す。
+def select_node(project_dir: Path) -> Optional[Tuple[str, bool]]:
+    """調べる ``node`` の場所と、それが ``.node`` のものかどうかを返す。無ければ None。
 
-    確かめられなければ None (例外を出さない)。
+    ``project_dir / ".node"`` の ``node`` (Windows では ``node.exe``) があればそれ、
+    無ければ PATH 上の ``node``。``start.bat`` と ``scripts/update_engine.py`` の
+    ``_find_npm`` と同じ選び方。
     """
+    portable = Path(project_dir) / ".node" / ("node.exe" if sys.platform == "win32" else "node")
+    if portable.is_file():
+        return str(portable), True
     node_path = shutil.which("node")
     if not node_path:
-        LOGGER.debug("[node-runtime] node is not on PATH; skipping the Node.js version check")
         return None
+    return node_path, False
+
+
+def _run_node_version(node_path: str) -> Optional[str]:
+    """``node_path --version`` の出力を返す。確かめられなければ None (例外を出さない)。"""
     kwargs: Dict[str, Any] = {}
     if sys.platform == "win32":
         # プロセスグループを分けずに起動した子が親のプロセスまで道連れにした実例がある
@@ -294,20 +330,58 @@ def _read_node_version() -> Optional[Tuple[str, str]]:
         return None
     output = (result.stdout or "").strip()
     LOGGER.debug("[node-runtime] %s --version -> %r", node_path, output)
-    return node_path, output
+    return output
 
 
-def node_runtime_alerts(today: Optional[date] = None) -> List[Dict[str, Any]]:
-    """PATH 上の Node.js に警告を出すなら、警告を 1 件入れたリストを返す。
+def _read_node_version(project_dir: Path) -> Optional[Tuple[str, str, bool]]:
+    """調べる ``node`` の場所、``node --version`` の出力、``.node`` のものかどうかを返す。
 
-    ``today`` はサポート終了日と比べる日付 (省略時は今日のローカルの日付)。
-    当たらない・確かめられないときは空のリスト。例外を出さない。
+    確かめられなければ None (例外を出さない)。``node --version`` は daemon のスレッドで
+    走らせ、:data:`NODE_VERSION_TIMEOUT_SECONDS` 秒で見切る。Windows の
+    ``subprocess.run`` は時間切れのとき直接の子だけを止め、そのあと時間の上限なしに
+    出力の終わりを待つので、``node`` が別の ``node`` を子として起動する形 (.cmd や
+    バージョン管理ツールの shim) だと、孫が出力をつないだまま起動が止まりうる。見切った
+    スレッドは daemon なので、残っても終了を妨げない。
+    """
+    selected = select_node(project_dir)
+    if selected is None:
+        LOGGER.debug("[node-runtime] node was not found; skipping the Node.js version check")
+        return None
+    node_path, portable = selected
+    outputs: List[Optional[str]] = []
+
+    def _target() -> None:
+        try:
+            outputs.append(_run_node_version(node_path))
+        except Exception:
+            LOGGER.warning("[node-runtime] The Node.js version check failed", exc_info=True)
+
+    worker = threading.Thread(target=_target, name="node-version-check", daemon=True)
+    worker.start()
+    worker.join(NODE_VERSION_TIMEOUT_SECONDS)
+    if worker.is_alive():
+        LOGGER.warning(
+            "[node-runtime] '%s --version' did not finish within %d s; skipping the Node.js version check",
+            node_path, NODE_VERSION_TIMEOUT_SECONDS,
+        )
+        return None
+    if not outputs or outputs[0] is None:
+        return None
+    return node_path, outputs[0], portable
+
+
+def node_runtime_alerts(project_dir: Path, today: Optional[date] = None) -> List[Dict[str, Any]]:
+    """フロントエンドが動く Node.js に警告を出すなら、警告を 1 件入れたリストを返す。
+
+    ``project_dir`` は SAIVerse のフォルダ (``.node`` を探す場所)。``today`` はサポート
+    終了日と比べる日付 (省略時は今日のローカルの日付)。当たらない・確かめられないときは
+    空のリスト。例外を出さない。
     """
     try:
-        found = _read_node_version()
+        found = _read_node_version(project_dir)
         if found is None:
             return []
-        node_path, output = found
+        node_path, output, portable = found
         version = parse_node_version(output)
         if version is None:
             LOGGER.warning(
@@ -319,12 +393,12 @@ def node_runtime_alerts(today: Optional[date] = None) -> List[Dict[str, Any]]:
         if finding is None:
             return []
         LOGGER.warning(
-            "[node-runtime] Node.js %s on PATH (%s): %s (fixed in %s). Advisories: %s",
-            output, node_path, finding.kind,
+            "[node-runtime] Node.js %s (%s, %s): %s (fixed in %s). Advisories: %s",
+            output, node_path, "portable .node" if portable else "PATH", finding.kind,
             _format_version(finding.fixed_in) if finding.fixed_in is not None else "-",
             ", ".join(finding.advisories) or "-",
         )
-        return [build_node_runtime_alert(output, node_path, finding)]
+        return [build_node_runtime_alert(output, node_path, finding, portable)]
     except Exception:
         LOGGER.warning("[node-runtime] The Node.js version check failed", exc_info=True)
         return []

@@ -24,12 +24,14 @@
 - オフラインのバックアップ・復元操作 (世界スナップショットの作成・復元、ペルソナの
   記憶の復元) の失敗。``update_engine`` が ``BACKUP_OPERATION_FAILURE_RECORD`` に書く。
   その操作で起きた出来事の知らせなので、ここで読んだら消す
-- PATH 上の Node.js (フロントエンドが動いている ``node``) が、脆弱性の修正の入っていない
-  バージョンであること (``saiverse/node_runtime_check.py``)。種類は三つで、当たるもののうち
-  一番重いものを 1 件だけ出す: 重大度 critical の勧告の修正が入っていない (``level`` が
-  ``critical`` で、バナーを開かなくても本文が見える)、重大度 high の勧告の修正が入って
-  いない (``warning``)、サポートが終わったバージョン (``warning``)。表は
-  ``NODE_ADVISORIES`` と ``SUPPORTED_NODE_LINES``。入れ直すまで起動のたびに出す
+- フロントエンドが動いている Node.js (SAIVerse のフォルダの ``.node`` があればそれ、
+  無ければ PATH 上の ``node``) が、脆弱性の修正の入っていないバージョンであること
+  (``saiverse/node_runtime_check.py``)。種類は三つで、当たるもののうち一番重いものを
+  1 件だけ出す: 重大度 critical の勧告の修正が入っていない (``level`` が ``critical`` で、
+  バナーを開かなくても本文が見える)、重大度 high の勧告の修正が入っていない
+  (``warning``)、サポートが終わったバージョン (``warning``)。表は ``NODE_ADVISORIES`` と
+  ``SUPPORTED_NODE_LINES``。直し方は ``.node`` なら SAIVerse の更新、PATH 上の ``node``
+  なら nodejs.org からの入れ直し。直るまで起動のたびに出す
 
 どれも起動を止めないため、例外は出さない。
 """
@@ -444,7 +446,7 @@ def environment_alerts(project_dir: Path) -> List[Dict[str, Any]]:
         lambda: searxng_restart_alerts(project_dir),
         lambda: backup_operation_failure_alerts(project_dir),
         python_series_alerts,
-        node_runtime_alerts,
+        lambda: node_runtime_alerts(project_dir),
     ):
         try:
             alerts.extend(collect())

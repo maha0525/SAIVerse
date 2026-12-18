@@ -647,8 +647,8 @@ def test_an_env_removed_by_a_stopped_rebuild_is_on_the_banner_once(home, expansi
 
     # The test interpreter may be of another series than the recommended one.
     monkeypatch.setenv(environment_alerts.ALLOW_NON_RECOMMENDED_PYTHON_ENV, "1")
-    # Do not run the node on PATH; its banner is tested in tests/test_node_runtime_check.py.
-    monkeypatch.setattr(environment_alerts, "node_runtime_alerts", lambda: [])
+    # Do not run a real node; its banner is tested in tests/test_node_runtime_check.py.
+    monkeypatch.setattr(environment_alerts, "node_runtime_alerts", lambda project_dir: [])
     _install(expansion, "a-addon", {"engines": ["cloud"]}, STALE)
     monkeypatch.setattr(
         addon_installer, "_run_subprocess", _stopping_at([], lambda args, label: args[1:3] == ["-m", "venv"]))

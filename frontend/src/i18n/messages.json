@@ -8708,24 +8708,32 @@
     "en": "Node.js ({p1}) has a critical security vulnerability"
   },
   "api.startupAlerts.nodeRuntime.critical.message": {
-    "ja": "お使いの Node.js（{p1}）には重大な脆弱性があります。https://nodejs.org/ から最新の LTS バージョンを入れ直し、SAIVerse を起動し直してください。",
-    "en": "The Node.js on this computer ({p1}) has a critical security vulnerability. Install the latest LTS version from https://nodejs.org/ and restart SAIVerse."
+    "ja": "お使いの Node.js（{p1}）には重大な脆弱性があります。{p2}",
+    "en": "The Node.js on this computer ({p1}) has a critical security vulnerability. {p2}"
   },
   "api.startupAlerts.nodeRuntime.high.title": {
     "ja": "Node.js（{p1}）に脆弱性の修正が入っていません",
     "en": "Node.js ({p1}) is missing security fixes"
   },
   "api.startupAlerts.nodeRuntime.high.message": {
-    "ja": "お使いの Node.js（{p1}）には、重大度の高い脆弱性の修正が入っていません。https://nodejs.org/ から最新の LTS バージョンを入れ直し、SAIVerse を起動し直してください。",
-    "en": "The Node.js on this computer ({p1}) is missing fixes for high-severity security vulnerabilities. Install the latest LTS version from https://nodejs.org/ and restart SAIVerse."
+    "ja": "お使いの Node.js（{p1}）には、重大度の高い脆弱性の修正が入っていません。{p2}",
+    "en": "The Node.js on this computer ({p1}) is missing fixes for high-severity security vulnerabilities. {p2}"
   },
   "api.startupAlerts.nodeRuntime.endOfLife.title": {
     "ja": "Node.js（{p1}）はサポートが終わったバージョンです",
     "en": "Node.js ({p1}) is no longer supported"
   },
   "api.startupAlerts.nodeRuntime.endOfLife.message": {
-    "ja": "お使いの Node.js（{p1}）はサポートが終わっていて、脆弱性の修正が届きません。https://nodejs.org/ から最新の LTS バージョンを入れ直し、SAIVerse を起動し直してください。",
-    "en": "The Node.js on this computer ({p1}) is no longer supported and does not receive security fixes. Install the latest LTS version from https://nodejs.org/ and restart SAIVerse."
+    "ja": "お使いの Node.js（{p1}）はサポートが終わっていて、脆弱性の修正が届きません。{p2}",
+    "en": "The Node.js on this computer ({p1}) is no longer supported and does not receive security fixes. {p2}"
+  },
+  "api.startupAlerts.nodeRuntime.action.system": {
+    "ja": "https://nodejs.org/ から最新の LTS バージョンを入れ直し、SAIVerse の窓をすべて閉じてから起動し直してください。",
+    "en": "Install the latest LTS version from https://nodejs.org/, close all SAIVerse windows, and start SAIVerse again."
+  },
+  "api.startupAlerts.nodeRuntime.action.portable": {
+    "ja": "SAIVerse を最新のバージョンに更新してください。SAIVerse が使う Node.js も一緒に更新されます。",
+    "en": "Update SAIVerse to the latest version. The Node.js that SAIVerse uses is updated with it."
   },
   "api.noUtterance.gateClosed": {
     "ja": "このペルソナ宛ての未配送の記録を配れなかったため、実行を始められませんでした。",

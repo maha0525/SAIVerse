@@ -1,6 +1,7 @@
-"""saiverse/node_runtime_check.py — PATH 上の Node.js が脆弱性の修正の入っていないバージョンかの起動時確認。
+"""saiverse/node_runtime_check.py — フロントエンドが動く Node.js が脆弱性の修正の入っていないバージョンかの起動時確認。
 
-本物の node は起動しない (shutil.which / subprocess.run を差し替える)。
+本物の node は起動しない (shutil.which / subprocess.run を差し替え、``.node`` は tmp_path に
+空のファイルを置く)。
 ~/.saiverse にも LLM にも触れない。
 """
 
@@ -10,6 +11,8 @@ import json
 import re
 import subprocess
 import sys
+import threading
+import time
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,7 +26,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 FAKE_NODE = r"C:\fake\node.exe"
 JSON_PARSE = "https://nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability"
 DECEMBER = "https://nodejs.org/en/blog/vulnerability/december-2026-security-releases"
-OCTOBER = "https://github.com/nodejs/security-wg/blob/main/vuln/core/204.json"
+OCTOBER = "https://nodejs.org/en/blog/vulnerability/october-2026-security-releases"
 # 表の判定を日付に左右されないように固定する (22 のサポート終了日 2027-04-30 より前)。
 TODAY = date(2026, 12, 18)
 
@@ -162,7 +165,7 @@ def test_today_defaults_to_the_local_date(monkeypatch):
 
 
 def test_new_supported_line_is_one_row(monkeypatch):
-    # 28 を足すと、その下の奇数の 27 はサポート終了になり、28 は出さない。
+    # 28 だけを足すと、表に無い 27 はサポート終了になり、28 は出さない。
     monkeypatch.setattr(
         nrc, "SUPPORTED_NODE_LINES",
         nrc.SUPPORTED_NODE_LINES + (nrc.SupportedNodeLine(28, date(2031, 4, 30)),),
@@ -171,11 +174,33 @@ def test_new_supported_line_is_one_row(monkeypatch):
     assert nrc.classify_node_version((28, 0, 0), TODAY) is None
 
 
+def test_unlisted_major_below_the_only_listed_one_is_end_of_life(monkeypatch):
+    monkeypatch.setattr(nrc, "SUPPORTED_NODE_LINES", (nrc.SupportedNodeLine(28, date(2031, 4, 30)),))
+    assert nrc.is_end_of_life((27, 0, 0), TODAY) is True
+    assert nrc.is_end_of_life((28, 0, 0), TODAY) is False
+    assert nrc.is_end_of_life((29, 0, 0), TODAY) is False
+
+
+def test_listed_odd_major_is_supported_until_its_date(monkeypatch):
+    # 27 から奇数のメジャーバージョンも LTS になる。表に載せれば、終了日まではサポート中。
+    monkeypatch.setattr(
+        nrc, "SUPPORTED_NODE_LINES",
+        nrc.SUPPORTED_NODE_LINES + (nrc.SupportedNodeLine(27, date(2030, 4, 30)),),
+    )
+    assert nrc.classify_node_version((27, 3, 0), TODAY) is None
+    assert nrc.is_end_of_life((27, 3, 0), date(2030, 5, 1)) is True
+    assert nrc.is_end_of_life((25, 9, 0), TODAY) is True
+
+
 # --- 警告の形と文言のキー ---------------------------------------------------------
 
 
 def _placeholders(text: str) -> set:
     return set(re.findall(r"(?<!\$)\{\w+\}", text))
+
+
+SYSTEM_ACTION = {"$ui": "api.startupAlerts.nodeRuntime.action.system", "params": {}}
+PORTABLE_ACTION = {"$ui": "api.startupAlerts.nodeRuntime.action.portable", "params": {}}
 
 
 def test_critical_alert_shape():
@@ -187,7 +212,7 @@ def test_critical_alert_shape():
         "id": "node_runtime_vulnerable",
         "level": "critical",
         "title": {"$ui": title_key, "params": {"p1": "v26.14.0"}},
-        "message": {"$ui": message_key, "params": {"p1": "v26.14.0"}},
+        "message": {"$ui": message_key, "params": {"p1": "v26.14.0", "p2": SYSTEM_ACTION}},
         "details": {
             "node": "v26.14.0",
             "executable": FAKE_NODE,
@@ -205,7 +230,7 @@ def test_high_alert_shape():
     assert alert["id"] == "node_runtime_vulnerable"
     assert alert["level"] == "warning"
     assert alert["title"] == {"$ui": title_key, "params": {"p1": "v24.22.1"}}
-    assert alert["message"] == {"$ui": message_key, "params": {"p1": "v24.22.1"}}
+    assert alert["message"] == {"$ui": message_key, "params": {"p1": "v24.22.1", "p2": SYSTEM_ACTION}}
     assert alert["details"] == {
         "node": "v24.22.1",
         "executable": FAKE_NODE,
@@ -222,34 +247,62 @@ def test_end_of_life_alert_shape_has_no_fixed_in_or_advisories():
     assert alert["id"] == "node_runtime_vulnerable"
     assert alert["level"] == "warning"
     assert alert["title"] == {"$ui": title_key, "params": {"p1": "v20.19.0"}}
-    assert alert["message"] == {"$ui": message_key, "params": {"p1": "v20.19.0"}}
+    assert alert["message"] == {"$ui": message_key, "params": {"p1": "v20.19.0", "p2": SYSTEM_ACTION}}
     assert alert["details"] == {
         "node": "v20.19.0",
         "executable": FAKE_NODE,
     }
 
 
-ALL_KEYS = [key for pair in nrc.NODE_RUNTIME_ALERT_KEYS.values() for key in pair]
+@pytest.mark.parametrize("portable, action", [(False, SYSTEM_ACTION), (True, PORTABLE_ACTION)])
+def test_action_follows_where_node_came_from(portable, action):
+    finding = nrc.classify_node_version((24, 22, 1), TODAY)
+    alert = nrc.build_node_runtime_alert("v24.22.1", FAKE_NODE, finding, portable)
+    assert alert["message"]["params"]["p2"] == action
+    # 見出しは出どころで変わらない
+    assert alert["title"]["params"] == {"p1": "v24.22.1"}
+
+
+TITLE_KEYS = [pair[0] for pair in nrc.NODE_RUNTIME_ALERT_KEYS.values()]
+MESSAGE_KEYS = [pair[1] for pair in nrc.NODE_RUNTIME_ALERT_KEYS.values()]
+ACTION_KEYS = list(nrc.NODE_RUNTIME_ACTION_KEYS.values())
 
 
 def test_every_kind_has_keys_and_level():
     assert set(nrc.NODE_RUNTIME_ALERT_KEYS) == {"critical", "high", "end_of_life"}
+    assert set(nrc.NODE_RUNTIME_ACTION_KEYS) == {"system", "portable"}
     assert nrc.NODE_RUNTIME_ALERT_LEVELS == {
         "critical": "critical", "high": "warning", "end_of_life": "warning",
     }
-    assert len(set(ALL_KEYS)) == 6
+    assert len(set(TITLE_KEYS + MESSAGE_KEYS + ACTION_KEYS)) == 8
 
 
-@pytest.mark.parametrize("key", ALL_KEYS)
-def test_alert_keys_exist_in_catalog_with_p1(key):
+@pytest.mark.parametrize("key, placeholders", (
+    [(key, {"{p1}"}) for key in TITLE_KEYS]
+    + [(key, {"{p1}", "{p2}"}) for key in MESSAGE_KEYS]
+    + [(key, set()) for key in ACTION_KEYS]
+))
+def test_alert_keys_exist_in_catalog(key, placeholders):
     # api.* のキーは frontend の「使われていないキー」の検査から外れるので、ここで確かめる。
     assert key.startswith("api.")
     table = json.loads((REPO_ROOT / "frontend/src/i18n/messages.json").read_text(encoding="utf-8"))
     entry = table[key]
     for locale in ("ja", "en"):
         assert isinstance(entry[locale], str) and entry[locale]
-        assert _placeholders(entry[locale]) == {"{p1}"}
+        assert _placeholders(entry[locale]) == placeholders
     assert "版" not in entry["ja"]
+
+
+def test_action_texts_in_catalog():
+    table = json.loads((REPO_ROOT / "frontend/src/i18n/messages.json").read_text(encoding="utf-8"))
+    system = table[nrc.NODE_RUNTIME_ACTION_KEYS["system"]]
+    portable = table[nrc.NODE_RUNTIME_ACTION_KEYS["portable"]]
+    # PATH 上の node は nodejs.org から入れ直し、フロントエンドごと起動し直す
+    assert "https://nodejs.org/" in system["ja"] and "https://nodejs.org/" in system["en"]
+    assert "窓をすべて閉じて" in system["ja"]
+    # .node は SAIVerse の更新で入れ替わる (nodejs.org から入れても直らない)
+    assert "nodejs.org" not in portable["ja"] and "nodejs.org" not in portable["en"]
+    assert "更新" in portable["ja"]
 
 
 def test_old_keys_are_gone():
@@ -279,48 +332,72 @@ def _patch_run(monkeypatch, *, stdout="", returncode=0, stderr="", exc=None):
     return calls
 
 
-def test_node_not_found_gives_no_alert_and_runs_nothing(monkeypatch):
+def test_node_not_found_gives_no_alert_and_runs_nothing(monkeypatch, tmp_path):
     _patch_which(monkeypatch, None)
     calls = _patch_run(monkeypatch, stdout="v26.15.0\n")
-    assert nrc.node_runtime_alerts(TODAY) == []
+    assert nrc.node_runtime_alerts(tmp_path, TODAY) == []
     assert calls == []
 
 
-def test_timeout_gives_no_alert(monkeypatch):
+def test_timeout_gives_no_alert(monkeypatch, tmp_path):
     _patch_which(monkeypatch, FAKE_NODE)
     _patch_run(monkeypatch, exc=subprocess.TimeoutExpired([FAKE_NODE, "--version"], 5))
-    assert nrc.node_runtime_alerts(TODAY) == []
+    assert nrc.node_runtime_alerts(tmp_path, TODAY) == []
 
 
-def test_oserror_gives_no_alert(monkeypatch):
+def test_run_that_never_returns_does_not_hold_up_startup(monkeypatch, tmp_path):
+    # Windows の subprocess.run は、孫のプロセスが出力をつないだままだと時間切れのあとも
+    # 戻らないことがある。戻らない run を差し替えて、見切って空を返すことを確かめる。
+    _patch_which(monkeypatch, FAKE_NODE)
+    monkeypatch.setattr(nrc, "NODE_VERSION_TIMEOUT_SECONDS", 0.2)
+    release = threading.Event()
+    started = threading.Event()
+
+    def blocking_run(args, **kwargs):
+        started.set()
+        release.wait(10)
+        return SimpleNamespace(returncode=0, stdout="v26.15.0\n", stderr="")
+
+    monkeypatch.setattr(nrc.subprocess, "run", blocking_run)
+    try:
+        began = time.monotonic()
+        assert nrc.node_runtime_alerts(tmp_path, TODAY) == []
+        assert time.monotonic() - began < 3
+        assert started.is_set()
+    finally:
+        release.set()
+
+
+def test_oserror_gives_no_alert(monkeypatch, tmp_path):
     _patch_which(monkeypatch, FAKE_NODE)
     _patch_run(monkeypatch, exc=OSError("cannot start"))
-    assert nrc.node_runtime_alerts(TODAY) == []
+    assert nrc.node_runtime_alerts(tmp_path, TODAY) == []
 
 
-def test_nonzero_exit_gives_no_alert(monkeypatch):
+def test_nonzero_exit_gives_no_alert(monkeypatch, tmp_path):
     _patch_which(monkeypatch, FAKE_NODE)
     _patch_run(monkeypatch, stdout="v26.15.0\n", returncode=1, stderr="boom")
-    assert nrc.node_runtime_alerts(TODAY) == []
+    assert nrc.node_runtime_alerts(tmp_path, TODAY) == []
 
 
 @pytest.mark.parametrize("stdout", ["not a version\n", "", "v20.0.0-nightly2026\n"])
-def test_unreadable_output_gives_no_alert(monkeypatch, stdout):
+def test_unreadable_output_gives_no_alert(monkeypatch, tmp_path, stdout):
     _patch_which(monkeypatch, FAKE_NODE)
     _patch_run(monkeypatch, stdout=stdout)
-    assert nrc.node_runtime_alerts(TODAY) == []
+    assert nrc.node_runtime_alerts(tmp_path, TODAY) == []
 
 
-def test_vulnerable_output_gives_one_alert(monkeypatch):
+def test_vulnerable_output_gives_one_alert(monkeypatch, tmp_path):
     _patch_which(monkeypatch, FAKE_NODE)
     calls = _patch_run(monkeypatch, stdout="v26.15.0\r\n")
 
-    (alert,) = nrc.node_runtime_alerts(TODAY)
+    (alert,) = nrc.node_runtime_alerts(tmp_path, TODAY)
 
     finding = nrc.classify_node_version((26, 15, 0), TODAY)
     assert alert == nrc.build_node_runtime_alert("v26.15.0", FAKE_NODE, finding)
     assert alert["level"] == "critical"
     assert alert["title"]["params"] == {"p1": "v26.15.0"}
+    assert alert["message"]["params"]["p2"] == SYSTEM_ACTION
     assert alert["details"]["executable"] == FAKE_NODE
 
     [(args, kwargs)] = calls
@@ -340,37 +417,87 @@ def test_vulnerable_output_gives_one_alert(monkeypatch):
     ("v24.22.1\n", "high"),
     ("v20.19.0\n", "end_of_life"),
 ])
-def test_warning_outputs_give_one_alert(monkeypatch, output, kind):
+def test_warning_outputs_give_one_alert(monkeypatch, tmp_path, output, kind):
     _patch_which(monkeypatch, FAKE_NODE)
     _patch_run(monkeypatch, stdout=output)
 
-    (alert,) = nrc.node_runtime_alerts(TODAY)
+    (alert,) = nrc.node_runtime_alerts(tmp_path, TODAY)
 
     assert alert["level"] == "warning"
     assert alert["title"]["$ui"] == nrc.NODE_RUNTIME_ALERT_KEYS[kind][0]
 
 
-def test_today_is_passed_through_to_the_end_of_life_check(monkeypatch):
+def test_today_is_passed_through_to_the_end_of_life_check(monkeypatch, tmp_path):
     _patch_which(monkeypatch, FAKE_NODE)
     _patch_run(monkeypatch, stdout="v22.24.0\n")
-    assert nrc.node_runtime_alerts(TODAY) == []
-    (alert,) = nrc.node_runtime_alerts(date(2027, 5, 1))
+    assert nrc.node_runtime_alerts(tmp_path, TODAY) == []
+    (alert,) = nrc.node_runtime_alerts(tmp_path, date(2027, 5, 1))
     assert alert["title"]["$ui"] == nrc.NODE_RUNTIME_ALERT_KEYS["end_of_life"][0]
 
 
 @pytest.mark.parametrize("output", ["v26.15.1\n", "v24.24.0\n", "v22.24.0\n", "v27.0.0\n"])
-def test_safe_output_gives_no_alert(monkeypatch, output):
+def test_safe_output_gives_no_alert(monkeypatch, tmp_path, output):
     _patch_which(monkeypatch, FAKE_NODE)
     _patch_run(monkeypatch, stdout=output)
-    assert nrc.node_runtime_alerts(TODAY) == []
+    assert nrc.node_runtime_alerts(tmp_path, TODAY) == []
 
 
-def test_unexpected_error_never_raises(monkeypatch):
+def test_unexpected_error_never_raises(monkeypatch, tmp_path):
     def broken_which(name):
         raise RuntimeError("unexpected")
 
     monkeypatch.setattr(nrc.shutil, "which", broken_which)
-    assert nrc.node_runtime_alerts(TODAY) == []
+    assert nrc.node_runtime_alerts(tmp_path, TODAY) == []
+
+
+# --- 調べる node の選び方 (.node が先、無ければ PATH) -------------------------------
+
+
+def _portable_node(project_dir: Path) -> Path:
+    path = project_dir / ".node" / ("node.exe" if sys.platform == "win32" else "node")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"")  # 起動はしない (subprocess.run は差し替える)
+    return path
+
+
+def test_portable_node_is_inspected_instead_of_path(monkeypatch, tmp_path):
+    portable = _portable_node(tmp_path)
+    _patch_which(monkeypatch, FAKE_NODE)
+    calls = _patch_run(monkeypatch, stdout="v24.22.1\n")
+
+    (alert,) = nrc.node_runtime_alerts(tmp_path, TODAY)
+
+    [(args, _kwargs)] = calls
+    assert args == [str(portable), "--version"]
+    assert alert["details"]["executable"] == str(portable)
+    assert alert["message"]["params"]["p2"] == PORTABLE_ACTION
+    assert alert["title"]["params"] == {"p1": "v24.22.1"}
+
+
+def test_portable_node_is_used_even_without_node_on_path(monkeypatch, tmp_path):
+    portable = _portable_node(tmp_path)
+    _patch_which(monkeypatch, None)
+    calls = _patch_run(monkeypatch, stdout="v20.19.0\n")
+
+    (alert,) = nrc.node_runtime_alerts(tmp_path, TODAY)
+
+    assert [args for args, _ in calls] == [[str(portable), "--version"]]
+    assert alert["message"]["params"]["p2"] == PORTABLE_ACTION
+
+
+@pytest.mark.parametrize("make_dir", [False, True])
+def test_path_node_is_inspected_without_portable_node(monkeypatch, tmp_path, make_dir):
+    if make_dir:
+        # .node のフォルダはあっても node が無ければ PATH を使う
+        (tmp_path / ".node").mkdir()
+    _patch_which(monkeypatch, FAKE_NODE)
+    calls = _patch_run(monkeypatch, stdout="v24.22.1\n")
+
+    (alert,) = nrc.node_runtime_alerts(tmp_path, TODAY)
+
+    assert [args for args, _ in calls] == [[FAKE_NODE, "--version"]]
+    assert alert["details"]["executable"] == FAKE_NODE
+    assert alert["message"]["params"]["p2"] == SYSTEM_ACTION
 
 
 # --- environment_alerts (起動時に startup_alerts へ積む) ---------------------------
@@ -402,6 +529,19 @@ def test_environment_alerts_includes_node_alert(tmp_path, monkeypatch, output, l
 
     assert [alert["id"] for alert in alerts] == [nrc.NODE_RUNTIME_ALERT_ID]
     assert alerts[0]["level"] == level
+
+
+@pytest.mark.usefixtures("_isolated_environment_alerts")
+def test_environment_alerts_passes_the_project_dir(tmp_path, monkeypatch):
+    portable = _portable_node(tmp_path)
+    _patch_which(monkeypatch, FAKE_NODE)
+    calls = _patch_run(monkeypatch, stdout="v24.22.1\n")
+
+    alerts = environment_alerts.environment_alerts(tmp_path)
+
+    assert [alert["id"] for alert in alerts] == [nrc.NODE_RUNTIME_ALERT_ID]
+    assert alerts[0]["message"]["params"]["p2"] == PORTABLE_ACTION
+    assert [args for args, _ in calls] == [[str(portable), "--version"]]
 
 
 @pytest.mark.usefixtures("_isolated_environment_alerts")
