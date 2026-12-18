@@ -8583,6 +8583,22 @@
     "ja": "古いファイルの場所",
     "en": "Old file location"
   },
+  "components.SystemAlertBanner.nodeVersion": {
+    "ja": "Node.js のバージョン",
+    "en": "Node.js version"
+  },
+  "components.SystemAlertBanner.executable": {
+    "ja": "実行ファイルの場所",
+    "en": "Executable location"
+  },
+  "components.SystemAlertBanner.fixedIn": {
+    "ja": "修正の入ったバージョン",
+    "en": "Fixed in"
+  },
+  "components.SystemAlertBanner.advisories": {
+    "ja": "Node.js の告知",
+    "en": "Node.js advisories"
+  },
   "components.SystemAlertBanner.openNoticeReview": {
     "ja": "確認する",
     "en": "Review"
@@ -8686,6 +8702,38 @@
   "api.runtimeAlerts.conversationUnrunnable.noRunner": {
     "ja": "{persona} との会話を始められませんでした。返事を作る処理を起動できません。",
     "en": "The conversation with {persona} could not start. The reply process could not be started."
+  },
+  "api.startupAlerts.nodeRuntime.critical.title": {
+    "ja": "Node.js（{p1}）に重大な脆弱性があります",
+    "en": "Node.js ({p1}) has a critical security vulnerability"
+  },
+  "api.startupAlerts.nodeRuntime.critical.message": {
+    "ja": "お使いの Node.js（{p1}）には重大な脆弱性があります。{p2}",
+    "en": "The Node.js on this computer ({p1}) has a critical security vulnerability. {p2}"
+  },
+  "api.startupAlerts.nodeRuntime.high.title": {
+    "ja": "Node.js（{p1}）に脆弱性の修正が入っていません",
+    "en": "Node.js ({p1}) is missing security fixes"
+  },
+  "api.startupAlerts.nodeRuntime.high.message": {
+    "ja": "お使いの Node.js（{p1}）には、重大度の高い脆弱性の修正が入っていません。{p2}",
+    "en": "The Node.js on this computer ({p1}) is missing fixes for high-severity security vulnerabilities. {p2}"
+  },
+  "api.startupAlerts.nodeRuntime.endOfLife.title": {
+    "ja": "Node.js（{p1}）はサポートが終わったバージョンです",
+    "en": "Node.js ({p1}) is no longer supported"
+  },
+  "api.startupAlerts.nodeRuntime.endOfLife.message": {
+    "ja": "お使いの Node.js（{p1}）はサポートが終わっていて、脆弱性の修正が届きません。{p2}",
+    "en": "The Node.js on this computer ({p1}) is no longer supported and does not receive security fixes. {p2}"
+  },
+  "api.startupAlerts.nodeRuntime.action.system": {
+    "ja": "https://nodejs.org/ から最新の LTS バージョンを入れ直し、SAIVerse の窓をすべて閉じてから起動し直してください。",
+    "en": "Install the latest LTS version from https://nodejs.org/, close all SAIVerse windows, and start SAIVerse again."
+  },
+  "api.startupAlerts.nodeRuntime.action.portable": {
+    "ja": "SAIVerse を最新のバージョンに更新してください。SAIVerse が使う Node.js も一緒に更新されます。",
+    "en": "Update SAIVerse to the latest version. The Node.js that SAIVerse uses is updated with it."
   },
   "api.noUtterance.gateClosed": {
     "ja": "このペルソナ宛ての未配送の記録を配れなかったため、実行を始められませんでした。",

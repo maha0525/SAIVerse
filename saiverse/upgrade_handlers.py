@@ -1730,4 +1730,24 @@ HANDLERS: List[UpgradeHandler] = [
         run=_no_op_ai_upgrade,
         description="Empty release edge 0.3.40 -> 0.3.41 (no schema or world-data changes).",
     ),
+    # ---- v0.3.42 ----
+    # 既知の脆弱な Node.js で動いていることを起動時の上部バナーで知らせる警告 (#566) と、
+    # Gemini Helium (有料 Tier・無料枠) の追加および番号なし次世代モデル名対応 (#567)。
+    # DB スキーマ変更は無く、世界のデータを書き換える処理も無いため、このバージョンのエッジは空。
+    UpgradeHandler(
+        name="city_noop_v0_3_42",
+        scope="city",
+        from_version="0.3.41",
+        to_version="0.3.42",
+        run=_no_op_city_upgrade,
+        description="Empty release edge 0.3.41 -> 0.3.42 (no schema or world-data changes).",
+    ),
+    UpgradeHandler(
+        name="ai_noop_v0_3_42",
+        scope="ai",
+        from_version="0.3.41",
+        to_version="0.3.42",
+        run=_no_op_ai_upgrade,
+        description="Empty release edge 0.3.41 -> 0.3.42 (no schema or world-data changes).",
+    ),
 ]

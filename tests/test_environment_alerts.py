@@ -25,6 +25,8 @@ def _no_real_addons_or_data(tmp_path: Path, monkeypatch):  # type: ignore[no-unt
     # The test interpreter may be of another series than the recommended one;
     # the tests of that banner below remove this.
     monkeypatch.setenv(environment_alerts.ALLOW_NON_RECOMMENDED_PYTHON_ENV, "1")
+    # Do not run a real node; its banner is tested in tests/test_node_runtime_check.py.
+    monkeypatch.setattr(environment_alerts, "node_runtime_alerts", lambda project_dir: [])
 
 
 def _write_entry(base: Path, record: Path) -> None:
