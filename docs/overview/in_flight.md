@@ -48,7 +48,7 @@
 
 | 状態 | 案件 | 次アクション | 誰待ち | doc / issue | 更新 |
 |---|---|---|---|---|---|
-| 🟣 検証待ち | 画面のサーバーが脆弱な Node.js で動いていたら、画面上部のお知らせのバナーで知らせる | develop 向けの PR に載っている。次 = まはーが PR を確認してマージし、本番の画面にバナー (24.22.1 なら修正が入っていない警告) が出ることと、Node.js を更新して起動し直すと消えることを確かめる。 | まはー (PR の確認と実機確認) | [intent](../intent/node_runtime_check.md) | 2026-12-18 |
+| 🟣 検証待ち | 画面のサーバーが脆弱な Node.js で動いていたら、画面上部のお知らせのバナーで知らせる | develop に入り v0.3.42 に載る (本番の画面で 24.22.1 の修正未適用警告が出ることを確認済み)。次 = まはーが Node.js を更新して起動し直し、警告バナーが消えることを確かめる。 | まはー (Node.js 更新後の実機確認) | [intent](../intent/node_runtime_check.md) | 2026-12-19 |
 | 🟣 検証待ち | macOS で SearXNG の editable install 用 `.pth` に `UF_HIDDEN` が付いて `No module named 'searx'` になる | SearXNG を `.pth` 不要の通常インストール (`installer_revision = 3`) へ切り替える修正は v0.3.40 で発行済み。次 = macOS 実機で `No module named 'searx'` が再発しないことと、報告者の `markdown_it` 停止要因を切り分ける。 | まはー (案内) → Mac 利用者 | [issue](../issues/macos_searxng_editable_pth_uf_hidden.md) / [intent](../intent/searxng_installation.md) | 2026-12-16 |
 | 🟣 検証待ち | OpenAI Responses API 明示的プロンプトキャッシュ対応（`prompt_cache_options` / `prompt_cache_breakpoint`） | GPT-6 系 8 モデル向けの `openai_explicit` 実装は v0.3.40 で発行済み。次 = 実機で 2 ターン目以降のキャッシュヒット率を確認する。 | まはー (実機検証) | [intent](../intent/openai_responses_explicit_cache.md) | 2026-12-16 |
 | 🟣 検証待ち | GPT-6.3 Astra ネイティブ動画理解（`video_read` `server` モード・Responses API 正規移行 第 3 弾） | OpenAI Files API アップロード・永続キャッシュ・重複セレクタ排除を含む実装は v0.3.40 で発行済み。次 = 実機で動画添付会話と Sluice 共存を確認する。 | まはー (実機検証) | [intent](../intent/openai_responses_video.md) | 2026-12-16 |
