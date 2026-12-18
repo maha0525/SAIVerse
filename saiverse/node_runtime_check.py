@@ -2,11 +2,12 @@
 
 フロントエンド (Next.js) は ``start.bat`` / ``start.sh`` が ``npm start`` で起動する。
 調べる ``node`` は、SAIVerse の他の場所と同じ決まりで選ぶ (:func:`select_node`):
-SAIVerse のフォルダに ``.node`` の ``node`` (Windows では ``.node\\node.exe``) があれば
-それ、無ければ PATH 上の ``node``。``start.bat`` / ``start-dev.bat`` は ``.node`` を
-PATH の先頭に足してからフロントエンドを起動し、SAIVerse の更新処理 (``scripts/update_engine.py``
-の ``_find_npm``) も ``.node`` を先に選ぶので、フロントエンドが動いている ``node`` と
-同じものになる。
+Windows では、SAIVerse のフォルダに ``.node\\node.exe`` があればそれ、無ければ PATH 上の
+``node``。``start.bat`` / ``start-dev.bat`` は ``.node`` を PATH の先頭に足してから
+フロントエンドを起動し、SAIVerse の更新処理 (``scripts/update_engine.py`` の ``_find_npm``)
+も ``.node`` を先に選ぶので、フロントエンドが動いている ``node`` と同じものになる。
+macOS / Linux では ``.node`` を使わない (``start.sh`` は PATH 上の ``node`` で動かす) ので、
+常に PATH 上の ``node`` を調べる。
 
 当たるバージョンなら、画面上部のお知らせのバナー (``manager.startup_alerts``、
 ``GET /api/system/alerts``) に載せる警告 (:func:`node_runtime_alerts`) を返す。
@@ -278,16 +279,28 @@ def build_node_runtime_alert(
     }
 
 
+def _portable_node_supported() -> bool:
+    """SAIVerse が ``.node`` の Node.js でフロントエンドを動かす OS か。
+
+    ``.node`` を入れるのは ``setup.bat`` (``scripts/install_node_portable.ps1``)、
+    PATH の先頭に置くのは ``start.bat`` / ``start-dev.bat``、入れ替えるのは
+    ``scripts/update_engine.py`` の ``refresh_portable_node`` で、どれも Windows だけ。
+    macOS / Linux の ``start.sh`` は PATH 上の ``node`` で動かす。
+    """
+    return sys.platform == "win32"
+
+
 def select_node(project_dir: Path) -> Optional[Tuple[str, bool]]:
     """調べる ``node`` の場所と、それが ``.node`` のものかどうかを返す。無ければ None。
 
-    ``project_dir / ".node"`` の ``node`` (Windows では ``node.exe``) があればそれ、
-    無ければ PATH 上の ``node``。``start.bat`` と ``scripts/update_engine.py`` の
-    ``_find_npm`` と同じ選び方。
+    Windows では ``project_dir / ".node" / "node.exe"`` があればそれ (``start.bat`` と
+    同じ選び方)、無ければ PATH 上の ``node``。macOS / Linux は常に PATH 上の ``node``
+    (:func:`_portable_node_supported`)。
     """
-    portable = Path(project_dir) / ".node" / ("node.exe" if sys.platform == "win32" else "node")
-    if portable.is_file():
-        return str(portable), True
+    if _portable_node_supported():
+        portable = Path(project_dir) / ".node" / "node.exe"
+        if portable.is_file():
+            return str(portable), True
     node_path = shutil.which("node")
     if not node_path:
         return None

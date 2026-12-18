@@ -450,18 +450,20 @@ def test_unexpected_error_never_raises(monkeypatch, tmp_path):
     assert nrc.node_runtime_alerts(tmp_path, TODAY) == []
 
 
-# --- 調べる node の選び方 (.node が先、無ければ PATH) -------------------------------
+# --- 調べる node の選び方 (Windows は .node が先、無ければ PATH) -------------------------------
 
 
-def _portable_node(project_dir: Path) -> Path:
-    path = project_dir / ".node" / ("node.exe" if sys.platform == "win32" else "node")
+def _portable_node(project_dir: Path, monkeypatch) -> Path:  # type: ignore[no-untyped-def]
+    """``.node`` を使う OS (Windows) として扱い、``.node\\node.exe`` を置く。"""
+    monkeypatch.setattr(nrc, "_portable_node_supported", lambda: True)
+    path = project_dir / ".node" / "node.exe"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"")  # 起動はしない (subprocess.run は差し替える)
     return path
 
 
 def test_portable_node_is_inspected_instead_of_path(monkeypatch, tmp_path):
-    portable = _portable_node(tmp_path)
+    portable = _portable_node(tmp_path, monkeypatch)
     _patch_which(monkeypatch, FAKE_NODE)
     calls = _patch_run(monkeypatch, stdout="v24.22.1\n")
 
@@ -475,7 +477,7 @@ def test_portable_node_is_inspected_instead_of_path(monkeypatch, tmp_path):
 
 
 def test_portable_node_is_used_even_without_node_on_path(monkeypatch, tmp_path):
-    portable = _portable_node(tmp_path)
+    portable = _portable_node(tmp_path, monkeypatch)
     _patch_which(monkeypatch, None)
     calls = _patch_run(monkeypatch, stdout="v20.19.0\n")
 
@@ -497,6 +499,21 @@ def test_path_node_is_inspected_without_portable_node(monkeypatch, tmp_path, mak
 
     assert [args for args, _ in calls] == [[FAKE_NODE, "--version"]]
     assert alert["details"]["executable"] == FAKE_NODE
+    assert alert["message"]["params"]["p2"] == SYSTEM_ACTION
+
+
+@pytest.mark.parametrize("name", ["node", "node.exe"])
+def test_portable_node_is_ignored_where_saiverse_does_not_use_it(monkeypatch, tmp_path, name):
+    # macOS / Linux の start.sh は .node を使わず PATH 上の node で動かす
+    monkeypatch.setattr(nrc, "_portable_node_supported", lambda: False)
+    (tmp_path / ".node").mkdir()
+    (tmp_path / ".node" / name).write_bytes(b"")
+    _patch_which(monkeypatch, FAKE_NODE)
+    calls = _patch_run(monkeypatch, stdout="v24.22.1\n")
+
+    (alert,) = nrc.node_runtime_alerts(tmp_path, TODAY)
+
+    assert [args for args, _ in calls] == [[FAKE_NODE, "--version"]]
     assert alert["message"]["params"]["p2"] == SYSTEM_ACTION
 
 
@@ -533,7 +550,7 @@ def test_environment_alerts_includes_node_alert(tmp_path, monkeypatch, output, l
 
 @pytest.mark.usefixtures("_isolated_environment_alerts")
 def test_environment_alerts_passes_the_project_dir(tmp_path, monkeypatch):
-    portable = _portable_node(tmp_path)
+    portable = _portable_node(tmp_path, monkeypatch)
     _patch_which(monkeypatch, FAKE_NODE)
     calls = _patch_run(monkeypatch, stdout="v24.22.1\n")
 

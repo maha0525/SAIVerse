@@ -37,7 +37,7 @@ SAIVerse の画面のサーバー (Next.js) は Node.js で動く。その Node.
 
 ## 調べる Node.js の選び方
 
-SAIVerse のフォルダに `.node` (セットアップのときに、Node.js の無い Windows 環境へ入れる SAIVerse 専用の Node.js) があればそれを使い、無ければ OS のコマンド検索先 (環境変数 PATH) にある `node` を使う。`start.bat`・`start-dev.bat` では `.node` を PATH の先頭に置いていて、SAIVerse の更新処理 (`scripts/update_engine.py` の `_find_npm`) でも `.node` を優先して使う。バックエンドで PATH の `node` だけを見ると、更新のあとに食い違うことがある (2026-12-18 の Codex のレビューで指摘)。
+Windows では、SAIVerse のフォルダに `.node` (セットアップのときに、Node.js の無い Windows 環境へ入れる SAIVerse 専用の Node.js) があればそれを使い、無ければ OS のコマンド検索先 (環境変数 PATH) にある `node` を使う。`start.bat`・`start-dev.bat` では `.node` を PATH の先頭に置いていて、SAIVerse の更新処理 (`scripts/update_engine.py` の `_find_npm`) でも `.node` を優先して使う。バックエンドで PATH の `node` だけを見ると、更新のあとに食い違うことがある (2026-12-18 の Codex のレビューで指摘)。macOS と Linux では `.node` を使わない (`start.sh` は PATH の `node` で画面のサーバーを動かす) ので、常に PATH の `node` を調べる。
 
 `.node` の人は、nodejs.org から入れ直しても SAIVerse が `.node` を使い続けるので、案内は「SAIVerse を最新のバージョンに更新してください」になる。SAIVerse を更新すると、更新処理によって `.node` が `scripts/install_node_portable.ps1` に指定された固定のバージョンへ入れ替わる。
 
