@@ -24,10 +24,12 @@
 - オフラインのバックアップ・復元操作 (世界スナップショットの作成・復元、ペルソナの
   記憶の復元) の失敗。``update_engine`` が ``BACKUP_OPERATION_FAILURE_RECORD`` に書く。
   その操作で起きた出来事の知らせなので、ここで読んだら消す
-- PATH 上の Node.js (フロントエンドが動いている ``node``) が、既知の重大な脆弱性に当たる
-  バージョンであること (``saiverse/node_runtime_check.py`` の ``VULNERABLE_NODE_RANGES``)。
-  入れ直すまで起動のたびに出す。この警告だけ ``level`` が ``critical`` で、バナーを
-  開かなくても本文が見える
+- PATH 上の Node.js (フロントエンドが動いている ``node``) が、脆弱性の修正の入っていない
+  バージョンであること (``saiverse/node_runtime_check.py``)。種類は三つで、当たるもののうち
+  一番重いものを 1 件だけ出す: 重大度 critical の勧告の修正が入っていない (``level`` が
+  ``critical`` で、バナーを開かなくても本文が見える)、重大度 high の勧告の修正が入って
+  いない (``warning``)、サポートが終わったバージョン (``warning``)。表は
+  ``NODE_ADVISORIES`` と ``SUPPORTED_NODE_LINES``。入れ直すまで起動のたびに出す
 
 どれも起動を止めないため、例外は出さない。
 """
