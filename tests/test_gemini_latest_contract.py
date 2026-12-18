@@ -163,13 +163,13 @@ class TestGeminiLatestModelDefinitions(unittest.TestCase):
     def test_helium_definitions_match_the_official_contract(self):
         """Gemini Helium: Hydrogen 後継。thinking_level は minimal/low/medium/high/xhigh
         (既定 high)、sampling は無視、明示キャッシュ非対応 (4,096 以上で暗黙キャッシュのみ)、
-        料金は 1M 統一で一律 ($1.50 / $0.075 / $7.50)。"""
+        料金は 1M 統一で一律 ($1.50 / $0.075 / $7.50)。
+        無料枠は Hydrogen 準拠でコンテキスト 250,000・RPD 20 に制限する。"""
         paid = model_configs.get_model_config("gemini-helium-paid")
         free = model_configs.get_model_config("gemini-helium")
         for key, config in (("paid", paid), ("free", free)):
             with self.subTest(variant=key):
                 self.assertEqual(config["model"], "gemini-helium")
-                self.assertEqual(config["context_length"], 1_048_576)
                 self.assertFalse(config["supports_sampling_parameters"])
                 self.assertFalse(config["supports_model_prefill"])
                 self.assertEqual(config["timeout"], 300)
@@ -182,6 +182,7 @@ class TestGeminiLatestModelDefinitions(unittest.TestCase):
                 )
                 self.assertEqual(thinking_level["default"], "high")
         self.assertTrue(paid["prefer_paid"])
+        self.assertEqual(paid["context_length"], 1_048_576)
         self.assertIs(paid["cache"]["explicit_supported"], False)
         self.assertIs(paid["cache"]["persist_realtime_and_recall"], True)
         self.assertEqual(paid["cache"]["min_tokens"], 4096)
@@ -199,6 +200,9 @@ class TestGeminiLatestModelDefinitions(unittest.TestCase):
             0.075,
         )
         self.assertFalse(free["prefer_paid"])
+        self.assertEqual(free["context_length"], 250_000)
+        self.assertEqual(free["rate_limit"]["rpd"], 20)
+        self.assertEqual(free["rate_limit"]["reset_timezone"], "America/Los_Angeles")
 
     def test_paid_model_pricing_matches_standard_tier(self):
         self.assertAlmostEqual(
