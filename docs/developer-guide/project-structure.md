@@ -12,7 +12,7 @@ SAIVerse/
 ├── start.bat / start.sh    # 起動スクリプト
 ├── update.bat / update.sh  # アップデートスクリプト
 ├── requirements.txt        # Python 依存の意図 (下限と理由つきの上限。人が書く)
-├── requirements.lock       # 検証済みの版を全部固定した一覧 (機械生成。setup / update はこれを読む)
+├── requirements.lock       # 検証済みのバージョンを全部固定した一覧 (機械生成。setup / update はこれを読む)
 ├── CLAUDE.md / AGENTS.md   # AI エージェント向け作業指示
 │
 ├── saiverse/               # コアパッケージ（マネージャ・設定・ユーティリティ）
@@ -189,7 +189,7 @@ api/
 
 ### scripts/
 
-SearXNG のセットアップは `setup_searxng.ps1` / `.sh` から共通の `searxng_install.py` を呼ぶ。`searxng_pin.json` が採用コミットの正典、`searxng_config.py` が取得・設定マージ・起動の参照先を揃える。固定版の公式 ZIP を `.searxng-src/<commit>/` へ取得し、依存は専用 `.searxng-venv/` へ導入する（[intent](../intent/searxng_installation.md)）。更新のときは `update_engine.py` の `update_dependencies`（パッケージを入れ直す関数）も同じ `searxng_install.py check` / `setup` を呼ぶ（[intent](../intent/update_completes_with_new_code.md)）。
+SearXNG のセットアップは `setup_searxng.ps1` / `.sh` から共通の `searxng_install.py` を呼ぶ。`searxng_pin.json` が採用コミットの正典、`searxng_config.py` が取得・設定マージ・起動の参照先を揃える。固定したバージョンの公式 ZIP を `.searxng-src/<commit>/` へ取得し、依存は専用 `.searxng-venv/` へ導入する（[intent](../intent/searxng_installation.md)）。更新のときは `update_engine.py` の `update_dependencies`（パッケージを入れ直す関数）も同じ `searxng_install.py check` / `setup` を呼ぶ（[intent](../intent/update_completes_with_new_code.md)）。
 
 `setup.bat` / `setup.sh` は Python 3.13 を名指しで探し、`.venv` の確かめ・作り直し・後片付けを `setup_venv.py` に、アドオンのパッケージの入れ直し (新しい `.venv` を作った回の、本体の `.venv` に入れる step の走らせ直しと、アドオン専用の Python 環境の作り直し) を `rebuild_addon_envs.py` に任せる。setup.bat が表示する日本語と英語の文は `setup_messages/` にある。`.venv`・アドオン専用の環境・SearXNG の venv を消す・改名する前に書き、全部終わってから消す「やりかけの記録」(`.setup_in_progress/` の中の、一つにつき一つのファイル) の読み書きは `setup_in_progress.py` (標準ライブラリだけ) にある（[intent §2-7](../intent/dependency_management.md)）。
 
