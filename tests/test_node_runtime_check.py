@@ -191,7 +191,6 @@ def test_critical_alert_shape():
         "details": {
             "node": "v26.14.0",
             "executable": FAKE_NODE,
-            "kind": "critical",
             "fixed_in": "26.15.1",
             "advisories": [JSON_PARSE, DECEMBER],
         },
@@ -210,13 +209,12 @@ def test_high_alert_shape():
     assert alert["details"] == {
         "node": "v24.22.1",
         "executable": FAKE_NODE,
-        "kind": "high",
         "fixed_in": "24.24.0",
         "advisories": [DECEMBER],
     }
 
 
-def test_end_of_life_alert_shape_has_no_fixed_in():
+def test_end_of_life_alert_shape_has_no_fixed_in_or_advisories():
     finding = nrc.classify_node_version((20, 19, 0), TODAY)
     alert = nrc.build_node_runtime_alert("v20.19.0", FAKE_NODE, finding)
 
@@ -228,8 +226,6 @@ def test_end_of_life_alert_shape_has_no_fixed_in():
     assert alert["details"] == {
         "node": "v20.19.0",
         "executable": FAKE_NODE,
-        "kind": "end_of_life",
-        "advisories": [],
     }
 
 
@@ -351,7 +347,7 @@ def test_warning_outputs_give_one_alert(monkeypatch, output, kind):
     (alert,) = nrc.node_runtime_alerts(TODAY)
 
     assert alert["level"] == "warning"
-    assert alert["details"]["kind"] == kind
+    assert alert["title"]["$ui"] == nrc.NODE_RUNTIME_ALERT_KEYS[kind][0]
 
 
 def test_today_is_passed_through_to_the_end_of_life_check(monkeypatch):
@@ -359,7 +355,7 @@ def test_today_is_passed_through_to_the_end_of_life_check(monkeypatch):
     _patch_run(monkeypatch, stdout="v22.24.0\n")
     assert nrc.node_runtime_alerts(TODAY) == []
     (alert,) = nrc.node_runtime_alerts(date(2027, 5, 1))
-    assert alert["details"]["kind"] == "end_of_life"
+    assert alert["title"]["$ui"] == nrc.NODE_RUNTIME_ALERT_KEYS["end_of_life"][0]
 
 
 @pytest.mark.parametrize("output", ["v26.15.1\n", "v24.24.0\n", "v22.24.0\n", "v27.0.0\n"])

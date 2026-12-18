@@ -232,14 +232,16 @@ def build_node_runtime_alert(
     from api.ui_messages import ui_message
 
     title_key, message_key = NODE_RUNTIME_ALERT_KEYS[finding.kind]
+    # 種類は見出しの文で伝わるので details には入れない (SystemAlertBanner は ``kind`` の
+    # 項目を旧ログの検算の状態として訳すため、入れると英語の値が「状態」の欄に出る)。
     details: Dict[str, Any] = {
         "node": version_text,
         "executable": executable,
-        "kind": finding.kind,
     }
     if finding.fixed_in is not None:
         details["fixed_in"] = _format_version(finding.fixed_in)
-    details["advisories"] = list(finding.advisories)
+    if finding.advisories:
+        details["advisories"] = list(finding.advisories)
     return {
         "id": NODE_RUNTIME_ALERT_ID,
         "level": NODE_RUNTIME_ALERT_LEVELS[finding.kind],

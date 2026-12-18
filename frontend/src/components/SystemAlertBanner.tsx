@@ -253,6 +253,10 @@ function formatKey(key: string): string {
         imported_rows: uiText("components.SystemAlertBanner.text028"),
         live_rows: uiText("components.SystemAlertBanner.text029"),
         path: uiText("components.SystemAlertBanner.text030"),
+        node: uiText("components.SystemAlertBanner.nodeVersion"),
+        executable: uiText("components.SystemAlertBanner.executable"),
+        fixed_in: uiText("components.SystemAlertBanner.fixedIn"),
+        advisories: uiText("components.SystemAlertBanner.advisories"),
     };
     return labels[key] || key;
 }

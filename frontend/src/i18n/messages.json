@@ -8583,6 +8583,22 @@
     "ja": "古いファイルの場所",
     "en": "Old file location"
   },
+  "components.SystemAlertBanner.nodeVersion": {
+    "ja": "Node.js のバージョン",
+    "en": "Node.js version"
+  },
+  "components.SystemAlertBanner.executable": {
+    "ja": "実行ファイルの場所",
+    "en": "Executable location"
+  },
+  "components.SystemAlertBanner.fixedIn": {
+    "ja": "修正の入ったバージョン",
+    "en": "Fixed in"
+  },
+  "components.SystemAlertBanner.advisories": {
+    "ja": "Node.js の告知",
+    "en": "Node.js advisories"
+  },
   "components.SystemAlertBanner.openNoticeReview": {
     "ja": "確認する",
     "en": "Review"
