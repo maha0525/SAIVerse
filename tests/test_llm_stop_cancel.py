@@ -423,6 +423,8 @@ def test_provider_timeout_and_retry_defaults_unified():
         "gemini-4-hydrogen.json",
         "gemini-4-hydrogen-paid.json",
         "gemini-4-neon.json",
+        "gemini-helium.json",
+        "gemini-helium-paid.json",
     ):
         cfg = json.loads((Path("builtin_data/models") / name).read_text(encoding="utf-8"))
         assert cfg["timeout"] == 300, f"{name} timeout should be 300"

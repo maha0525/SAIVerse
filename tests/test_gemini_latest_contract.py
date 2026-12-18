@@ -9,7 +9,12 @@ from unittest.mock import MagicMock, patch
 from google.genai import types
 
 from llm_clients.exceptions import InvalidRequestError
-from llm_clients.gemini import GeminiClient, _gemini_version, _is_gemini_3_or_later
+from llm_clients.gemini import (
+    GeminiClient,
+    _gemini_version,
+    _is_gemini_3_or_later,
+    _uses_latest_generate_content_contract,
+)
 from saiverse import model_configs
 from sea.runtime_llm import _resolve_tool_call_id
 
@@ -155,6 +160,46 @@ class TestGeminiLatestModelDefinitions(unittest.TestCase):
             0.15,
         )
 
+    def test_helium_definitions_match_the_official_contract(self):
+        """Gemini Helium: Hydrogen 後継。thinking_level は minimal/low/medium/high/xhigh
+        (既定 high)、sampling は無視、明示キャッシュ非対応 (4,096 以上で暗黙キャッシュのみ)、
+        料金は 1M 統一で一律 ($1.50 / $0.075 / $7.50)。"""
+        paid = model_configs.get_model_config("gemini-helium-paid")
+        free = model_configs.get_model_config("gemini-helium")
+        for key, config in (("paid", paid), ("free", free)):
+            with self.subTest(variant=key):
+                self.assertEqual(config["model"], "gemini-helium")
+                self.assertEqual(config["context_length"], 1_048_576)
+                self.assertFalse(config["supports_sampling_parameters"])
+                self.assertFalse(config["supports_model_prefill"])
+                self.assertEqual(config["timeout"], 300)
+                for name in ("temperature", "top_p", "top_k"):
+                    self.assertNotIn(name, config["parameters"])
+                thinking_level = config["parameters"]["thinking_level"]
+                self.assertEqual(
+                    thinking_level["options"],
+                    ["minimal", "low", "medium", "high", "xhigh"],
+                )
+                self.assertEqual(thinking_level["default"], "high")
+        self.assertTrue(paid["prefer_paid"])
+        self.assertIs(paid["cache"]["explicit_supported"], False)
+        self.assertIs(paid["cache"]["persist_realtime_and_recall"], True)
+        self.assertEqual(paid["cache"]["min_tokens"], 4096)
+        self.assertAlmostEqual(
+            model_configs.calculate_cost("gemini-helium-paid", 1_000_000, 1_000_000),
+            9.0,
+        )
+        self.assertAlmostEqual(
+            model_configs.calculate_cost(
+                "gemini-helium-paid",
+                1_000_000,
+                0,
+                cached_tokens=1_000_000,
+            ),
+            0.075,
+        )
+        self.assertFalse(free["prefer_paid"])
+
     def test_paid_model_pricing_matches_standard_tier(self):
         self.assertAlmostEqual(
             model_configs.calculate_cost("gemini-3.7-flash-paid", 1_000_000, 1_000_000),
@@ -183,11 +228,13 @@ class TestGeminiGenerationDetection(unittest.TestCase):
         self.assertEqual(_gemini_version("gemini-3.8-flash"), (3, 8))
         self.assertEqual(_gemini_version("gemini-3-flash-preview"), (3, 0))
         self.assertEqual(_gemini_version("gemini-2.5-flash"), (2, 5))
+        self.assertIsNone(_gemini_version("gemini-helium"))
         self.assertIsNone(_gemini_version("learnlm-2.0-flash"))
         self.assertIsNone(_gemini_version(""))
 
     def test_generation_flags_follow_the_version(self):
         expected = {
+            "gemini-helium": True,
             "gemini-4-argon": True,
             "gemini-3-flash-preview": True,
             "gemini-3.8-flash": True,
@@ -201,8 +248,30 @@ class TestGeminiGenerationDetection(unittest.TestCase):
                 self.assertIs(client._is_gemini_3_or_later, later)
                 self.assertIs(_is_gemini_3_or_later(model), later)
 
+    def test_helium_uses_latest_contract_without_model_config(self):
+        """番号を省いた次世代名 gemini-helium も config 無しで最新契約・思考対応と判定する。"""
+        self.assertTrue(_uses_latest_generate_content_contract("gemini-helium"))
+        client = _make_client("gemini-helium")
+        self.assertTrue(client._is_gemini_3_or_later)
+        self.assertTrue(client._include_thoughts)
+        self.assertFalse(client._supports_sampling_parameters)
+        self.assertFalse(client._supports_model_prefill)
+        client.prefer_minimal_reasoning()
+        self.assertEqual(client._thinking_level, "low")
+        self.assertIsNone(client._thinking_budget)
+
+    def test_unknown_versionless_model_with_thinking_level_param_is_treated_as_modern(self):
+        """将来の番号なしカスタムモデルも parameters.thinking_level があれば 3 以降扱い。"""
+        client = _make_client(
+            "gemini-future-element",
+            config={"parameters": {"thinking_level": {"options": ["low", "high"], "default": "high"}}},
+        )
+        self.assertTrue(client._is_gemini_3_or_later)
+        self.assertTrue(client._include_thoughts)
+
     def test_include_thoughts_is_auto_enabled_for_2_5_and_3_or_later(self):
         expected = {
+            "gemini-helium": True,
             "gemini-4-argon": True,
             "gemini-3-flash-preview": True,
             "gemini-3.8-flash": True,
