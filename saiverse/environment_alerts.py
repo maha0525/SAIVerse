@@ -1,6 +1,6 @@
 """起動前・setup で起きた環境の失敗を、画面のバナー (startup_alerts) に出す。
 
-本体の起動時に main.py から一度だけ呼ぶ。集めるのは次の六つ:
+本体の起動時に main.py から一度だけ呼ぶ。集めるのは次の八つ:
 
 - 更新・起動前のパッケージの入れ直しの失敗 (``saiverse/update_dependencies_alert.py``)
 - setup.bat / setup.sh と更新でのアドオンのパッケージの入れ直しの失敗 (本体の ``.venv`` に
@@ -21,6 +21,17 @@
   (``RECOMMENDED_PYTHON_SERIES``) でないこと。``.venv`` は作ったときの Python の系列の
   まま動き続け、Update ボタンの更新では作り直されない。作り直すのは setup だけなので、
   setup を実行しない人はここでしか気づけない
+- オフラインのバックアップ・復元操作 (世界スナップショットの作成・復元、ペルソナの
+  記憶の復元) の失敗。``update_engine`` が ``BACKUP_OPERATION_FAILURE_RECORD`` に書く。
+  その操作で起きた出来事の知らせなので、ここで読んだら消す
+- フロントエンドが動いている Node.js (SAIVerse のフォルダの ``.node`` があればそれ、
+  無ければ PATH 上の ``node``) が、脆弱性の修正の入っていないバージョンであること
+  (``saiverse/node_runtime_check.py``)。種類は三つで、当たるもののうち一番重いものを
+  1 件だけ出す: 重大度 critical の勧告の修正が入っていない (``level`` が ``critical`` で、
+  バナーを開かなくても本文が見える)、重大度 high の勧告の修正が入っていない
+  (``warning``)、サポートが終わったバージョン (``warning``)。表は ``NODE_ADVISORIES`` と
+  ``SUPPORTED_NODE_LINES``。直し方は ``.node`` なら SAIVerse の更新、PATH 上の ``node``
+  なら nodejs.org からの入れ直し。直るまで起動のたびに出す
 
 どれも起動を止めないため、例外は出さない。
 """
@@ -33,6 +44,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List
 
+from saiverse.node_runtime_check import node_runtime_alerts
 from saiverse.update_dependencies_alert import update_dependencies_alerts
 
 LOGGER = logging.getLogger(__name__)
@@ -434,6 +446,7 @@ def environment_alerts(project_dir: Path) -> List[Dict[str, Any]]:
         lambda: searxng_restart_alerts(project_dir),
         lambda: backup_operation_failure_alerts(project_dir),
         python_series_alerts,
+        lambda: node_runtime_alerts(project_dir),
     ):
         try:
             alerts.extend(collect())
