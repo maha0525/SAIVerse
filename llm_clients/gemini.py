@@ -432,20 +432,34 @@ SAFETY_PARAM_TO_CATEGORY = {
 GROUNDING_TOOL = types.Tool(google_search=types.GoogleSearch())
 
 # 思考の深さ (thinking_level) の語彙のうち、Gemini 3 系のどの世代でも受け付ける
-# 最も浅い値。"minimal" は 3.5 Flash-Lite までの語彙で、3.7 以降では廃止されて
-# おり、送ると API エラーになる (builtin_data/models/gemini-3.*.json の
-# thinking_level.options と tests/test_gemini_latest_contract.py
-# test_thinking_levels_match_each_model_contract)。3.1 Pro のように
-# ["low", "high"] しか持たない世代もあるので、世代を跨いで安全なのは "low" だけ。
+# 最も浅い値。"minimal" は 3.7 / 3.8 や 4 Argon / Carbon / Hydrogen / Neon で
+# 廃止されており送ると API エラーになる (Gemini Helium で再び対応したが、3.1 Pro や
+# 上記世代では依然非対応。builtin_data/models/gemini-*.json の thinking_level.options
+# と tests/test_gemini_latest_contract.py を参照)。世代を跨いで安全なのは "low" だけ。
 MINIMAL_THINKING_LEVEL = "low"
+
+# バージョン番号を省いた命名 (``gemini-helium`` 等) の次世代 Gemini モデル。
+# 2026-12 の Gemini Helium は Gemini 4 Hydrogen の後継だが名前に数字を持たないため、
+# ``_gemini_version`` の正規表現だけでは世代判定から漏れてしまう。
+_GEMINI_VERSIONLESS_NEXT_GEN_PREFIXES: Tuple[str, ...] = (
+    "gemini-helium",
+)
+
+
+def _is_versionless_next_gen_gemini(model_lower: str) -> bool:
+    """バージョン番号を持たない次世代 Gemini モデル名か判定する。"""
+    return any(
+        model_lower == prefix or model_lower.startswith(f"{prefix}-")
+        for prefix in _GEMINI_VERSIONLESS_NEXT_GEN_PREFIXES
+    )
 
 
 def _gemini_version(model: str) -> Optional[Tuple[int, int]]:
     """Return ``(major, minor)`` parsed from a ``gemini-<major>[.<minor>]-...`` name.
 
     ``gemini-4-argon`` -> ``(4, 0)``, ``gemini-3.8-flash`` -> ``(3, 8)``.
-    Names that do not start with a version number (aliases, other vendors)
-    return ``None``.
+    Names that do not start with a version number (aliases, versionless
+    next-gen models like ``gemini-helium``, other vendors) return ``None``.
     """
     match = re.match(r"^gemini-(\d+)(?:\.(\d+))?(?:-|$)", (model or "").lower())
     if not match:
@@ -456,11 +470,14 @@ def _gemini_version(model: str) -> Optional[Tuple[int, int]]:
 def _is_gemini_3_or_later(model: str) -> bool:
     """Gemini 3 以降の世代か (thinking_level の世代、関数呼び出しに署名が要る世代)。
 
-    版番号で判定するので Gemini 4 以降も拾う。旧来の判定 (``"-3-"`` を含む /
-    ``gemini-3`` で始まる) も残し、これまで 3 系と判定していた名前が外れないようにする。
+    版番号で判定するので Gemini 4 以降も拾い、番号を省いた次世代名 (``gemini-helium``)
+    も拾う。旧来の判定 (``"-3-"`` を含む / ``gemini-3`` で始まる) も残し、これまで
+    3 系と判定していた名前が外れないようにする。
     """
     model_lower = (model or "").lower()
     if "-3-" in model_lower or model_lower.startswith("gemini-3"):
+        return True
+    if _is_versionless_next_gen_gemini(model_lower):
         return True
     version = _gemini_version(model_lower)
     return version is not None and version >= (3, 0)
@@ -470,11 +487,14 @@ def _uses_latest_generate_content_contract(model: str) -> bool:
     """Return whether *model* uses the July 2026 GenerateContent restrictions.
 
     Gemini 3.6 Flash and Gemini 3.5 Flash-Lite introduced the contract, and
-    Google documents it as applying to future Gemini releases as well.  Model
-    JSON capability flags can override this fallback for aliases or exceptions.
+    Google documents it as applying to future Gemini releases as well (including
+    versionless next-gen models such as ``gemini-helium``).  Model JSON
+    capability flags can override this fallback for aliases or exceptions.
     """
     model_lower = (model or "").lower()
     if model_lower.startswith("gemini-3.5-flash-lite"):
+        return True
+    if _is_versionless_next_gen_gemini(model_lower):
         return True
     version = _gemini_version(model_lower)
     if version is None:
@@ -611,9 +631,14 @@ class GeminiClient(LLMClient):
         self._thinking_level: Optional[str] = None
         self._thinking_budget: Optional[int] = None
         self._include_thoughts: bool = cfg.get("include_thoughts", False)
-        # Gemini 3 以降 (版番号で判定するので 4 以降も含む)。thinking_level の世代で、
-        # 関数呼び出しパートの thought_signature を省くと API エラーになりうる。
-        self._is_gemini_3_or_later: bool = _is_gemini_3_or_later(model)
+        # Gemini 3 以降 (版番号または次世代名で判定し、モデル設定に thinking_level を
+        # 持つカスタムモデルも拾う)。thinking_level の世代で、関数呼び出しパートの
+        # thought_signature を省くと API エラーになりうる。
+        model_params = cfg.get("parameters")
+        has_thinking_level_param = isinstance(model_params, dict) and "thinking_level" in model_params
+        self._is_gemini_3_or_later: bool = (
+            _is_gemini_3_or_later(model) or has_thinking_level_param
+        )
         # Auto-enable for 2.5 and 3-or-later models
         if not self._include_thoughts:
             model_lower = (model or "").lower()
