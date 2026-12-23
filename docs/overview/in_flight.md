@@ -48,7 +48,7 @@
 
 | 状態 | 案件 | 次アクション | 誰待ち | doc / issue | 更新 |
 |---|---|---|---|---|---|
-| 🟣 検証待ち | ルームビューの外部立体ディスプレイ連動 (Sony ELF-MN1) | 本体側の汎用ルームビュー状態ブリッジ (`/api/room-view/live`) と独立アドオン (`saiverse-srd-display-addon`、Godot 4.8) を実装し、単体テスト・隔離環境での ELF-MN1 実機連動まで通過した。次 = まはーの普段の SAIVerse チャット画面と実機で、アイコンタクト・内装背景・アクリルスタンド表示・アクティブタブ追従の体感を確かめる。 | まはー (実機確認) | [intent](../intent/spatial_reality_display.md) | 2026-12-23 |
+| 🟣 検証待ち | ルームビューの外部立体ディスプレイ連動 (Sony ELF-MN1) | 本体の状態ブリッジ・ELF-MN1 実機連動・電源抜き差し自動復旧・Godot 4.8 自動取得構成・アドオン UI パネルまで実装し、実機での部屋切替・アイコンタクト・自動復旧を確認した。次 = SAIVerse 再起動後にアドオン UI パネルからの起動/停止/再起動を実機確認し、`develop` 統合を判断する。 | まはー (パネル確認・統合判断) | [intent](../intent/spatial_reality_display.md) | 2026-12-23 |
 | 🟣 検証待ち | 画面のサーバーが脆弱な Node.js で動いていたら、画面上部のお知らせのバナーで知らせる | develop に入り v0.3.42 に載る (本番の画面で 24.22.1 の修正未適用警告が出ることを確認済み)。次 = まはーが Node.js を更新して起動し直し、警告バナーが消えることを確かめる。 | まはー (Node.js 更新後の実機確認) | [intent](../intent/node_runtime_check.md) | 2026-12-19 |
 | 🟣 検証待ち | macOS で SearXNG の editable install 用 `.pth` に `UF_HIDDEN` が付いて `No module named 'searx'` になる | SearXNG を `.pth` 不要の通常インストール (`installer_revision = 3`) へ切り替える修正は v0.3.40 で発行済み。次 = macOS 実機で `No module named 'searx'` が再発しないことと、報告者の `markdown_it` 停止要因を切り分ける。 | まはー (案内) → Mac 利用者 | [issue](../issues/macos_searxng_editable_pth_uf_hidden.md) / [intent](../intent/searxng_installation.md) | 2026-12-16 |
 | 🟣 検証待ち | OpenAI Responses API 明示的プロンプトキャッシュ対応（`prompt_cache_options` / `prompt_cache_breakpoint`） | GPT-6 系 8 モデル向けの `openai_explicit` 実装は v0.3.40 で発行済み。次 = 実機で 2 ターン目以降のキャッシュヒット率を確認する。 | まはー (実機検証) | [intent](../intent/openai_responses_explicit_cache.md) | 2026-12-16 |

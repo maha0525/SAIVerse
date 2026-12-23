@@ -1,6 +1,6 @@
 # Intent: ルームビューの外部立体ディスプレイ連動 (Sony ELF-MN1)
 
-**ステータス**: 検証待ち — v0.1 (2026-12-23)。本体側の汎用ルームビュー状態ブリッジ (`/api/room-view/live`) と独立アドオン (`saiverse-srd-display-addon`) の実装・自動テスト・隔離環境での ELF-MN1 実機連動まで通過済み。まはーの普段の SAIVerse チャット画面での実機体感確認待ち。
+**ステータス**: 検証待ち — v0.1 (2026-12-23)。本体側の汎用ルームビュー状態ブリッジ (`/api/room-view/live`) と独立アドオン (`saiverse-srd-display-addon`) の実機連動・電源抜き差し自動復旧・`addon_data` 経由の Godot 4.8 自動取得構成・アドオン UI パネルまで実装済み。残りは SAIVerse 再起動後のアドオン UI パネル操作確認とブランチ統合判断。
 
 **関連**:
 - [screen_avatar.md](screen_avatar.md) — チャット画面のルームビューと VRM の正本配置 (設計 2〜4)
@@ -28,7 +28,7 @@
 - **アイコンタクト**: 第 1 段階から入れる。卓上配置で視点が低いため、まはーの目の位置に合わせて首・頭と視線 (`lookAt` の `expression` 型と `bone` 型の両対応) を追従させる。
 - **VRM が無いペルソナ**: 外見画像 (無ければアイコン) を立体アクリルスタンド風のカードで表示する。
 - **複数タブ**: 既存の「アクティブクライアント」(`useActiveClientTab`) に合わせて追従し、同じ概念を二重実装しない。
-- **起動動線**: まずはアドオン設定 / 起動スクリプトから Godot 4.8 実行ファイルを指定して起動する。
+- **起動動線**: アドオン設定・アドオン管理画面の専用 UI パネル (`ui/Panel.tsx`) および起動スクリプト (`launch_viewer.bat` / `launch_viewer.ps1`) からワンクリック起動・停止・再起動できる。Godot 4.8 本体はアドオンに同梱せず、`addon.json` の `setup.steps` (`download_file` + SHA256 検証 + `python_script` 展開) で永続データ (`~/.saiverse/user_data/addon_data/saiverse-srd-display-addon/godot/`) へ自動配置する。
 
 ## 設計
 
@@ -52,8 +52,11 @@
 ### 2. 独立アドオン: `saiverse-srd-display-addon` (`expansion_data/saiverse-srd-display-addon/`)
 
 - **構成**:
-  - `addon.json`: アドオン定義 (`godot_exe_path`, `srd_openxr_runtime_json` 等の設定)。
-  - `api_routes.py`: アドオン管理・ローカル起動補助・ステータス確認 (`/api/addon/saiverse-srd-display-addon/status` 等)。
+  - `addon.json`: アドオン定義 (`setup.steps` による Godot 4.8 公式リリースからの SHA256 検証付き自動取得・展開、`uninstall.steps`、`params_schema`)。
+  - `scripts/extract_godot.py`: `download_file` で取得した Godot 4.8 zip を `addon_data/saiverse-srd-display-addon/godot/` へ安全展開。
+  - `api_routes.py`: アドオン管理・ELF-MN1 (`SNY0879`) 接続検知・ビューア状態確認・監視付き起動／停止／再起動 API (`/api/addon/saiverse-srd-display-addon/status|launch|stop|restart`)。
+  - `ui/Panel.tsx` + `ui/theme.module.css`: アドオン管理モーダル内で動作する操作パネル (状態表示・起動/再起動/停止ボタン・操作キー早見表)。
+  - `launch_viewer.ps1` / `launch_viewer.bat`: 自動復旧スーパーバイザ付き起動ランチャー (ELF-MN1 電源抜き差し・モニタ構成変化・`OpenXR for SRD Display Window` の DPI 位置ズレ・`xr_runtime_server` 終了を検知し、`WM_CLOSE` で綺麗に閉じて実機復帰後に自動再起動)。
   - `srd-viewer/`: Godot 4.8 + Direct3D 12 + OpenXR プロジェクト。
 - **立体視描画 (PoC で検証済みの方式)**:
   - `XROrigin3D.world_scale = 1.0` のまま Sony ランタイムの 10 倍座標を受け取り、左右の目の位置を均一に `× 0.1` して実寸メートルへ換算 (Godot 4.8 で `world_scale = 0.1` にすると IPD のみ縮小され頭位置が 10 倍のまま残る現象を回避)。
@@ -89,4 +92,5 @@
 ## 経緯
 
 - **2026-12-23**: まはーが ELF-MN1 を購入。Godot 4.6.3 では `No usable depth swap chain format available` で OpenXR 初期化不可だったが、Godot 4.8-stable + Direct3D 12 + Sony OpenXR ランタイム 1.0.40 での実機 PoC に成功。ランタイム VRM リターゲットねじれ (`do_retarget=false`) と Godot 4.8 `world_scale` 非対称スケーリング (IPD と頭位置の分離) を実測で特定・修正し、公式アプリ以上の滑らかな視線追従を確認したことで Godot 4.8 独立アドオン路線を確定。
-- **2026-12-23 (実機検証での発見)**: Sony OpenXR ランタイムで `XR_RUNTIME_JSON` を明示指定して起動すると白領域が黄・紫へ色分離する現象を A/B 切り分けで特定したため、既定では `XR_RUNTIME_JSON` を指定せず OS のアクティブランタイムを使う仕様に変更。また、MToon 輪郭線の逆スケール補正 (`worldNormalLength`) がミニチュア縮小時に輪郭線を約 13 倍へ膨らませていた点、2D 室内背景の床と足元・台座の干渉（下部フェードアウトで解消）、ズーム時の台座追従も実機フィードバックで修正済み。
+- **2026-12-23 (実機検証での発見)**: Sony OpenXR ランタイムで `XR_RUNTIME_JSON` を明示指定して起動すると白領域が黄・紫へ色分離する現象を A/B 切り分けで特定したため、既定では `XR_RUNTIME_JSON` を指定せず OS のアクティブランタイムを使う仕様に変更。また、MToon 輪郭線の逆スケール補正 (`worldNormalLength`) がミニチュア縮小時に輪郭線を約 13 倍へ膨らませていた点、SpringBone のワールド空間シミュレーションがミニチュア縮小時にボディコライダーを約 14 倍へ膨らませてスカートを跳ね上げていた点 (`springbone_simulate_in_local_space = true` で解消)、床・台座・内装壁の接地関係と ELF-MN1 物理フレーム内への立体飛び出しカメラ基準ズームを実機フィードバックで修正し、本番 SAIVerse チャット画面との実機連動を確認済み。
+- **2026-12-23 (自動復旧・配布設計・UI パネル)**: タスクバー切替や ELF-MN1 電源抜き差し時に Sony の `OpenXR for SRD Display Window` が 1.5 倍 DPI 座標 (`x=5760`) へズレて半分黒・半分デスクトップ背景になる現象と、`xr_runtime_server` 終了後も Godot が残る現象をログ・座標実測で特定。DPI 対応 Win32 監視スーパーバイザ (`launch_viewer.ps1`) と Godot 側セッション喪失検知・`F5` 即時リセット (`main.gd`) を実装し、電源抜き差し自動復旧を実機確認済み。また Godot 4.8 バイナリをアドオン同梱にせず、`addon_data/saiverse-srd-display-addon/godot/` へ公式リリースから SHA256 検証付きで自動取得する `setup.steps` 構成と、アドオン管理 UI パネル (`ui/Panel.tsx`) を追加。
