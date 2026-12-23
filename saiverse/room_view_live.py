@@ -167,6 +167,7 @@ class RoomViewLiveHub:
 
     def __init__(self) -> None:
         self._publishers: Set[WebSocket] = set()
+        self._publisher_tabs: Dict[WebSocket, str] = {}
         self._viewers: Set[WebSocket] = set()
         self._last_snapshot: Optional[Dict[str, Any]] = None
         self._state_seq: int = 0
@@ -185,6 +186,7 @@ class RoomViewLiveHub:
 
     def reset_for_tests(self) -> None:
         self._publishers.clear()
+        self._publisher_tabs.clear()
         self._viewers.clear()
         self._last_snapshot = None
         self._state_seq = 0
@@ -195,6 +197,28 @@ class RoomViewLiveHub:
 
     async def unregister_publisher(self, ws: WebSocket) -> None:
         self._publishers.discard(ws)
+        owned_tab = self._publisher_tabs.pop(ws, None)
+        snap = self._last_snapshot
+        if snap is None:
+            return
+        if not (snap.get("speaking") or snap.get("voiced") or snap.get("mouth_level")):
+            return
+        snap_tab = snap.get("tab_id") or ""
+        if self._publishers and (not owned_tab or owned_tab != snap_tab):
+            return
+        snap["speaking"] = False
+        snap["voiced"] = False
+        snap["mouth_level"] = 0.0
+        await self._broadcast_to_viewers(
+            {
+                "type": "mouth",
+                "tab_id": snap_tab,
+                "persona_id": snap.get("persona_id"),
+                "level": 0.0,
+                "speaking": False,
+                "voiced": False,
+            }
+        )
 
     async def register_viewer(self, ws: WebSocket) -> None:
         self._viewers.add(ws)
@@ -207,10 +231,16 @@ class RoomViewLiveHub:
         await self._notify_publishers_subscriber_count()
 
     async def handle_publisher_message(
-        self, payload: Dict[str, Any], manager: Any
+        self,
+        payload: Dict[str, Any],
+        manager: Any,
+        publisher_ws: Optional[WebSocket] = None,
     ) -> None:
         msg_type = payload.get("type")
         if msg_type == "state":
+            tab_id = str(payload.get("tab_id") or "")
+            if publisher_ws is not None and tab_id:
+                self._publisher_tabs[publisher_ws] = tab_id
             self._state_seq += 1
             seq = self._state_seq
             snapshot = await asyncio.to_thread(

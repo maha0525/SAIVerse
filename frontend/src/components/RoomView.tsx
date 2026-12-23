@@ -70,6 +70,12 @@ export default function RoomView({ details, speakerId, speakingId, voicedId, pla
         onShownPersonaChange?.(shownId);
     }, [onShownPersonaChange, shownId]);
 
+    useEffect(() => {
+        return () => {
+            onShownPersonaChange?.(undefined);
+        };
+    }, [onShownPersonaChange]);
+
     const backgroundSrc = details?.image_path && !failedBackgrounds.has(details.image_path)
         ? details.image_path
         : null;

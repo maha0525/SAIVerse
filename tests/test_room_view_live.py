@@ -279,6 +279,104 @@ def test_ws_route_publisher_state_persists_snapshot_for_viewer(isolated_env):
         assert viewer.receive_json() == {"type": "pong"}
 
 
+def test_viewer_loopback_and_cswsh_guards():
+    def _make_ws(host: str | None, headers: dict[str, str] | None = None):
+        client = SimpleNamespace(host=host) if host is not None else None
+        norm = {k.lower(): v for k, v in (headers or {}).items()}
+        return SimpleNamespace(client=client, headers=norm)
+
+    # Native loopback connections (no browser Origin / proxy headers) are allowed
+    assert room_view_live_route._is_loopback_viewer(_make_ws("127.0.0.1")) is True
+    assert room_view_live_route._is_loopback_viewer(_make_ws("::1")) is True
+    assert room_view_live_route._is_loopback_viewer(_make_ws("::ffff:127.0.0.1")) is True
+    assert room_view_live_route._is_loopback_viewer(_make_ws("localhost")) is True
+
+    # Non-loopback clients are rejected
+    assert room_view_live_route._is_loopback_viewer(_make_ws("192.168.1.50")) is False
+    assert room_view_live_route._is_loopback_viewer(_make_ws(None)) is False
+
+    # CSWSH: browsers always attach Origin (and/or Sec-Fetch-Site) -> must reject even on 127.0.0.1
+    assert (
+        room_view_live_route._is_loopback_viewer(
+            _make_ws("127.0.0.1", {"origin": "http://evil.example"})
+        )
+        is False
+    )
+    assert (
+        room_view_live_route._is_loopback_viewer(
+            _make_ws("127.0.0.1", {"sec-fetch-site": "cross-site"})
+        )
+        is False
+    )
+
+    # Reverse proxy headers must be rejected even when TCP peer is 127.0.0.1
+    for header in ("x-forwarded-for", "forwarded", "x-real-ip"):
+        assert (
+            room_view_live_route._is_loopback_viewer(
+                _make_ws("127.0.0.1", {header: "203.0.113.10"})
+            )
+            is False
+        )
+
+    assert (
+        room_view_live_route.authorize_live_connection(
+            _make_ws("127.0.0.1", {"origin": "http://evil.example"}), "viewer"
+        )
+        == "loopback_only"
+    )
+    assert (
+        room_view_live_route.authorize_live_connection(_make_ws("127.0.0.1"), "viewer")
+        is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_unregister_publisher_clears_stuck_mouth_state(isolated_env):
+    hub = RoomViewLiveHub()
+    pub = _FakeWebSocket()
+    viewer = _FakeWebSocket()
+
+    await hub.register_publisher(pub)
+    await hub.register_viewer(viewer)
+    await hub.handle_publisher_message(
+        {
+            "type": "state",
+            "tab_id": "tab-live",
+            "building_id": "b_studio",
+            "persona_id": "p_vrm",
+            "speaking": True,
+            "voiced": True,
+        },
+        isolated_env.manager,
+        publisher_ws=pub,
+    )
+    await hub.handle_publisher_message(
+        {
+            "type": "mouth",
+            "tab_id": "tab-live",
+            "persona_id": "p_vrm",
+            "level": 0.75,
+            "speaking": True,
+            "voiced": True,
+        },
+        isolated_env.manager,
+        publisher_ws=pub,
+    )
+
+    await hub.unregister_publisher(pub)
+    assert viewer.sent[-1] == {
+        "type": "mouth",
+        "tab_id": "tab-live",
+        "persona_id": "p_vrm",
+        "level": 0.0,
+        "speaking": False,
+        "voiced": False,
+    }
+    assert hub.last_snapshot["speaking"] is False
+    assert hub.last_snapshot["voiced"] is False
+    assert hub.last_snapshot["mouth_level"] == 0.0
+
+
 def test_viewer_rejects_forwarded_headers(isolated_env):
     reloaded = importlib.reload(room_view_live_route)
     app = FastAPI()

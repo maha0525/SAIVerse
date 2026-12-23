@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 from typing import Optional
@@ -20,21 +21,45 @@ from saiverse.room_view_live import get_room_view_live_hub
 LOGGER = logging.getLogger(__name__)
 router = APIRouter()
 
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+_VIEWER_FORBIDDEN_HEADERS = (
+    "origin",
+    "sec-fetch-site",
+    "x-forwarded-for",
+    "forwarded",
+    "x-real-ip",
+)
+
+
+def _is_loopback_host(host: str) -> bool:
+    cleaned = host.strip().lower()
+    if not cleaned:
+        return False
+    if cleaned == "localhost":
+        return True
+    try:
+        addr = ipaddress.ip_address(cleaned)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        return addr.ipv4_mapped.is_loopback
+    return addr.is_loopback
 
 
 def _is_loopback_viewer(websocket: WebSocket) -> bool:
-    """ローカルプロセスからの直結 viewer 接続かどうかを判定する。
+    """ローカルネイティブプロセスからの直結 viewer 接続かどうかを判定する。
 
     ローカルファイルパス (VRM・内装画像・外見画像) を配信するため、
-    ループバック以外やリバースプロキシ経由 (Forwarded / X-Forwarded-For 付き)
-    の接続は拒否する。
+    1. リバースプロキシ経由 (Forwarded / X-Forwarded-For / X-Real-IP 付き)
+    2. ブラウザからの CSWSH 接続 (Origin / Sec-Fetch-Site 付き)
+    3. ループバック以外のクライアント IP
+    をすべて拒否する。
     """
-    if websocket.headers.get("x-forwarded-for") or websocket.headers.get("forwarded"):
-        return False
+    for header in _VIEWER_FORBIDDEN_HEADERS:
+        if websocket.headers.get(header):
+            return False
     client = websocket.client
     host = (client.host if client is not None else "") or ""
-    return host.strip().lower() in _LOOPBACK_HOSTS
+    return _is_loopback_host(host)
 
 
 def authorize_live_connection(websocket: WebSocket, role: str) -> Optional[str]:
@@ -55,6 +80,7 @@ def _resolve_manager_optional():
 
 @router.get("/live/status")
 def room_view_live_status():
+    """Return current subscriber/publisher counts for the Room View live mirror hub."""
     hub = get_room_view_live_hub()
     return {
         "viewer_count": hub.viewer_count,
@@ -65,6 +91,7 @@ def room_view_live_status():
 
 @router.websocket("/live")
 async def room_view_live(websocket: WebSocket) -> None:
+    """Relay active Room View state and lip-sync telemetry between browser publishers and local viewers."""
     role = (websocket.query_params.get("role") or "viewer").strip().lower()
     refusal = authorize_live_connection(websocket, role)
     await websocket.accept()
@@ -113,7 +140,9 @@ async def room_view_live(websocket: WebSocket) -> None:
                 continue
             if not isinstance(payload, dict):
                 continue
-            await hub.handle_publisher_message(payload, _resolve_manager_optional())
+            await hub.handle_publisher_message(
+                payload, _resolve_manager_optional(), publisher_ws=websocket
+            )
     except WebSocketDisconnect:
         pass
     except Exception:

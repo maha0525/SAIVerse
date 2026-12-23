@@ -808,6 +808,7 @@ export default function Home() {
 
     const { hasViewers: liveMirrorHasViewers } = useRoomViewLiveMirror({
         isActiveTab: isActiveClientTab,
+        ready: !currentBuildingId || buildingDetails?.id === currentBuildingId,
         tabId: activeClientTabId,
         buildingId: currentBuildingId,
         personaId: roomViewMirrorTarget?.id,

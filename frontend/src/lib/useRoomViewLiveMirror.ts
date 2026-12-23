@@ -6,6 +6,8 @@ import { getVoiceLevel } from "./voiceLevelMeter";
 export interface RoomViewLiveMirrorOptions {
     /** 既存のアクティブクライアントタブ判定 (useActiveClientTab)。 */
     isActiveTab: boolean;
+    /** 部屋切替直後の未ロード状態など、一時的に state 送信を待つときは false。 */
+    ready?: boolean;
     tabId: string;
     buildingId: string | null;
     personaId: string | undefined;
@@ -16,6 +18,12 @@ export interface RoomViewLiveMirrorOptions {
 
 const MOUTH_INTERVAL_MS = 50;
 const RECONNECT_DELAYS_MS = [2000, 4000, 8000, 15000];
+const TERMINAL_ERROR_CODES = new Set([
+    "unauthorized",
+    "bad_origin",
+    "invalid_role",
+    "loopback_only",
+]);
 
 function buildRoomViewLiveWsUrl(): string {
     const configured = process.env.NEXT_PUBLIC_SAIVERSE_BACKEND_WS_HOST;
@@ -40,6 +48,7 @@ export function useRoomViewLiveMirror(options: RoomViewLiveMirrorOptions): {
 } {
     const {
         isActiveTab,
+        ready = true,
         tabId,
         buildingId,
         personaId,
@@ -52,6 +61,7 @@ export function useRoomViewLiveMirror(options: RoomViewLiveMirrorOptions): {
     const wsRef = useRef<WebSocket | null>(null);
     const latestRef = useRef({
         isActiveTab,
+        ready,
         tabId,
         buildingId,
         personaId,
@@ -65,6 +75,7 @@ export function useRoomViewLiveMirror(options: RoomViewLiveMirrorOptions): {
 
     latestRef.current = {
         isActiveTab,
+        ready,
         tabId,
         buildingId,
         personaId,
@@ -81,7 +92,8 @@ export function useRoomViewLiveMirror(options: RoomViewLiveMirrorOptions): {
             !ws ||
             ws.readyState !== WebSocket.OPEN ||
             cur.subscriberCount <= 0 ||
-            !cur.isActiveTab
+            !cur.isActiveTab ||
+            !cur.ready
         ) {
             return;
         }
@@ -134,15 +146,26 @@ export function useRoomViewLiveMirror(options: RoomViewLiveMirrorOptions): {
             }
             wsRef.current = ws;
 
+            let refused = false;
             ws.onopen = () => {
-                attempt = 0;
                 lastSentStateKeyRef.current = null;
             };
 
             ws.onmessage = (event) => {
                 try {
                     const data = JSON.parse(String(event.data));
-                    if (data && data.type === "subscribers") {
+                    if (!data || typeof data !== "object") {
+                        return;
+                    }
+                    if (data.type === "error") {
+                        const code = String(data.code || "");
+                        if (TERMINAL_ERROR_CODES.has(code)) {
+                            refused = true;
+                        }
+                        return;
+                    }
+                    if (data.type === "subscribers") {
+                        attempt = 0;
                         const count = Number(data.count) || 0;
                         const prev = latestRef.current.subscriberCount;
                         latestRef.current.subscriberCount = count;
@@ -156,13 +179,13 @@ export function useRoomViewLiveMirror(options: RoomViewLiveMirrorOptions): {
                 }
             };
 
-            ws.onclose = () => {
+            ws.onclose = (event) => {
                 if (wsRef.current === ws) {
                     wsRef.current = null;
                 }
                 latestRef.current.subscriberCount = 0;
                 setSubscriberCount(0);
-                if (!closed) {
+                if (!closed && !refused && event.code !== 1008) {
                     scheduleReconnect();
                 }
             };
@@ -207,13 +230,14 @@ export function useRoomViewLiveMirror(options: RoomViewLiveMirrorOptions): {
 
     // 状態変化・アクティブタブ復帰・viewer 増加時に state を送る。
     useEffect(() => {
-        if (subscriberCount <= 0 || !isActiveTab) {
+        if (subscriberCount <= 0 || !isActiveTab || !ready) {
             return;
         }
         sendStateIfActive(false);
     }, [
         subscriberCount,
         isActiveTab,
+        ready,
         tabId,
         buildingId,
         personaId,
@@ -224,16 +248,17 @@ export function useRoomViewLiveMirror(options: RoomViewLiveMirrorOptions): {
 
     // アクティブタブになった瞬間は、他タブが送っていた状態を上書きするため強制送信。
     useEffect(() => {
-        if (isActiveTab && subscriberCount > 0) {
+        if (isActiveTab && latestRef.current.subscriberCount > 0 && latestRef.current.ready) {
             sendStateIfActive(true);
         }
-    }, [isActiveTab, subscriberCount]);
+    }, [isActiveTab]);
 
     // 発話・音声再生中だけ口パク音量を約 20fps で送る。
     useEffect(() => {
         const active =
             subscriberCount > 0 &&
             isActiveTab &&
+            ready &&
             !!personaId &&
             (speaking || voiced);
 
@@ -241,7 +266,12 @@ export function useRoomViewLiveMirror(options: RoomViewLiveMirrorOptions): {
             if (wasMouthActiveRef.current) {
                 wasMouthActiveRef.current = false;
                 const ws = wsRef.current;
-                if (ws && ws.readyState === WebSocket.OPEN && personaId) {
+                if (
+                    ws &&
+                    ws.readyState === WebSocket.OPEN &&
+                    subscriberCount > 0 &&
+                    personaId
+                ) {
                     try {
                         ws.send(
                             JSON.stringify({
