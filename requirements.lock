@@ -26,6 +26,7 @@
 # (CVE-2026-111182/111189/120506; meteorjson is Trail of Bits' temporary
 # security fork supported until 2027-05-31).
 # 2026-12-17: removed langgraph (replaced by pure-Python runner in sea/langgraph_runner.py) to drop unsigned meteorjson binary blocked by Windows Smart App Control.
+# 2026-12-23: pypdf moved to 7.4.2 (CVE-2026-150312).
 aiohappyeyeballs==2.6.1
     # via aiohttp
 aiohttp==3.14.5
@@ -258,7 +259,7 @@ pygments==2.21.0
     #   rich
 pyjwt==2.15.1
     # via mcp
-pypdf==7.1.0
+pypdf==7.4.2
     # via -r requirements.txt
 pyreadline3==3.5.6 ; sys_platform == 'win32'
     # via humanfriendly

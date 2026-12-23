@@ -63,6 +63,7 @@ class AcceptedAdvisory:
     advisory_id: str
     reason: str
     version: str | None = None
+    only_while_unfixed: bool = False
 
 
 # 「なんとなく除外」は禁止。docs/intent/dependency_management.md に理由と解除条件が
@@ -110,6 +111,18 @@ ACCEPTED_ADVISORIES: tuple[AcceptedAdvisory, ...] = (
         version="2.10",
         advisory_id="CVE-2026-126193",
         reason="python_full_version < '3.11.5' 専用の分岐 (3.11.5 以降と推奨 3.13 系は soupsieve 4.1.1 を使用。soupsieve 3+ は <3.11.5 非対応で 2.x は 2.10 が最終版、dependency_management.md §3-2)",
+    ),
+    AcceptedAdvisory(
+        ecosystem="PyPI",
+        package="pillow",
+        version="13.0.0",
+        advisory_id="CVE-2026-137940",
+        reason=(
+            "PyPI に修正版が未公開 (13.0.0 が最新) で、該当機能 (PIL.ImageMath) を "
+            "SAIVerse 本体・依存パッケージともに未使用。OSV に修正版が載ったら自動で再検知 "
+            "(dependency_management.md §3-2)"
+        ),
+        only_while_unfixed=True,
     ),
 )
 
@@ -386,7 +399,9 @@ def _extract_fixed_versions(vuln_doc: dict[str, Any], ecosystem: str, package: s
                 continue
             for event in rng.get("events") or []:
                 if isinstance(event, dict) and isinstance(event.get("fixed"), str):
-                    fixed.add(event["fixed"])
+                    fixed_ver = event["fixed"].strip()
+                    if fixed_ver:
+                        fixed.add(fixed_ver)
     return tuple(sorted(fixed))
 
 
@@ -434,7 +449,7 @@ def _group_overlapping_vulns(
         clusters = remaining
 
     norm_pkg = normalize_pypi_name(package) if ecosystem == "PyPI" else package.lower()
-    accepted_lookup: dict[str, str] = {}
+    accepted_lookup: dict[str, AcceptedAdvisory] = {}
     for rule in accepted:
         rule_pkg = (
             normalize_pypi_name(rule.package)
@@ -446,7 +461,7 @@ def _group_overlapping_vulns(
             and rule_pkg == norm_pkg
             and (rule.version is None or rule.version == version)
         ):
-            accepted_lookup[rule.advisory_id] = rule.reason
+            accepted_lookup[rule.advisory_id] = rule
 
     actionable: list[PackageAdvisoryFinding] = []
     accepted_out: list[PackageAdvisoryFinding] = []
@@ -465,7 +480,12 @@ def _group_overlapping_vulns(
             fixed_all.update(_extract_fixed_versions(doc, ecosystem, package))
 
         reason = next(
-            (accepted_lookup[aid] for aid in sorted(cluster_ids) if aid in accepted_lookup),
+            (
+                accepted_lookup[aid].reason
+                for aid in sorted(cluster_ids)
+                if aid in accepted_lookup
+                and (not accepted_lookup[aid].only_while_unfixed or not fixed_all)
+            ),
             None,
         )
         finding = PackageAdvisoryFinding(
