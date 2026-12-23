@@ -260,6 +260,123 @@ def test_version_scoped_accepted_advisory_does_not_mask_newer_version() -> None:
     assert acc_new == []
 
 
+def test_only_while_unfixed_accepted_advisory_realerts_once_fixed_version_appears() -> None:
+    unfixed_doc = [
+        {
+            "id": "GHSA-rr9w-vmjp-9cg9",
+            "aliases": ["CVE-2026-137940"],
+            "summary": "Pillow ImageMath integer division overflow",
+            "affected": [
+                {
+                    "package": {"ecosystem": "PyPI", "name": "pillow"},
+                    "ranges": [
+                        {
+                            "type": "ECOSYSTEM",
+                            "events": [{"introduced": "0"}, {"last_affected": "13.0.0"}],
+                        }
+                    ],
+                }
+            ],
+        }
+    ]
+    act_unfixed, acc_unfixed = cda._group_overlapping_vulns(
+        unfixed_doc, "PyPI", "pillow", "13.0.0", cda.ACCEPTED_ADVISORIES
+    )
+    assert act_unfixed == []
+    assert len(acc_unfixed) == 1
+    assert acc_unfixed[0].canonical_id == "CVE-2026-137940"
+
+    # Once upstream publishes a fix and OSV records a fixed event, it must become actionable.
+    fixed_doc = [
+        {
+            "id": "GHSA-rr9w-vmjp-9cg9",
+            "aliases": ["CVE-2026-137940"],
+            "summary": "Pillow ImageMath integer division overflow",
+            "affected": [
+                {
+                    "package": {"ecosystem": "PyPI", "name": "pillow"},
+                    "ranges": [
+                        {
+                            "type": "ECOSYSTEM",
+                            "events": [{"introduced": "0"}, {"fixed": "13.1.0"}],
+                        }
+                    ],
+                }
+            ],
+        }
+    ]
+    act_fixed, acc_fixed = cda._group_overlapping_vulns(
+        fixed_doc, "PyPI", "pillow", "13.0.0", cda.ACCEPTED_ADVISORIES
+    )
+    assert acc_fixed == []
+    assert len(act_fixed) == 1
+    assert act_fixed[0].canonical_id == "CVE-2026-137940"
+    assert act_fixed[0].fixed_versions == ("13.1.0",)
+
+    # A different version is still not masked even while unfixed.
+    act_other_ver, acc_other_ver = cda._group_overlapping_vulns(
+        unfixed_doc, "PyPI", "pillow", "13.0.1", cda.ACCEPTED_ADVISORIES
+    )
+    assert len(act_other_ver) == 1
+    assert acc_other_ver == []
+
+    # A GIT commit-only fixed range before PyPI release does not prematurely trip the rule.
+    git_only_fixed_doc = [
+        {
+            "id": "GHSA-rr9w-vmjp-9cg9",
+            "aliases": ["CVE-2026-137940"],
+            "summary": "Pillow ImageMath integer division overflow",
+            "affected": [
+                {
+                    "package": {"ecosystem": "PyPI", "name": "pillow"},
+                    "ranges": [
+                        {
+                            "type": "GIT",
+                            "events": [{"introduced": "0"}, {"fixed": "f1d7ae17507a"}],
+                        },
+                        {
+                            "type": "ECOSYSTEM",
+                            "events": [{"introduced": "0"}, {"last_affected": "13.0.0"}],
+                        },
+                    ],
+                }
+            ],
+        }
+    ]
+    act_git, acc_git = cda._group_overlapping_vulns(
+        git_only_fixed_doc, "PyPI", "pillow", "13.0.0", cda.ACCEPTED_ADVISORIES
+    )
+    assert act_git == []
+    assert len(acc_git) == 1
+
+    # In a multi-record alias cluster, a fixed event on ANY mirror triggers re-alert.
+    mirror_fixed_docs = [
+        unfixed_doc[0],
+        {
+            "id": "PYSEC-2026-99999",
+            "aliases": ["CVE-2026-137940", "GHSA-rr9w-vmjp-9cg9"],
+            "summary": "Pillow ImageMath integer division overflow",
+            "affected": [
+                {
+                    "package": {"ecosystem": "PyPI", "name": "pillow"},
+                    "ranges": [
+                        {
+                            "type": "ECOSYSTEM",
+                            "events": [{"introduced": "0"}, {"fixed": "13.1.0"}],
+                        }
+                    ],
+                }
+            ],
+        },
+    ]
+    act_mirror, acc_mirror = cda._group_overlapping_vulns(
+        mirror_fixed_docs, "PyPI", "pillow", "13.0.0", cda.ACCEPTED_ADVISORIES
+    )
+    assert acc_mirror == []
+    assert len(act_mirror) == 1
+    assert act_mirror[0].fixed_versions == ("13.1.0",)
+
+
 def test_real_repository_files_parse_cleanly() -> None:
     repo_root = Path(__file__).resolve().parent.parent
     node_ver = cda.parse_portable_node_version(
