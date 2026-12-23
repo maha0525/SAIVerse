@@ -24,11 +24,14 @@ interface RoomViewProps {
     /** 枠の下側に重ねて出す中身。'overlay' の置き方でログが見えない間に、
      * ペルソナがいま喋っている内容を読めるようにするためのもの (呼び出し側が渡す)。 */
     caption?: ReactNode;
+    /** 現在ルームビューに表示しているペルソナ ID が変わったときに親へ伝える
+     * (外部ディスプレイへの状態ミラー用。未指定でも動作は変わらない)。 */
+    onShownPersonaChange?: (personaId: string | undefined) => void;
 }
 
 /** ルームビュー: いまいる Building の内装画像を背景に、そこにいるペルソナ一人の姿を立てる
  * (docs/intent/screen_avatar.md 設計 1・設計 2 の「内装画像と立ち絵」)。 */
-export default function RoomView({ details, speakerId, speakingId, voicedId, placement, caption }: RoomViewProps) {
+export default function RoomView({ details, speakerId, speakingId, voicedId, placement, caption, onShownPersonaChange }: RoomViewProps) {
     useLocale();
     const hasCaption = caption !== undefined && caption !== null && caption !== false;
     const captionBoxRef = useRef<HTMLDivElement>(null);
@@ -61,6 +64,11 @@ export default function RoomView({ details, speakerId, speakingId, voicedId, pla
     const shown: Occupant | undefined = pickedOccupant
         ?? (speakerId ? occupants.find(o => o.id === speakerId) : undefined)
         ?? occupants[0];
+
+    const shownId = shown?.id;
+    useEffect(() => {
+        onShownPersonaChange?.(shownId);
+    }, [onShownPersonaChange, shownId]);
 
     const backgroundSrc = details?.image_path && !failedBackgrounds.has(details.image_path)
         ? details.image_path

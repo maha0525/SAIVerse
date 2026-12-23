@@ -5,7 +5,7 @@
 
 API 全エンドポイントの一覧（自動生成）。すべて `/api` 配下にマウントされる。メソッド WS は WebSocket。
 
-**エンドポイント数**: 409（tag グループ: 27）
+**エンドポイント数**: 411（tag グループ: 28）
 
 ## addon
 
@@ -434,6 +434,13 @@ API 全エンドポイントの一覧（自動生成）。すべて `/api` 配�
 | DELETE | `/api/providers/{provider_id}` | Delete a user_data provider. |
 | GET | `/api/providers/{provider_id}/models` | List model config keys that reference this provider via provider_ref. |
 | POST | `/api/providers/{provider_id}/test` | Test connectivity to a saved provider's endpoint. |
+
+## room-view-live
+
+| メソッド | パス | 説明 |
+|---|---|---|
+| WS | `/api/room-view/live` |  |
+| GET | `/api/room-view/live/status` |  |
 
 ## system
 

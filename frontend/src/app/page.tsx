@@ -34,6 +34,7 @@ import { useBuildingDetails } from '@/lib/useBuildingDetails';
 import { useRightSidebarBesideWidth, useRoomViewColumn, useRoomViewOverlayWidth } from '@/lib/roomViewPlacement';
 import { useRoomViewAutoSwitch } from '@/lib/useRoomViewAutoSwitch';
 import { useRoomViewAutoSwitchSetting } from '@/lib/useRoomViewAutoSwitchSetting';
+import { useRoomViewLiveMirror } from '@/lib/useRoomViewLiveMirror';
 import { USER_SCROLL_KEYS, isUserScrollInputActive, nextScrolledBack, resolveRoomViewSpeakerId, resolveRoomViewVoicedId } from '@/lib/roomViewAutoSwitch';
 import { getPlayingAudioMessageId, getPlayingAudioMessageIdServerSnapshot, subscribeAudioPlayback } from '@/lib/clientActions/playAudio';
 import { getVoicedMessageId, getVoicedMessageIdServerSnapshot, subscribeVoicePlayback } from '@/lib/voiceLevelMeter';
@@ -378,7 +379,7 @@ export default function Home() {
     useActivityTracker();
 
     // アクティブクライアントタブ (最後にユーザー操作があったタブ) 判定
-    const { isActive: isActiveClientTab } = useActiveClientTab();
+    const { isActive: isActiveClientTab, tabId: activeClientTabId } = useActiveClientTab();
 
     // アドオン: メッセージごとのメタデータ { message_id: { addon_name: { key: value } } }
     // ref が読み出しの本体で、state は描画用のミラー。client action の executor は
@@ -730,11 +731,14 @@ export default function Home() {
     // 部屋の詳細 (GET /api/info/details) は右サイドバーとルームビューの両方が使うので、
     // ここで一度だけ取得する。10 秒ごとの取り直しは、右サイドバーが開いているか、
     // ルームビューが画面に出ている間 (UI区画か、ログに重ねている間) だけ動く。
+    const [roomViewShownPersonaId, setRoomViewShownPersonaId] = useState<string | undefined>(undefined);
+    const [roomViewLiveHasViewers, setRoomViewLiveHasViewers] = useState(false);
+
     const { details: buildingDetails, refetchDetails: refetchBuildingDetails } = useBuildingDetails({
         currentBuildingId,
         refreshTrigger: moveTrigger,
         sidebarOpen: isInfoOpen,
-        pollActive: isInfoOpen || isRoomViewColumn || showRoomOverlay,
+        pollActive: isInfoOpen || isRoomViewColumn || showRoomOverlay || roomViewLiveHasViewers,
     });
     // ルームビューに出すペルソナ: 文字が流れている吹き出し (streamingSpeech) の持ち主、
     // 無ければ読み上げの音声が鳴っている吹き出し (audioSpeech) の持ち主、それも無ければ
@@ -785,6 +789,36 @@ export default function Home() {
         }
         return undefined;
     }, [roomViewSpeakerId, buildingDetails, messages]);
+
+    // 外部ディスプレイへのルームビュー状態ミラー (docs/intent/spatial_reality_display.md)。
+    // RoomView が手動切り替えで選んでいるペルソナが在室していればそれを優先し、
+    // そうでなければ発話者 → 在室者先頭の順に選ぶ (RoomView.tsx と同じ優先順)。
+    const roomViewMirrorTarget = useMemo(() => {
+        const occupants = buildingDetails?.occupants ?? [];
+        const picked = roomViewShownPersonaId
+            ? occupants.find(o => o.id === roomViewShownPersonaId)
+            : undefined;
+        if (picked) return picked;
+        if (roomViewSpeakerId) {
+            const bySpeaker = occupants.find(o => o.id === roomViewSpeakerId);
+            if (bySpeaker) return bySpeaker;
+        }
+        return occupants[0];
+    }, [buildingDetails, roomViewShownPersonaId, roomViewSpeakerId]);
+
+    const { hasViewers: liveMirrorHasViewers } = useRoomViewLiveMirror({
+        isActiveTab: isActiveClientTab,
+        tabId: activeClientTabId,
+        buildingId: currentBuildingId,
+        personaId: roomViewMirrorTarget?.id,
+        personaName: roomViewMirrorTarget?.name,
+        speaking: !!roomViewSpeakingId && roomViewSpeakingId === roomViewMirrorTarget?.id,
+        voiced: !!roomViewVoicedId && roomViewVoicedId === roomViewMirrorTarget?.id,
+    });
+
+    useEffect(() => {
+        setRoomViewLiveHasViewers(liveMirrorHasViewers);
+    }, [liveMirrorHasViewers]);
     // ルームビューをログに重ねている間の字幕: いま喋っている吹き出しの本文そのもの。
     // _streaming の吹き出しがあればそれ、無ければ (音声だけが鳴っている間) 鳴っている
     // 音声の吹き出し (audioSpeech)。どちらも無い間 (発話が終わった後の待ちの間) は、
@@ -4760,6 +4794,7 @@ export default function Home() {
                             speakingId={roomViewSpeakingId}
                             voicedId={roomViewVoicedId}
                             placement="overlay"
+                            onShownPersonaChange={setRoomViewShownPersonaId}
                             caption={roomViewCaptionContent
                                 ? (
                                     <MessageMarkdown
@@ -4970,7 +5005,7 @@ export default function Home() {
             {/* ルームビューのUI区画 (幅 2000px 以上)。右サイドバーを閉じていても出る。 */}
             {isRoomViewColumn && (
                 <aside className={styles.roomViewColumn}>
-                    <RoomView details={buildingDetails} speakerId={roomViewSpeakerId} speakingId={roomViewSpeakingId} voicedId={roomViewVoicedId} placement="column" />
+                    <RoomView details={buildingDetails} speakerId={roomViewSpeakerId} speakingId={roomViewSpeakingId} voicedId={roomViewVoicedId} placement="column" onShownPersonaChange={setRoomViewShownPersonaId} />
                 </aside>
             )}
 
@@ -5002,6 +5037,7 @@ export default function Home() {
                 speakerId={roomViewSpeakerId}
                 speakingId={roomViewSpeakingId}
                 voicedId={roomViewVoicedId}
+                onRoomViewShownPersonaChange={setRoomViewShownPersonaId}
                 onPersonaChanged={() => setMoveTrigger(prev => prev + 1)}
                 onStartVoiceCall={voiceCallAvailable
                     ? (personaId, personaName, buildingId) =>
