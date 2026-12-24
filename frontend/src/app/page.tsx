@@ -806,6 +806,24 @@ export default function Home() {
         return occupants[0];
     }, [buildingDetails, roomViewShownPersonaId, roomViewSpeakerId]);
 
+    const roomViewMirrorAssetKey = useMemo(
+        () =>
+            JSON.stringify([
+                buildingDetails?.name ?? null,
+                buildingDetails?.image_path ?? null,
+                roomViewMirrorTarget?.avatar_vrm_url ?? null,
+                roomViewMirrorTarget?.appearance_image ?? null,
+                roomViewMirrorTarget?.avatar ?? null,
+            ]),
+        [
+            buildingDetails?.name,
+            buildingDetails?.image_path,
+            roomViewMirrorTarget?.avatar_vrm_url,
+            roomViewMirrorTarget?.appearance_image,
+            roomViewMirrorTarget?.avatar,
+        ],
+    );
+
     const { hasViewers: liveMirrorHasViewers } = useRoomViewLiveMirror({
         isActiveTab: isActiveClientTab,
         ready: !currentBuildingId || buildingDetails?.id === currentBuildingId,
@@ -813,6 +831,7 @@ export default function Home() {
         buildingId: currentBuildingId,
         personaId: roomViewMirrorTarget?.id,
         personaName: roomViewMirrorTarget?.name,
+        assetKey: roomViewMirrorAssetKey,
         speaking: !!roomViewSpeakingId && roomViewSpeakingId === roomViewMirrorTarget?.id,
         voiced: !!roomViewVoicedId && roomViewVoicedId === roomViewMirrorTarget?.id,
     });

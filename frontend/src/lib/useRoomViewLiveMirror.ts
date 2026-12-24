@@ -12,6 +12,8 @@ export interface RoomViewLiveMirrorOptions {
     buildingId: string | null;
     personaId: string | undefined;
     personaName: string | undefined;
+    /** 表示中アセット (内装画像・VRM URL/版・外見/アイコン画像) の変化検知キー。 */
+    assetKey?: string;
     speaking: boolean;
     voiced: boolean;
 }
@@ -53,6 +55,7 @@ export function useRoomViewLiveMirror(options: RoomViewLiveMirrorOptions): {
         buildingId,
         personaId,
         personaName,
+        assetKey = "",
         speaking,
         voiced,
     } = options;
@@ -66,6 +69,7 @@ export function useRoomViewLiveMirror(options: RoomViewLiveMirrorOptions): {
         buildingId,
         personaId,
         personaName,
+        assetKey,
         speaking,
         voiced,
         subscriberCount: 0,
@@ -80,6 +84,7 @@ export function useRoomViewLiveMirror(options: RoomViewLiveMirrorOptions): {
         buildingId,
         personaId,
         personaName,
+        assetKey,
         speaking,
         voiced,
         subscriberCount,
@@ -102,6 +107,7 @@ export function useRoomViewLiveMirror(options: RoomViewLiveMirrorOptions): {
             cur.buildingId ?? null,
             cur.personaId ?? null,
             cur.personaName ?? null,
+            cur.assetKey,
             cur.speaking,
             cur.voiced,
         ]);
@@ -242,6 +248,7 @@ export function useRoomViewLiveMirror(options: RoomViewLiveMirrorOptions): {
         buildingId,
         personaId,
         personaName,
+        assetKey,
         speaking,
         voiced,
     ]);
