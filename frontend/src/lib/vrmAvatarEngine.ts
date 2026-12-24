@@ -30,7 +30,6 @@ import {
     ORBIT_MIN_POLAR_RAD,
     VRM_KEEP_AFTER_RELEASE_MS,
     HIDE_WHEN_BLOCKING_PERSONA,
-    addTriangleCells,
     avatarPixelRatio,
     blinkWeight,
     BLINK_TOTAL_SEC,
@@ -73,6 +72,7 @@ import {
 } from './vrmAvatarMath';
 // three に依らない小さなモジュール。鳴っている声の音量を読む。
 import { getVoiceLevel } from './voiceLevelMeter';
+import { occupiedCells } from './roomOccupancy';
 
 /** 部屋の外側 (壁が消えた向こう側) を塗る色。後ろの内装画像が透けて見えないようにする。 */
 const ROOM_CLEAR_COLOR = 0x14161f;
@@ -985,26 +985,6 @@ function buildRoom(gltf: GLTF): RoomModel {
         };
     }
     return model;
-}
-
-/** node とその子の、形のある所の升目 (addTriangleCells)。 */
-function occupiedCells(node: THREE.Object3D): Set<number> {
-    const cells = new Set<number>();
-    const corners = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
-    node.traverse(obj => {
-        const mesh = obj as THREE.Mesh;
-        const position = mesh.isMesh ? mesh.geometry.getAttribute('position') : null;
-        if (!position) return;
-        const index = mesh.geometry.getIndex();
-        const count = index ? index.count : position.count;
-        for (let i = 0; i + 2 < count; i += 3) {
-            corners.forEach((corner, k) => corner
-                .fromBufferAttribute(position, index ? index.getX(i + k) : i + k)
-                .applyMatrix4(mesh.matrixWorld));
-            addTriangleCells(cells, corners[0], corners[1], corners[2]);
-        }
-    });
-    return cells;
 }
 
 /** 床や壁の絵が、斜めから見てもぼやけないようにする。 */
