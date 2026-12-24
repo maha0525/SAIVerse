@@ -248,6 +248,8 @@ SAIVerse の全テーブル・カラム定義（自動生成）。SQLite。本�
 | `FACILITY_ROLES` | TEXT | — |  |
 | `ITEM_DISPLAY_LIMIT` | INTEGER | — |  |
 | `SHOW_MOVEMENT_NOTICES` | BOOLEAN | — |  |
+| `BACKGROUND_3D_PATH` | VARCHAR(512) | — |  |
+| `BACKGROUND_3D_ENABLED` | BOOLEAN | — |  |
 
 ## ai
 

@@ -5,7 +5,7 @@
 
 API 全エンドポイントの一覧（自動生成）。すべて `/api` 配下にマウントされる。メソッド WS は WebSocket。
 
-**エンドポイント数**: 411（tag グループ: 28）
+**エンドポイント数**: 415（tag グループ: 28）
 
 ## addon
 
@@ -439,8 +439,8 @@ API 全エンドポイントの一覧（自動生成）。すべて `/api` 配�
 
 | メソッド | パス | 説明 |
 |---|---|---|
-| WS | `/api/room-view/live` |  |
-| GET | `/api/room-view/live/status` |  |
+| WS | `/api/room-view/live` | Relay active Room View state and lip-sync telemetry between browser publishers and local viewers. |
+| GET | `/api/room-view/live/status` | Return current subscriber/publisher counts for the Room View live mirror hub. |
 
 ## system
 
@@ -522,6 +522,10 @@ API 全エンドポイントの一覧（自動生成）。すべて `/api` 配�
 | PUT | `/api/world/buildings/positions` | 街マップ編集モード用: 複数 Building の MAP_X/MAP_Y を一括更新する。 |
 | PUT | `/api/world/buildings/{building_id}` |  |
 | DELETE | `/api/world/buildings/{building_id}` | 建物を消す。``items`` は中に直接置かれたアイテムの扱い。 |
+| GET | `/api/world/buildings/{building_id}/background-3d` | その Building の 3D 背景のファイルを返す。 |
+| POST | `/api/world/buildings/{building_id}/background-3d` | GLB を一つ受け取り、その Building の 3D 背景にする (前のファイルは、置き終わってから消す)。 |
+| DELETE | `/api/world/buildings/{building_id}/background-3d` | 3D 背景を外す。入っていなくても成功を返す。 |
+| GET | `/api/world/buildings/{building_id}/background-3d/info` | その Building の 3D 背景のファイルの情報と、表示のオン・オフ (設定画面用)。 |
 | GET | `/api/world/buildings/{building_id}/deletion-preview` | 建物を消したら何が一緒に消え、何が残るかの数 (削除の確認ダイアログ用)。 |
 | GET | `/api/world/buildings/{building_id}/realtime-spell` | Building に設定されたリアルタイムスペル一覧を取得する。 |
 | POST | `/api/world/buildings/{building_id}/realtime-spell` | Building にリアルタイムスペル binding を追加する。 |

@@ -7,6 +7,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import styles from './BuildingSettingsModal.module.css';
 import { X, Save, Loader2 } from 'lucide-react';
 import ImageUpload from './common/ImageUpload';
+import BuildingBackground3dField from './BuildingBackground3dField';
 import { fetchAllTableRows } from '../lib/dbTable';
 import { announceMovementNoticeChange } from '@/lib/movementNotices';
 import { pendingBuildingSettingsSave, saveBuildingSettings } from '@/lib/buildingSettingsSave';
@@ -31,6 +32,7 @@ export default function BuildingSettingsModal({ isOpen, onClose, buildingId, onS
     useLocale();
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
+    const [capturingRoom, setCapturingRoom] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
     // Form data
@@ -45,6 +47,8 @@ export default function BuildingSettingsModal({ isOpen, onClose, buildingId, onS
     const [showMovementNotices, setShowMovementNotices] = useState<boolean | null>(null);
     const [systemInstruction, setSystemInstruction] = useState('');
     const [imagePath, setImagePath] = useState('');
+    // ルームビューに 3D 背景を出すか。null = 設定なし = 出す。
+    const [background3dEnabled, setBackground3dEnabled] = useState<boolean | null>(null);
     const [extraPromptFiles, setExtraPromptFiles] = useState<string[]>([]);
     const [cityId, setCityId] = useState<number>(1);
 
@@ -134,6 +138,7 @@ export default function BuildingSettingsModal({ isOpen, onClose, buildingId, onS
                     setShowMovementNotices(building.SHOW_MOVEMENT_NOTICES ?? null);
                     setSystemInstruction(building.SYSTEM_INSTRUCTION || '');
                     setImagePath(building.IMAGE_PATH || '');
+                    setBackground3dEnabled(building.BACKGROUND_3D_ENABLED ?? null);
                     setCityId(building.CITYID || 1);
 
                     // Parse extra prompt files
@@ -232,6 +237,8 @@ export default function BuildingSettingsModal({ isOpen, onClose, buildingId, onS
                 show_movement_notices: showMovementNotices,
                 system_instruction: systemInstruction,
                 image_path: imagePath,
+                // 設定なしのままなら送らない (送らない項目は変わらない)。
+                ...(background3dEnabled === null ? {} : { background_3d_enabled: background3dEnabled }),
                 extra_prompt_files: extraPromptFiles,
                 city_id: cityId
             });
@@ -392,6 +399,18 @@ export default function BuildingSettingsModal({ isOpen, onClose, buildingId, onS
                             <small data-i18n="components.BuildingSettingsModal.text018" className={styles.hint}>{uiText("components.BuildingSettingsModal.text018")}</small>
                         </div>
 
+                        {loadedBuildingId === buildingId && (
+                            <BuildingBackground3dField
+                                key={buildingId}
+                                buildingId={buildingId}
+                                enabled={background3dEnabled ?? true}
+                                onEnabledChange={setBackground3dEnabled}
+                                onFileChanged={onSaved}
+                                onCaptured={setImagePath}
+                                onCapturingChange={setCapturingRoom}
+                            />
+                        )}
+
                         <div className={styles.field}>
                             <label data-i18n="components.BuildingSettingsModal.text019">{uiText("components.BuildingSettingsModal.text019")}</label>
                             <div className={styles.promptList}>
@@ -537,7 +556,7 @@ export default function BuildingSettingsModal({ isOpen, onClose, buildingId, onS
                             <button data-i18n="components.BuildingSettingsModal.text030 components.BuildingSettingsModal.text031 components.BuildingSettingsModal.text032 components.BuildingSettingsModal.text033 components.BuildingSettingsModal.text034"
                                 className={styles.saveBtn}
                                 onClick={handleSave}
-                                disabled={saving || loading || !loadedBuildingId || loadedBuildingId !== buildingId}
+                                disabled={saving || capturingRoom || loading || !loadedBuildingId || loadedBuildingId !== buildingId}
                                 title={
                                     loading ? uiText("components.BuildingSettingsModal.text030")
                                         : !loadedBuildingId ? uiText("components.BuildingSettingsModal.text031")

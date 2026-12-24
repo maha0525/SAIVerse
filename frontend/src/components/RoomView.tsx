@@ -30,7 +30,8 @@ interface RoomViewProps {
 }
 
 /** ルームビュー: いまいる Building の内装画像を背景に、そこにいるペルソナ一人の姿を立てる
- * (docs/intent/screen_avatar.md 設計 1・設計 2 の「内装画像と立ち絵」)。 */
+ * (docs/intent/screen_avatar.md 設計 1・設計 2 の「内装画像と立ち絵」)。
+ * 部屋に 3D 背景があれば、内装画像の上に 3D の部屋を描く (同「3D 背景」)。 */
 export default function RoomView({ details, speakerId, speakingId, voicedId, placement, caption, onShownPersonaChange }: RoomViewProps) {
     useLocale();
     const hasCaption = caption !== undefined && caption !== null && caption !== false;
@@ -101,15 +102,14 @@ export default function RoomView({ details, speakerId, speakingId, voicedId, pla
                 <div className={styles.backgroundFallback} />
             )}
 
-            {shown && (
-                <PersonaFigure
-                    key={shown.id}
-                    occupant={shown}
-                    framing={placement === 'column' ? 'full' : 'upper'}
-                    speaking={!!speakingId && speakingId === shown.id}
-                    voiced={!!voicedId && voicedId === shown.id}
-                />
-            )}
+            <RoomStage
+                occupant={shown}
+                backgroundUrl={details?.background_3d_url ?? null}
+                buildingName={details?.name ?? ''}
+                framing={placement === 'column' ? 'full' : 'upper'}
+                speaking={!!speakingId && speakingId === shown?.id}
+                voiced={!!voicedId && voicedId === shown?.id}
+            />
 
             {occupants.length > 1 && (
                 <div className={styles.switcher}>
@@ -145,31 +145,37 @@ export default function RoomView({ details, speakerId, speakingId, voicedId, pla
     );
 }
 
-/** ペルソナの姿を描く部分。VRM があって 3D の表示が入 (avatar_vrm_url がある) なら
- * 3D アバター (設計 3)、無ければ立ち絵のカード。
+/** 3D の部屋と、ペルソナの姿を描く部分。姿は、VRM があって 3D の表示が入 (avatar_vrm_url がある)
+ * なら 3D アバター (設計 3)、無ければ立ち絵のカード。部屋は、3D 背景があれば描く。
  * 3D の canvas はルームビューの枠の全体を覆い (VrmAvatar)、立ち絵のカードは枠の下側の中央に
- * 立てる (FigureArea)。名前の札は、どちらでも FigureArea の下の行 (同じ場所) に出す。 */
-function PersonaFigure({ occupant, framing, speaking, voiced }: {
-    occupant: Occupant;
+ * 立てる (FigureArea)。名前の札は、どちらでも FigureArea の下の行 (同じ場所) に出す。
+ * ペルソナや部屋が替わっても VrmAvatar を作り直さないので、替わっていないほうは読み直されない。 */
+function RoomStage({ occupant, backgroundUrl, buildingName, framing, speaking, voiced }: {
+    occupant: Occupant | undefined;
+    backgroundUrl: string | null;
+    buildingName: string;
     framing: AvatarFramingMode;
     speaking: boolean;
     voiced: boolean;
 }) {
-    const cardArea = (
+    const cardArea = occupant && (
         <FigureArea name={occupant.name}>
             <FigureCard occupant={occupant} />
         </FigureArea>
     );
-    if (!occupant.avatar_vrm_url) return cardArea;
+    const avatarUrl = occupant?.avatar_vrm_url ?? null;
+    if (!avatarUrl && !backgroundUrl) return cardArea ?? null;
     return (
         <VrmAvatar
-            url={occupant.avatar_vrm_url}
-            name={occupant.name}
+            avatarUrl={avatarUrl}
+            backgroundUrl={backgroundUrl}
+            name={occupant?.name ?? ''}
+            buildingName={buildingName}
             framing={framing}
             speaking={speaking}
             voiced={voiced}
             fallback={cardArea}
-            overlay={<FigureArea name={occupant.name} />}
+            overlay={occupant && <FigureArea name={occupant.name} />}
         />
     );
 }

@@ -110,7 +110,7 @@ function harness(buildingId = 'a') {
         if (name === 'react/jsx-runtime') return require(name);
         if (name === 'lucide-react') return new Proxy({}, { get: () => () => null });
         if (name.endsWith('.module.css')) return { __esModule: true, default: new Proxy({}, { get: (_, field) => field }) };
-        if (name.endsWith('/ImageUpload')) return { __esModule: true, default: () => null };
+        if (name.endsWith('/ImageUpload') || name.endsWith('/BuildingBackground3dField')) return { __esModule: true, default: () => null };
         if (name.endsWith('/ModelPicker')) return { __esModule: true, default: () => null };
         if (name.endsWith('/lib/modelList')) return { fetchModelList: async () => [] };
         if (name.endsWith('/lib/favoriteModels')) return { useFavoriteModels: () => ({ favoriteModels: [], favoritesReady: true, toggleFavorite: () => {} }) };

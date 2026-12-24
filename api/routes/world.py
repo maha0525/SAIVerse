@@ -83,6 +83,8 @@ class BuildingUpdate(BaseModel):
     item_display_limit: Optional[int] = None
     # 入退室通知の画面表示。未送信は保持、null 明示は全体設定の継承へ戻す。
     show_movement_notices: Optional[StrictBool] = None
+    # ルームビューに 3D 背景を出すか。未送信 (null も同じ) は保持。
+    background_3d_enabled: Optional[StrictBool] = None
 
 
 class RegionCreate(BaseModel):
@@ -306,6 +308,8 @@ def update_building(building_id: str, b: BuildingUpdate, manager: SAIVerseManage
     display_settings = {}
     if "show_movement_notices" in b.model_fields_set:
         display_settings["show_movement_notices"] = b.show_movement_notices
+    if b.background_3d_enabled is not None:
+        display_settings["background_3d_enabled"] = b.background_3d_enabled
     return _check_result(manager.update_building(
         building_id, b.name, b.capacity, b.description, b.system_instruction,
         b.city_id, b.auto_interval, b.image_path, b.extra_prompt_files,

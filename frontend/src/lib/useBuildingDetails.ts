@@ -41,6 +41,9 @@ export interface BuildingDetails {
     name: string;
     description: string;
     image_path?: string | null;  // Building interior image
+    /** 3D 背景 (GLB) を返す API の URL。入っていて、表示がオフでないときだけ入る。古いバックエンドでは
+     * 項目自体が無い (null と同じに扱う)。docs/intent/screen_avatar.md「3D 背景」。 */
+    background_3d_url?: string | null;
     occupants: Occupant[];  // AI personas
     users?: Occupant[];  // Users present in the building (intent §D-3)
     items: Item[];

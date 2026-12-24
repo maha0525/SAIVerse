@@ -14178,5 +14178,133 @@
   "components.BackupManagementPanel.restorePersonaFailed": {
     "ja": "ペルソナの記憶復元開始に失敗しました。",
     "en": "Failed to start persona memory restore."
+  },
+  "api.background3d.notGlb": {
+    "ja": "GLB 形式 (glTF 2.0) の 3D モデルではありません。",
+    "en": "This is not a 3D model in GLB format (glTF 2.0)."
+  },
+  "api.background3d.broken": {
+    "ja": "ファイルが壊れているか、途中で切れています。",
+    "en": "The file is damaged or incomplete."
+  },
+  "api.background3d.external": {
+    "ja": "ファイルの外にある画像やデータを使っているので、受け取れません。画像も含めて一つの GLB に書き出してください。",
+    "en": "The file refers to images or data outside itself, so it cannot be accepted. Export everything, including images, into a single GLB."
+  },
+  "api.background3d.unsupported": {
+    "ja": "SAIVerse では読めない形式を使っています ({names})。圧縮を使わずに書き出してください。",
+    "en": "The file uses a format SAIVerse cannot read ({names}). Export it without compression."
+  },
+  "api.background3d.empty": {
+    "ja": "ファイルに、描くものが入っていません。",
+    "en": "The file contains nothing to draw."
+  },
+  "api.background3d.tooLarge": {
+    "ja": "100MB を超えるファイルは入れられません。",
+    "en": "A file larger than 100 MB cannot be added."
+  },
+  "api.background3d.storeFailed": {
+    "ja": "ファイルを保存できませんでした。もう一度試してください。",
+    "en": "The file could not be saved. Please try again."
+  },
+  "components.BuildingSettingsModal.bg3dLabel": {
+    "ja": "3D 背景 (GLB)",
+    "en": "3D background (GLB)"
+  },
+  "components.BuildingSettingsModal.bg3dChoose": {
+    "ja": "GLB ファイルを選んで入れる",
+    "en": "Choose a GLB file to add"
+  },
+  "components.BuildingSettingsModal.bg3dReplace": {
+    "ja": "別の GLB に入れ替える",
+    "en": "Replace with another GLB"
+  },
+  "components.BuildingSettingsModal.bg3dRemove": {
+    "ja": "3D 背景を外す",
+    "en": "Remove the 3D background"
+  },
+  "components.BuildingSettingsModal.bg3dRemoveConfirm": {
+    "ja": "3D 背景「{p1}」を外しますか? ルームビューには、上のインテリア画像が出るようになります。",
+    "en": "Remove the 3D background \"{p1}\"? The room view will show the interior image above instead."
+  },
+  "components.BuildingSettingsModal.bg3dUploading": {
+    "ja": "送っています ({p1}%)",
+    "en": "Uploading ({p1}%)"
+  },
+  "components.BuildingSettingsModal.bg3dProcessing": {
+    "ja": "ファイルを確かめています",
+    "en": "Checking the file"
+  },
+  "components.BuildingSettingsModal.bg3dRemoving": {
+    "ja": "外しています",
+    "en": "Removing"
+  },
+  "components.BuildingSettingsModal.bg3dCapturing": {
+    "ja": "3D の部屋を写しています",
+    "en": "Taking a picture of the 3D room"
+  },
+  "components.BuildingSettingsModal.bg3dUploadFailed": {
+    "ja": "3D 背景を入れられませんでした: {p1}",
+    "en": "Could not add the 3D background: {p1}"
+  },
+  "components.BuildingSettingsModal.bg3dRemoveFailed": {
+    "ja": "3D 背景を外せませんでした: {p1}",
+    "en": "Could not remove the 3D background: {p1}"
+  },
+  "components.BuildingSettingsModal.bg3dCaptureFailed": {
+    "ja": "3D の部屋を写せませんでした: {p1}",
+    "en": "Could not take a picture of the 3D room: {p1}"
+  },
+  "components.BuildingSettingsModal.bg3dNetworkError": {
+    "ja": "サーバーにつながりませんでした",
+    "en": "Could not reach the server"
+  },
+  "components.BuildingSettingsModal.bg3dShow": {
+    "ja": "ルームビューに 3D 背景を出す",
+    "en": "Show the 3D background in the room view"
+  },
+  "components.BuildingSettingsModal.bg3dCapture": {
+    "ja": "3D の部屋を写した絵を、インテリア画像にする",
+    "en": "Use a picture of the 3D room as the interior image"
+  },
+  "components.BuildingSettingsModal.bg3dCaptured": {
+    "ja": "写した絵を、上のインテリア画像に入れました。「保存」を押すと、ペルソナにもこの絵が渡るようになります。",
+    "en": "The picture is now set as the interior image above. When you press Save, personas will also see it."
+  },
+  "components.BuildingSettingsModal.bg3dDescription": {
+    "ja": "ルームビューで、インテリア画像の代わりに 3D の部屋を出します。ペルソナに渡るのは、今までどおりインテリア画像です。ファイルを入れる・外すはすぐに反映され、3D 背景を出すかどうかの切り替えは「保存」を押すと反映されます。",
+    "en": "The room view shows a 3D room instead of the interior image. Personas still see the interior image. Adding or removing the file takes effect right away; whether to show the 3D background takes effect when you press Save."
+  },
+  "components.VrmAvatar.bgLoading": {
+    "ja": "3D 背景を読み込んでいます",
+    "en": "Loading the 3D background"
+  },
+  "components.VrmAvatar.bgLoadingPercent": {
+    "ja": "3D 背景を読み込んでいます ({p1}%)",
+    "en": "Loading the 3D background ({p1}%)"
+  },
+  "components.VrmAvatar.bgFailed": {
+    "ja": "3D 背景を読み込めませんでした",
+    "en": "Could not load the 3D background"
+  },
+  "components.VrmAvatar.bgReasonNotFound": {
+    "ja": "3D 背景のファイルが見つかりません。Building の設定で入れ直してください。",
+    "en": "The 3D background file was not found. Add it again in the building settings."
+  },
+  "components.VrmAvatar.bgReasonHttp": {
+    "ja": "サーバーが 3D 背景を返しませんでした (HTTP {p1})。",
+    "en": "The server did not return the 3D background (HTTP {p1})."
+  },
+  "components.VrmAvatar.bgReasonNetwork": {
+    "ja": "3D 背景のファイルを受け取りきれませんでした。",
+    "en": "The 3D background file could not be fully downloaded."
+  },
+  "components.VrmAvatar.bgReasonParse": {
+    "ja": "3D 背景のファイルが壊れているか、読めない形式です。",
+    "en": "The 3D background file is damaged or in a format that cannot be read."
+  },
+  "components.VrmAvatar.bgReasonContextLost": {
+    "ja": "この端末では、3D 背景を描ききれませんでした。",
+    "en": "This device could not finish drawing the 3D background."
   }
 }

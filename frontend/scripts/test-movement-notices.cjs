@@ -69,7 +69,7 @@ function mount(relative, initialProps, apiFetch, env = environment(), locale = '
             if (name === '@/i18n/useLocale') return { useLocale: () => locale };
             if (name === '@/i18n/api') return { apiFetch };
             if (name.endsWith('.css')) return { __esModule: true, default: new Proxy({}, { get: (_, key) => key }) };
-            if (name.endsWith('/ImageUpload')) return { __esModule: true, default: () => null };
+            if (name.endsWith('/ImageUpload') || name.endsWith('/BuildingBackground3dField')) return { __esModule: true, default: () => null };
             if (name.startsWith('@/') || name.startsWith('.')) {
                 const base = name.startsWith('@/') ? path.join(src, name.slice(2)) : path.resolve(path.dirname(file), name);
                 return load(['.ts', '.tsx'].map(ext => base + ext).find(candidate => fs.existsSync(candidate)));

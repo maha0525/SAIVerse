@@ -1,26 +1,29 @@
-/** ルームビューの 3D アバターを描く (docs/intent/screen_avatar.md 設計 3)。
+/** ルームビューの 3D アバターと 3D 背景を描く (docs/intent/screen_avatar.md 設計 3 と「3D 背景」)。
  *
  * ⚠ three と @pixiv/three-vrm を import するのは、このモジュールだけ。このモジュールは
- * components/VrmAvatar.tsx から動的 import (`import()`) でだけ読む。静的に import すると、
- * VRM を持たないペルソナしかいない画面にも three が載る (必ず守ること 9)。
+ * components/VrmAvatar.tsx と components/BuildingSettingsModal.tsx から動的 import (`import()`) で
+ * だけ読む。静的に import すると、3D を使わない利用者の画面にも three が載る (必ず守ること 9)。
  *
- * VRM は一体 25〜150MB あるので、読み込んだ VRM と、それを描く renderer・scene・camera・
- * canvas は、このモジュールの中に一組だけ持つ (GPU に置く VRM は同時に一体まで)。
- * ルームビューの部品 (借り手) は borrowVrmAvatar で借り、canvas を持つ借り手だけが、
+ * VRM は一体 25〜150MB あるので、読み込んだ VRM と 3D 背景、それを描く renderer・scene・camera・
+ * canvas は、このモジュールの中に一組だけ持つ (GPU に置く VRM と 3D 背景は、同時に一つずつまで)。
+ * ルームビューの部品 (借り手) は borrowRoomStage で借り、canvas を持つ借り手だけが、
  * 自分の枠の中に canvas を置く。どの借り手が canvas を持つかは chooseAvatarHolder
  * (lib/vrmAvatarMath.ts) で決める。
- * - 持ち主の URL の VRM を持つ。別の URL の借り手が持ち主になったら、古い VRM は捨てる。
+ * - 持ち主の URL の VRM と 3D 背景を持つ。別の URL になったら、その片方だけを入れ替える
+ *   (部屋を移っても、同じペルソナの VRM は読み直さない)。
  * - その URL の借り手が一人もいなくなっても、VRM_KEEP_AFTER_RELEASE_MS の間は持っておく。
- * - 描画のループは、持ち主が画面に見えていて、タブが表に出ている間だけ回す。
- * - 利用者は canvas の上で、カメラを回したり寄ったり引いたりできる (OrbitControls。
- *   docs/intent/screen_avatar.md「カメラを回す・寄せる」)。canvas は 3D が見えている間だけ
- *   ポインターの操作を受ける (VrmAvatar.module.css の .canvasShown)。 */
+ * - VRM と 3D 背景は、別々に読み込み、別々に失敗する。片方が失敗しても、もう片方は描く。
+ * - 3D アバターが見えているときは、描画のループを回す (持ち主が画面に見えていて、タブが表に
+ *   出ている間だけ)。利用者は canvas の上で、カメラを回したり寄ったり引いたりできる
+ *   (OrbitControls。docs/intent/screen_avatar.md「カメラを回す・寄せる」)。
+ * - 3D の部屋だけのときは、決まった向きから、変わったときに一枚だけ描く。カメラは動かせない。 */
 import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { VRMHumanBoneList, VRMLoaderPlugin, VRMUtils, type VRM, type VRMHumanBoneName } from '@pixiv/three-vrm';
 import {
     AVATAR_CAMERA_FOV_DEG,
+    HIDE_WHEN_CAMERA_BEYOND,
     MOUTH_CLOSE_TIME_CONSTANT_SEC,
     MOUTH_OPEN_TIME_CONSTANT_SEC,
     ORBIT_MAX_POLAR_RAD,
@@ -34,12 +37,17 @@ import {
     clampOrbitTarget,
     computeAvatarFraming,
     computeAvatarOrbitLimits,
+    ROOM_DEFAULT_VIEW,
+    coverReferenceView,
     decideMouthTarget,
     dragTargetHeightDelta,
+    isBeyondAnyPlane,
     isDoubleTap,
     keepsZoomAim,
     matchFollowerBones,
+    maxPolarAboveFloor,
     nextBlinkDelaySec,
+    parseHidePlanes,
     pointedHeightOnBodyPlane,
     restArmRotationZ,
     smoothToward,
@@ -51,16 +59,31 @@ import {
     type AvatarOrbitLimits,
     type FollowerCandidate,
     type FollowerSourceBone,
+    type HidePlane,
     type PointerSample,
+    type RoomStageView,
     type Tap,
     type VrmAvatarFailure,
     type VrmAvatarStatus,
-    type VrmAvatarView,
 } from './vrmAvatarMath';
 // three に依らない小さなモジュール。鳴っている声の音量を読む。
 import { getVoiceLevel } from './voiceLevelMeter';
 
-export interface VrmAvatarBorrowerState {
+/** 部屋の外側 (壁が消えた向こう側) を塗る色。後ろの内装画像が透けて見えないようにする。 */
+const ROOM_CLEAR_COLOR = 0x14161f;
+/** カメラに付いた光の強さ。three-vrm の例と同じ明るさ。 */
+const HEADLIGHT_INTENSITY = Math.PI;
+/** 3D 背景に灯りが入っているときの、カメラに付いた光の強さ。部屋の灯りだけだと後ろ姿が
+ * 暗くなるので、弱く残す。 */
+const HEADLIGHT_INTENSITY_WITH_ROOM_LIGHTS = HEADLIGHT_INTENSITY * 0.35;
+/** 内装画像にする絵の幅 (px)。受け取る側 (/api/media/upload) が縮める。 */
+const ROOM_IMAGE_WIDTH = 1600;
+
+export interface RoomStageBorrowerState {
+    /** VRM を返す API の URL。3D アバターを出さないときは null。 */
+    avatarUrl: string | null;
+    /** 3D 背景を返す API の URL。無ければ null。 */
+    backgroundUrl: string | null;
     /** canvas を置く要素。持ち主になったら、canvas をこの中へ移す。 */
     host: HTMLElement | null;
     /** この借り手の枠が画面に見えているか (IntersectionObserver の判定)。 */
@@ -73,17 +96,16 @@ export interface VrmAvatarBorrowerState {
     voiced: boolean;
 }
 
-export interface VrmAvatarLease {
-    update(state: VrmAvatarBorrowerState): void;
+export interface RoomStageLease {
+    update(state: RoomStageBorrowerState): void;
     release(): void;
 }
 
-interface Borrower extends VrmAvatarBorrowerState {
+interface Borrower extends RoomStageBorrowerState {
     id: number;
-    url: string;
     visibleSince: number;
-    onChange: (view: VrmAvatarView) => void;
-    lastView: VrmAvatarView | null;
+    onChange: (view: RoomStageView) => void;
+    lastView: RoomStageView | null;
 }
 
 /** 体とは別の armature (服や髪の armature) にある bone と、それが姿勢を写す体の raw bone の組。 */
@@ -94,19 +116,67 @@ interface FollowerBone {
     offset: THREE.Matrix4;
 }
 
-interface Entry {
+/** 読み込む物 (VRM か 3D 背景) 一つ分の、共通の部分。 */
+interface Slot {
     url: string;
     status: 'loading' | 'ready';
     progress: number | null;
     abort: AbortController;
-    renderer: THREE.WebGLRenderer;
-    scene: THREE.Scene;
-    camera: THREE.PerspectiveCamera;
-    canvas: HTMLCanvasElement;
+    /** その URL の借り手がいなくなってから、捨てるまでの待ち。 */
+    disposeTimer: ReturnType<typeof setTimeout> | null;
+}
+
+interface AvatarSlot extends Slot {
     vrm: VRM | null;
     bones: AvatarBonePositions | null;
     /** 体とは別の armature にあって、体の姿勢を写す bone (buildFollowerBones)。親が先に来る順。 */
     followers: FollowerBone[];
+    // 動きの状態
+    time: number;
+    mouth: number;
+    blinkElapsed: number | null;
+    blinkWait: number;
+}
+
+/** 読み込んだ 3D の部屋。Anchor_Stand が原点に来て +Z を向くように、root を置いてある。 */
+interface RoomModel {
+    root: THREE.Group;
+    /** 「カメラがこの面より外へ出たら描かない」という印の付いた node と、その面。 */
+    hideable: { node: THREE.Object3D; planes: HidePlane[] }[];
+    hasLights: boolean;
+    reference: {
+        position: THREE.Vector3;
+        quaternion: THREE.Quaternion;
+        fovDeg: number;
+        aspect: number;
+        viewOffset: { x: number; y: number };
+    } | null;
+    /** 描く範囲の遠い端。 */
+    far: number;
+}
+
+interface BackgroundSlot extends Slot {
+    model: RoomModel | null;
+}
+
+interface Entry {
+    avatar: AvatarSlot | null;
+    background: BackgroundSlot | null;
+    /** いま scene に出している VRM と 3D 背景 (present が決める)。 */
+    shownAvatar: AvatarSlot | null;
+    shownBackground: BackgroundSlot | null;
+    /** 見せていた物を捨てたので、present で見た目を決め直す必要がある。 */
+    stale: boolean;
+    /** 3D の部屋だけを、決まった向きから描くときのカメラ。 */
+    roomCamera: THREE.PerspectiveCamera;
+    /** 使っているカメラに付けて、見ている側を照らす光。 */
+    headlight: THREE.DirectionalLight;
+    /** 3D の部屋の床に置く、足元の丸い影。 */
+    contactShadow: THREE.Mesh;
+    renderer: THREE.WebGLRenderer;
+    scene: THREE.Scene;
+    camera: THREE.PerspectiveCamera;
+    canvas: HTMLCanvasElement;
     /** 前の一枚を描いた時刻 (requestAnimationFrame の時刻、ミリ秒)。ループが止まると null。 */
     lastFrameAt: number | null;
     raf: number | null;
@@ -148,11 +218,6 @@ interface Entry {
     onPointerMove: (event: PointerEvent) => void;
     onPointerUp: (event: PointerEvent) => void;
     onPointerCancel: (event: PointerEvent) => void;
-    // 動きの状態
-    time: number;
-    mouth: number;
-    blinkElapsed: number | null;
-    blinkWait: number;
 }
 
 const borrowers = new Map<number, Borrower>();
@@ -160,7 +225,6 @@ let nextBorrowerId = 1;
 let visibilityCounter = 0;
 let holderId: number | null = null;
 let entry: Entry | null = null;
-let disposeTimer: ReturnType<typeof setTimeout> | null = null;
 /** 読み込めなかった URL と理由。同じ URL は、ページを開き直すまで読み直さない
  * (喋るたびに 100MB を読み直して、毎回同じ失敗をしないため)。VRM を入れ直すと URL の
  * `?v=` が変わるので、新しいファイルは読みに行く。 */
@@ -169,25 +233,19 @@ const failures = new Map<string, { reason: VrmAvatarFailure; detail?: string }>(
 let webglUnavailable: { detail?: string } | null = null;
 let documentListenerInstalled = false;
 
-export function borrowVrmAvatar(url: string, onChange: (view: VrmAvatarView) => void): VrmAvatarLease {
+export function borrowRoomStage(onChange: (view: RoomStageView) => void): RoomStageLease {
     installDocumentListener();
     const id = nextBorrowerId++;
-    const borrower: Borrower = {
-        id, url, onChange, lastView: null,
+    borrowers.set(id, {
+        id, onChange, lastView: null, avatarUrl: null, backgroundUrl: null,
         host: null, visible: false, visibleSince: 0, framing: 'upper', speaking: false, voiced: false,
-    };
-    borrowers.set(id, borrower);
-    recompute();
+    });
     return {
         update(state) {
             const b = borrowers.get(id);
             if (!b) return;
             if (state.visible && !b.visible) b.visibleSince = ++visibilityCounter;
-            b.host = state.host;
-            b.visible = state.visible;
-            b.framing = state.framing;
-            b.speaking = state.speaking;
-            b.voiced = state.voiced;
+            Object.assign(b, state);
             recompute();
         },
         release() {
@@ -201,47 +259,59 @@ export function borrowVrmAvatar(url: string, onChange: (view: VrmAvatarView) => 
 function installDocumentListener() {
     if (documentListenerInstalled || typeof document === 'undefined') return;
     documentListenerInstalled = true;
-    document.addEventListener('visibilitychange', () => updateLoop());
+    document.addEventListener('visibilitychange', () => {
+        updateLoop();
+        if (entry && document.visibilityState === 'visible') drawIfStopped(entry);
+    });
 }
 
-/** 借り手の変化のたびに呼ぶ。持ち主を決め直し、必要なら VRM を読み込み・捨て、canvas を
- * 持ち主の枠へ移し、描画のループを動かすか止めるかを決め、借り手へ様子を知らせる。 */
+/** 借り手の変化のたびに呼ぶ。持ち主を決め直し、必要なら VRM と 3D 背景を読み込み・捨て、
+ * canvas を持ち主の枠へ移し、描画のループを動かすか止めるかを決め、借り手へ様子を知らせる。 */
 function recompute() {
     const list = Array.from(borrowers.values());
     holderId = chooseAvatarHolder(list, holderId);
     const holder = holderId !== null ? borrowers.get(holderId) ?? null : null;
 
-    if (holder && holder.visible && !failures.has(holder.url) && !webglUnavailable) {
-        if (entry && entry.url !== holder.url) {
-            disposeEntry(entry);
-            entry = null;
+    if (holder && holder.visible && !webglUnavailable) {
+        const wanted = (url: string | null) => (url && !failures.has(url) ? url : null);
+        const avatarUrl = wanted(holder.avatarUrl);
+        const backgroundUrl = wanted(holder.backgroundUrl);
+        if (!entry && (avatarUrl || backgroundUrl)) entry = createEntry();
+        if (entry && avatarUrl && entry.avatar?.url !== avatarUrl) {
+            dropAvatar(entry);
+            const slot: AvatarSlot = {
+                ...newSlot(avatarUrl), vrm: null, bones: null, followers: [],
+                time: 0, mouth: 0, blinkElapsed: null, blinkWait: nextBlinkDelaySec(Math.random()),
+            };
+            entry.avatar = slot;
+            void loadAvatar(entry, slot);
         }
-        if (!entry) entry = createEntry(holder.url);
+        if (entry && backgroundUrl && entry.background?.url !== backgroundUrl) {
+            dropBackground(entry);
+            const slot: BackgroundSlot = { ...newSlot(backgroundUrl), model: null };
+            entry.background = slot;
+            void loadBackground(entry, slot);
+        }
     }
 
     if (entry) {
         const e = entry;
-        if (holder && holder.url === e.url && holder.host) {
-            if (e.canvas.parentElement !== holder.host) holder.host.appendChild(e.canvas);
-            observeHost(e, holder.host);
-            // 構図 ('upper' と 'full') が替わったら、利用者が動かしたカメラも最初の構図に戻す。
-            if (e.framing !== holder.framing) {
-                e.framing = holder.framing;
-                resetCamera(e);
-            }
-        }
         // その URL の借り手が一人もいなければ、しばらく持ってから捨てる。
-        const used = list.some(b => b.url === e.url);
-        if (used) {
-            if (disposeTimer) { clearTimeout(disposeTimer); disposeTimer = null; }
-        } else if (!disposeTimer) {
-            disposeTimer = setTimeout(() => {
-                disposeTimer = null;
-                if (entry === e && !Array.from(borrowers.values()).some(b => b.url === e.url)) {
-                    disposeEntry(e);
-                    entry = null;
-                }
-            }, VRM_KEEP_AFTER_RELEASE_MS);
+        keepOrDispose(e, 'avatar', list);
+        keepOrDispose(e, 'background', list);
+        if (!e.avatar && !e.background) {
+            disposeEntry(e);
+            entry = null;
+        } else if (holder?.host) {
+            let moved = false;
+            if (e.canvas.parentElement !== holder.host) {
+                holder.host.appendChild(e.canvas);
+                moved = true;
+            }
+            observeHost(e, holder.host);
+            const changed = present(e, holder);
+            updateLoop();
+            if (moved || changed) drawIfStopped(e);
         }
     }
 
@@ -249,36 +319,110 @@ function recompute() {
     notifyAll();
 }
 
-function viewFor(b: Borrower): VrmAvatarView {
-    const failure = webglUnavailable
-        ? { reason: 'webgl' as const, detail: webglUnavailable.detail }
-        : failures.get(b.url);
-    if (failure) return { holding: false, status: { phase: 'failed', reason: failure.reason, detail: failure.detail } };
-    if (b.id !== holderId || !entry || entry.url !== b.url) return { holding: false, status: { phase: 'idle' } };
-    if (entry.status === 'loading') return { holding: false, status: { phase: 'loading', progress: entry.progress } };
-    const attached = !!b.host && entry.canvas.parentElement === b.host;
-    return { holding: attached, status: { phase: 'ready' } };
+function newSlot(url: string): Slot {
+    return { url, status: 'loading', progress: null, abort: new AbortController(), disposeTimer: null };
 }
 
-function sameView(a: VrmAvatarView | null, b: VrmAvatarView): boolean {
-    if (!a || a.holding !== b.holding || a.status.phase !== b.status.phase) return false;
-    if (a.status.phase === 'loading' && b.status.phase === 'loading') return a.status.progress === b.status.progress;
-    if (a.status.phase === 'failed' && b.status.phase === 'failed') {
-        return a.status.reason === b.status.reason && a.status.detail === b.status.detail;
+function keepOrDispose(e: Entry, kind: 'avatar' | 'background', list: readonly Borrower[]) {
+    const slot = e[kind];
+    if (!slot) return;
+    const uses = (b: Borrower) => (kind === 'avatar' ? b.avatarUrl : b.backgroundUrl) === slot.url;
+    if (list.some(uses)) {
+        if (slot.disposeTimer) clearTimeout(slot.disposeTimer);
+        slot.disposeTimer = null;
+    } else if (!slot.disposeTimer) {
+        slot.disposeTimer = setTimeout(() => {
+            slot.disposeTimer = null;
+            if (entry !== e || e[kind] !== slot || Array.from(borrowers.values()).some(uses)) return;
+            if (kind === 'avatar') dropAvatar(e); else dropBackground(e);
+            recompute();
+        }, VRM_KEEP_AFTER_RELEASE_MS);
+    }
+}
+
+/** 持ち主に合わせて、scene に出す物・光・背景の色・カメラを決める。見た目が変わったら true。 */
+function present(e: Entry, holder: Borrower): boolean {
+    const avatar = e.avatar?.status === 'ready' && e.avatar.url === holder.avatarUrl ? e.avatar : null;
+    const background = e.background?.status === 'ready' && e.background.url === holder.backgroundUrl ? e.background : null;
+    const avatarChanged = avatar !== e.shownAvatar;
+    const backgroundChanged = background !== e.shownBackground;
+    const framingChanged = e.framing !== holder.framing;
+    e.framing = holder.framing;
+    if (!e.stale && !avatarChanged && !backgroundChanged && !framingChanged) return false;
+    e.stale = false;
+    e.shownAvatar = avatar;
+    e.shownBackground = background;
+
+    if (e.avatar?.vrm) e.avatar.vrm.scene.visible = !!avatar;
+    if (e.background?.model) e.background.model.root.visible = !!background;
+    const model = background?.model ?? null;
+    e.renderer.setClearColor(model ? ROOM_CLEAR_COLOR : 0x000000, model ? 1 : 0);
+    e.headlight.intensity = model?.hasLights ? HEADLIGHT_INTENSITY_WITH_ROOM_LIGHTS : HEADLIGHT_INTENSITY;
+    attachHeadlight(e.headlight, avatar ? e.camera : e.roomCamera);
+    e.contactShadow.visible = !!avatar && !!model;
+    e.camera.far = model ? model.far : AVATAR_CAMERA_FAR;
+    // 影の大きさは体の幅に合わせる。
+    if (avatar?.bones) {
+        const { hips, leftUpperArm, rightUpperArm } = avatar.bones;
+        const width = leftUpperArm && rightUpperArm ? Math.abs(leftUpperArm.x - rightUpperArm.x) : 0.3;
+        e.contactShadow.position.set(hips.x, CONTACT_SHADOW_HEIGHT, hips.z);
+        e.contactShadow.scale.setScalar(Math.min(Math.max(width * 2.6, 0.3), 1.5));
+    }
+
+    if (!avatar) {
+        e.controls.enabled = false;
+        if (model) placeRoomCamera(e.roomCamera, model, e.size.width, e.size.height);
+    } else if (avatarChanged || framingChanged) {
+        // ペルソナか構図 ('upper' と 'full') が替わったら、利用者が動かしたカメラも最初の構図に戻す。
+        resetCamera(e);
+    } else {
+        syncAspect(e);
     }
     return true;
+}
+
+function statusFor(b: Borrower, url: string | null, slot: Slot | null | undefined): VrmAvatarStatus {
+    if (!url) return { phase: 'idle' };
+    const failure = webglUnavailable
+        ? { reason: 'webgl' as const, detail: webglUnavailable.detail }
+        : failures.get(url);
+    if (failure) return { phase: 'failed', reason: failure.reason, detail: failure.detail };
+    if (b.id !== holderId || !slot || slot.url !== url) return { phase: 'idle' };
+    return slot.status === 'loading' ? { phase: 'loading', progress: slot.progress } : { phase: 'ready' };
+}
+
+function viewFor(b: Borrower): RoomStageView {
+    const attached = !!entry && b.id === holderId && !!b.host && entry.canvas.parentElement === b.host;
+    return {
+        avatarShown: attached && !!entry?.shownAvatar,
+        roomShown: attached && !!entry?.shownBackground,
+        avatar: statusFor(b, b.avatarUrl, entry?.avatar),
+        background: statusFor(b, b.backgroundUrl, entry?.background),
+    };
+}
+
+function sameStatus(a: VrmAvatarStatus, b: VrmAvatarStatus): boolean {
+    if (a.phase === 'loading' && b.phase === 'loading') return a.progress === b.progress;
+    if (a.phase === 'failed' && b.phase === 'failed') return a.reason === b.reason && a.detail === b.detail;
+    return a.phase === b.phase;
 }
 
 function notifyAll() {
     for (const b of Array.from(borrowers.values())) {
         const view = viewFor(b);
-        if (sameView(b.lastView, view)) continue;
+        const last = b.lastView;
+        if (last && last.avatarShown === view.avatarShown && last.roomShown === view.roomShown
+            && sameStatus(last.avatar, view.avatar) && sameStatus(last.background, view.background)) continue;
         b.lastView = view;
         b.onChange(view);
     }
 }
 
-function createEntry(url: string): Entry | null {
+const AVATAR_CAMERA_FAR = 50;
+/** 足元の影を、床からどれだけ浮かせるか (床の面と重なってちらつかないように)。 */
+const CONTACT_SHADOW_HEIGHT = 0.004;
+
+function createEntry(): Entry | null {
     let renderer: THREE.WebGLRenderer;
     try {
         renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, premultipliedAlpha: true });
@@ -294,24 +438,20 @@ function createEntry(url: string): Entry | null {
     canvas.style.display = 'block';
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(AVATAR_CAMERA_FOV_DEG, 1, 0.05, 50);
+    const camera = new THREE.PerspectiveCamera(AVATAR_CAMERA_FOV_DEG, 1, 0.05, AVATAR_CAMERA_FAR);
     camera.position.set(0, 1.3, 3);
-    scene.add(camera);
-    // three-vrm の例と同じ明るさの平行光。MToon の影の色は VRM の側に入っている。
-    // 光はカメラの子にして、カメラと一緒に回す (後ろへ回っても、見ている側が照らされる)。
-    // 光の向きは、光の位置から光の target へ向かう向きで、どちらもカメラから見た座標で置く。
-    // 最初の構図のカメラは回転していない (正面から水平に向いている) ので、カメラから見た
-    // (1, 1, 1) は、以前の world に固定していた (1, 1, 1) と同じ向きになる。
-    const light = new THREE.DirectionalLight(0xffffff, Math.PI);
-    light.position.set(1, 1, 1).normalize();
-    camera.add(light);
-    camera.add(light.target);
+    const roomCamera = new THREE.PerspectiveCamera(ROOM_DEFAULT_VIEW.fovDeg, 1, 0.05, AVATAR_CAMERA_FAR);
+    const headlight = createHeadlight();
+    attachHeadlight(headlight, camera);
+    const contactShadow = createContactShadow();
+    contactShadow.visible = false;
+    scene.add(camera, roomCamera, contactShadow);
 
     const controls = createControls(camera, canvas);
 
     const e: Entry = {
-        url, status: 'loading', progress: null, abort: new AbortController(),
-        renderer, scene, camera, canvas, vrm: null, bones: null, followers: [],
+        avatar: null, background: null, shownAvatar: null, shownBackground: null, stale: false,
+        renderer, scene, camera, roomCamera, headlight, contactShadow, canvas,
         lastFrameAt: null, raf: null, resizeObserver: null, observedHost: null,
         framing: null, size: { width: 0, height: 0 },
         onContextLost: () => {},
@@ -324,16 +464,57 @@ function createEntry(url: string): Entry | null {
         onPointerMove: () => {},
         onPointerUp: () => {},
         onPointerCancel: () => {},
-        time: 0, mouth: 0, blinkElapsed: null, blinkWait: nextBlinkDelaySec(Math.random()),
     };
+    // GPU のメモリが足りずに描画が失われたのなら、多く使っているのはたいてい 3D 背景なので、
+    // まず背景だけをあきらめて作り直す。背景が無いのに失われたら、VRM をあきらめる。
     e.onContextLost = (event: Event) => {
         event.preventDefault();
-        fail(e, 'contextLost');
+        if (entry !== e) return;
+        const lost = e.background ?? e.avatar;
+        if (lost) failures.set(lost.url, { reason: 'contextLost' });
+        disposeEntry(e);
+        entry = null;
+        recompute();
     };
     canvas.addEventListener('webglcontextlost', e.onContextLost);
     installCameraListeners(e);
-    void loadInto(e);
     return e;
+}
+
+/** 見ている側を照らす光。three-vrm の例と同じ明るさの平行光。MToon の影の色は VRM の側に入っている。 */
+function createHeadlight(): THREE.DirectionalLight {
+    const light = new THREE.DirectionalLight(0xffffff, HEADLIGHT_INTENSITY);
+    light.position.set(1, 1, 1).normalize();
+    return light;
+}
+
+/** 光をカメラの子にして、カメラと一緒に回す (後ろへ回っても、見ている側が照らされる)。
+ * 光の向きは、光の位置から光の target へ向かう向きで、どちらもカメラから見た座標で置く。
+ * 最初の構図のカメラは回転していない (正面から水平に向いている) ので、カメラから見た
+ * (1, 1, 1) は、world の (1, 1, 1) と同じ向きになる。 */
+function attachHeadlight(light: THREE.DirectionalLight, camera: THREE.Camera) {
+    if (light.parent !== camera) camera.add(light, light.target);
+}
+
+/** 足元の丸い影。中心が濃く、外へ向けて薄くなる絵を、床に寝かせた一辺 1m の板に貼る。 */
+function createContactShadow(): THREE.Mesh {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 128;
+    const g = canvas.getContext('2d');
+    if (g) {
+        const gradient = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+        gradient.addColorStop(0, 'rgba(0, 0, 0, 0.75)');
+        gradient.addColorStop(0.45, 'rgba(0, 0, 0, 0.42)');
+        gradient.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        g.fillStyle = gradient;
+        g.fillRect(0, 0, 128, 128);
+    }
+    const shadow = new THREE.Mesh(
+        new THREE.PlaneGeometry(1, 1),
+        new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(canvas), transparent: true, depthWrite: false }),
+    );
+    shadow.rotation.x = -Math.PI / 2;
+    return shadow;
 }
 
 /** canvas の上の操作でカメラを動かす OrbitControls を作る。骨の位置が読めて最初の構図に
@@ -416,7 +597,15 @@ function installCameraListeners(e: Entry) {
         e.zoomStep = { pointedY: aim.pointedY };
     };
     const originalUpdate = controls.update.bind(controls);
+    // 3D 背景があるときは、カメラを床より下へ行かせない。どこまで下げられるかは、回る中心の高さと
+    // 距離で変わるので、毎回決め直す。
+    const limitToFloor = () => {
+        controls.maxPolarAngle = e.shownBackground
+            ? maxPolarAboveFloor(controls.target.y, cameraDistance(e))
+            : ORBIT_MAX_POLAR_RAD;
+    };
     controls.update = (deltaTime?: number | null): boolean => {
+        limitToFloor();
         const step = e.zoomStep;
         e.zoomStep = null;
         const before = step ? cameraDistance(e) : 0;
@@ -433,6 +622,11 @@ function installCameraListeners(e: Entry) {
                 fullTargetY: e.orbit.fullTargetY,
             });
             shiftTargetHeight(e, e.orbit, y - target.y);
+        }
+        // 引いたり、中心の高さが動いたりした後の位置で、もう一度確かめる。
+        if (e.shownBackground) {
+            limitToFloor();
+            if (controls.getPolarAngle() > controls.maxPolarAngle + 1e-6) originalUpdate(0);
         }
         return changed;
     };
@@ -607,35 +801,47 @@ function applyOrbitLimits(e: Entry, orbit: AvatarOrbitLimits) {
     e.controls.maxDistance = orbit.maxDistance;
 }
 
-async function loadInto(e: Entry) {
-    let buffer: ArrayBuffer;
-    try {
-        const res = await fetch(e.url, { signal: e.abort.signal });
-        if (!res.ok) {
-            fail(e, 'http', String(res.status));
-            return;
-        }
-        buffer = await readWithProgress(res, e);
-    } catch (err) {
-        if (e.abort.signal.aborted) return;
-        fail(e, 'network', err instanceof Error ? err.message : undefined);
-        return;
+/** 読み込みの失敗。画面に出す理由 (VrmAvatarFailure) を持つ。 */
+class LoadFailure extends Error {
+    constructor(readonly reason: VrmAvatarFailure, readonly detail?: string) {
+        super(detail ?? reason);
     }
-    if (entry !== e) return;
+}
 
+async function fetchModel(url: string, signal: AbortSignal | undefined, onProgress: (percent: number) => void): Promise<ArrayBuffer> {
+    try {
+        const res = await fetch(url, { signal });
+        if (!res.ok) throw new LoadFailure('http', String(res.status));
+        return await readWithProgress(res, onProgress);
+    } catch (err) {
+        if (err instanceof LoadFailure) throw err;
+        throw new LoadFailure('network', err instanceof Error ? err.message : undefined);
+    }
+}
+
+function progressReporter(slot: Slot): (percent: number) => void {
+    return percent => {
+        slot.progress = percent;
+        notifyAll();
+    };
+}
+
+async function loadAvatar(e: Entry, slot: AvatarSlot) {
+    const current = () => entry === e && e.avatar === slot;
     let vrm: VRM | undefined;
     let gltf: GLTF;
     try {
+        const buffer = await fetchModel(slot.url, slot.abort.signal, progressReporter(slot));
+        if (!current()) return;
         const loader = new GLTFLoader();
         loader.register(parser => new VRMLoaderPlugin(parser));
         gltf = await loader.parseAsync(buffer, '');
         vrm = gltf.userData.vrm as VRM | undefined;
         if (!vrm) {
             VRMUtils.deepDispose(gltf.scene);
-            fail(e, 'notVrm');
-            return;
+            throw new LoadFailure('notVrm');
         }
-        if (entry !== e) {
+        if (!current()) {
             VRMUtils.deepDispose(vrm.scene);
             return;
         }
@@ -645,30 +851,248 @@ async function loadInto(e: Entry) {
         VRMUtils.combineSkeletons(gltf.scene);
         VRMUtils.rotateVRM0(vrm);
         vrm.scene.traverse(obj => { obj.frustumCulled = false; });
+        vrm.scene.visible = false;
+        e.scene.add(vrm.scene);
+        // 組は、まだ読み込んだままの rest の姿勢のうちに作る (applyRestPose より前)。
+        slot.followers = buildFollowerBones(vrm, gltf);
+        applyRestPose(vrm);
+        vrm.scene.updateMatrixWorld(true);
+        slot.bones = readBonePositions(vrm);
+        if (vrm.lookAt) vrm.lookAt.target = e.camera;
+        // 最初の一枚を描く前に、ばね (spring bone) を立ち姿に落ち着かせる。毎フレームと同じ順で
+        // 呼ぶ (updateVrm)。そうしないと、最初の一枚だけ服の armature が rest の姿勢で出る。
+        updateVrm(slot, vrm, 0);
     } catch (err) {
-        if (vrm) VRMUtils.deepDispose(vrm.scene);
-        if (entry !== e) return;
-        fail(e, 'parse', err instanceof Error ? err.message : undefined);
+        // slot.vrm はまだ入れていないので、ここで片付ける (failSlot は slot.vrm だけを片付ける)。
+        if (vrm) {
+            vrm.scene.removeFromParent();
+            VRMUtils.deepDispose(vrm.scene);
+        }
+        if (current()) failSlot(e, slot, err);
         return;
     }
 
-    e.vrm = vrm;
-    e.scene.add(vrm.scene);
-    // 組は、まだ読み込んだままの rest の姿勢のうちに作る (applyRestPose より前)。
-    e.followers = buildFollowerBones(vrm, gltf);
-    applyRestPose(vrm);
-    vrm.scene.updateMatrixWorld(true);
-    e.bones = readBonePositions(vrm);
-    if (vrm.lookAt) vrm.lookAt.target = e.camera;
-    // 最初の一枚を描く前に、ばね (spring bone) を立ち姿に落ち着かせる。毎フレームと同じ順で
-    // 呼ぶ (updateVrm)。そうしないと、最初の一枚だけ服の armature が rest の姿勢で出る。
-    updateVrm(e, vrm, 0);
-    e.status = 'ready';
-    resetCamera(e);
+    slot.vrm = vrm;
+    slot.status = 'ready';
     recompute();
 }
 
-async function readWithProgress(res: Response, e: Entry): Promise<ArrayBuffer> {
+async function loadBackground(e: Entry, slot: BackgroundSlot) {
+    const current = () => entry === e && e.background === slot;
+    try {
+        const buffer = await fetchModel(slot.url, slot.abort.signal, progressReporter(slot));
+        if (!current()) return;
+        const model = await parseRoom(buffer);
+        if (!current()) {
+            VRMUtils.deepDispose(model.root);
+            return;
+        }
+        slot.model = model;
+        sharpenTextures(model, e.renderer);
+        model.root.visible = false;
+        e.scene.add(model.root);
+        slot.status = 'ready';
+    } catch (err) {
+        if (current()) failSlot(e, slot, err);
+        return;
+    }
+    recompute();
+}
+
+/** GLB の node の名前。GLTFLoader は obj.name を書き換えることがあり、元の名前は userData.name に入る。 */
+function gltfNodeName(obj: THREE.Object3D): string {
+    return typeof obj.userData.name === 'string' ? obj.userData.name : obj.name;
+}
+
+function findByGltfName(root: THREE.Object3D, name: string): THREE.Object3D | null {
+    let found: THREE.Object3D | null = null;
+    root.traverse(obj => { if (!found && gltfNodeName(obj) === name) found = obj; });
+    return found;
+}
+
+/** 3D 背景の GLB を読み、Anchor_Stand が原点に来て +Z を向くように置く
+ * (docs/intent/screen_avatar.md「ペルソナを部屋に馴染ませる」)。 */
+async function parseRoom(buffer: ArrayBuffer): Promise<RoomModel> {
+    const gltf = await new GLTFLoader().parseAsync(buffer, '');
+    try {
+        return buildRoom(gltf);
+    } catch (err) {
+        VRMUtils.deepDispose(gltf.scene);
+        throw err;
+    }
+}
+
+function buildRoom(gltf: GLTF): RoomModel {
+    const root = new THREE.Group();
+    root.add(gltf.scene);
+
+    // 印の座標は GLB の座標なので、部屋をずらした後の行列で写す。
+    const anchor = findByGltfName(gltf.scene, 'Anchor_Stand');
+    if (anchor) {
+        root.updateMatrixWorld(true);
+        const position = anchor.getWorldPosition(new THREE.Vector3());
+        // 体の向きは、床の上での向き (Y 軸まわり) だけを使う。
+        const front = new THREE.Vector3(0, 0, 1).applyQuaternion(anchor.getWorldQuaternion(new THREE.Quaternion()));
+        const yaw = Math.hypot(front.x, front.z) > 1e-6 ? Math.atan2(front.x, front.z) : 0;
+        root.rotation.y = -yaw;
+        root.position.copy(position).negate().applyAxisAngle(new THREE.Vector3(0, 1, 0), -yaw);
+    }
+    root.updateMatrixWorld(true);
+
+    const model: RoomModel = {
+        root, hideable: [], hasLights: false, reference: null, far: AVATAR_CAMERA_FAR,
+    };
+    gltf.scene.traverse(obj => {
+        if ((obj as THREE.Light).isLight) model.hasLights = true;
+        const planes = parseHidePlanes(obj.userData[HIDE_WHEN_CAMERA_BEYOND]).map(plane => {
+            const point = new THREE.Vector3(plane.point.x, plane.point.y, plane.point.z).applyMatrix4(root.matrixWorld);
+            const outward = new THREE.Vector3(plane.outward.x, plane.outward.y, plane.outward.z).transformDirection(root.matrixWorld);
+            return { point: { x: point.x, y: point.y, z: point.z }, outward: { x: outward.x, y: outward.y, z: outward.z } };
+        });
+        if (planes.length > 0) model.hideable.push({ node: obj, planes });
+    });
+
+    // 広い景色が、遠くで切り取られないようにする。
+    const size = new THREE.Box3().setFromObject(gltf.scene).getSize(new THREE.Vector3()).length();
+    model.far = Math.min(Math.max(AVATAR_CAMERA_FAR, size * 2), 2000);
+
+    let camera: THREE.PerspectiveCamera | null = null;
+    findByGltfName(gltf.scene, 'ReferenceCamera')?.traverse(obj => {
+        if (!camera && (obj as THREE.PerspectiveCamera).isPerspectiveCamera) camera = obj as THREE.PerspectiveCamera;
+    });
+    const reference = camera as THREE.PerspectiveCamera | null;
+    if (reference) {
+        const offset = reference.userData.viewOffset as { x?: unknown; y?: unknown } | undefined;
+        const finite = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+        // GLTFLoader は、縦横比の書かれていないカメラを 1 (正方形) として読む。
+        const cameras: unknown = gltf.parser.json?.cameras;
+        const aspectMissing = reference.aspect === 1 && Array.isArray(cameras)
+            && cameras.some((c: { perspective?: { aspectRatio?: number } } | null) => c?.perspective && !c.perspective.aspectRatio);
+        model.reference = {
+            position: reference.getWorldPosition(new THREE.Vector3()),
+            quaternion: reference.getWorldQuaternion(new THREE.Quaternion()),
+            fovDeg: reference.fov,
+            aspect: aspectMissing ? 16 / 9 : reference.aspect,
+            viewOffset: { x: finite(offset?.x), y: finite(offset?.y) },
+        };
+    }
+    return model;
+}
+
+/** 床や壁の絵が、斜めから見てもぼやけないようにする。 */
+function sharpenTextures(model: RoomModel, renderer: THREE.WebGLRenderer) {
+    const anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    model.root.traverse(obj => {
+        const material = (obj as THREE.Mesh).material;
+        for (const m of Array.isArray(material) ? material : [material]) {
+            const map = (m as THREE.MeshBasicMaterial | undefined)?.map;
+            if (map) map.anisotropy = anisotropy;
+        }
+    });
+}
+
+/** 3D の部屋を、決まった向きから描くカメラを置く。ReferenceCamera が無ければ、部屋全体が入る位置。 */
+function placeRoomCamera(camera: THREE.PerspectiveCamera, model: RoomModel, width: number, height: number) {
+    if (!(width > 0) || !(height > 0)) return;
+    camera.aspect = width / height;
+    camera.far = model.far;
+    const reference = model.reference;
+    if (reference) {
+        const view = coverReferenceView(reference.fovDeg, reference.aspect, reference.viewOffset, width, height);
+        camera.fov = view.fovDeg;
+        camera.position.copy(reference.position);
+        camera.quaternion.copy(reference.quaternion);
+        camera.setViewOffset(width, height, view.offsetX, view.offsetY, width, height);
+    } else {
+        const { position, target, fovDeg } = ROOM_DEFAULT_VIEW;
+        camera.fov = fovDeg;
+        camera.clearViewOffset();
+        camera.position.set(position.x, position.y, position.z);
+        camera.lookAt(target.x, target.y, target.z);
+    }
+    camera.updateProjectionMatrix();
+    camera.updateMatrixWorld(true);
+}
+
+/** カメラが印の面より外にある物を隠し、中へ戻った物を出す。 */
+function hideWhatBlocks(model: RoomModel, camera: THREE.Camera) {
+    for (const { node, planes } of model.hideable) node.visible = !isBeyondAnyPlane(camera.position, planes);
+}
+
+/** 3D の部屋だけを、誰もいない部屋を描くときと同じ向きから一枚の絵に写す
+ * (Building の設定画面の「3D の部屋を写した絵を、内装画像にする」)。ルームビューがその部屋を
+ * もう読み込んであればそれを使い、無ければこの一枚のためだけに読み込んで、すぐ捨てる。 */
+export async function captureRoomImage(url: string): Promise<Blob> {
+    const e = entry;
+    const loaded = e?.background?.url === url ? e.background.model : null;
+    if (e && loaded) {
+        // 部屋だけを出して写し、すぐ元に戻す。写す所まではこの場で終わるので、画面には映らない。
+        const { width, height } = e.size;
+        const avatarScene = e.shownAvatar?.vrm?.scene;
+        const shadowVisible = e.contactShadow.visible;
+        const rootVisible = loaded.root.visible;
+        if (avatarScene) avatarScene.visible = false;
+        e.contactShadow.visible = false;
+        loaded.root.visible = true;
+        try {
+            return photographRoom(e.renderer, e.scene, loaded, e.headlight);
+        } finally {
+            if (avatarScene) avatarScene.visible = true;
+            e.contactShadow.visible = shadowVisible;
+            loaded.root.visible = rootVisible;
+            const shown = e.shownBackground?.model;
+            e.renderer.setPixelRatio(avatarPixelRatio(window.devicePixelRatio));
+            if (width > 0 && height > 0) e.renderer.setSize(width, height, false);
+            e.renderer.setClearColor(shown ? ROOM_CLEAR_COLOR : 0x000000, shown ? 1 : 0);
+            e.headlight.intensity = shown?.hasLights ? HEADLIGHT_INTENSITY_WITH_ROOM_LIGHTS : HEADLIGHT_INTENSITY;
+            attachHeadlight(e.headlight, e.shownAvatar ? e.camera : e.roomCamera);
+            if (e.size.width > 0 && (e.shownAvatar || e.shownBackground)) draw(e);
+        }
+    }
+
+    const model = await parseRoom(await fetchModel(url, undefined, () => {}));
+    let renderer: THREE.WebGLRenderer | null = null;
+    try {
+        renderer = new THREE.WebGLRenderer({ antialias: true });
+        sharpenTextures(model, renderer);
+        const scene = new THREE.Scene();
+        scene.add(model.root);
+        return await photographRoom(renderer, scene, model, createHeadlight());
+    } finally {
+        VRMUtils.deepDispose(model.root);
+        renderer?.dispose();
+        renderer?.forceContextLoss();
+    }
+}
+
+/** scene に出ている部屋を描き、canvas の中身を絵にする。描くのと写す (toBlob が canvas の中身を
+ * 取る) のは、この関数を呼んだその場で終わる。返す Promise は、絵のファイルができるのを待つだけ。 */
+function photographRoom(
+    renderer: THREE.WebGLRenderer, scene: THREE.Scene, model: RoomModel, headlight: THREE.DirectionalLight,
+): Promise<Blob> {
+    const aspect = Math.min(Math.max(model.reference?.aspect ?? 16 / 9, 0.5), 2.5);
+    const width = ROOM_IMAGE_WIDTH;
+    const height = Math.round(width / aspect);
+    const camera = new THREE.PerspectiveCamera(ROOM_DEFAULT_VIEW.fovDeg, aspect, 0.05, model.far);
+    placeRoomCamera(camera, model, width, height);
+    headlight.intensity = model.hasLights ? HEADLIGHT_INTENSITY_WITH_ROOM_LIGHTS : HEADLIGHT_INTENSITY;
+    attachHeadlight(headlight, camera);
+    scene.add(camera);
+    renderer.setPixelRatio(1);
+    renderer.setSize(width, height, false);
+    renderer.setClearColor(ROOM_CLEAR_COLOR, 1);
+    hideWhatBlocks(model, camera);
+    renderer.render(scene, camera);
+    scene.remove(camera);
+    return new Promise((resolve, reject) => {
+        renderer.domElement.toBlob(
+            blob => (blob ? resolve(blob) : reject(new Error('The canvas could not be turned into an image'))),
+            'image/jpeg', 0.92,
+        );
+    });
+}
+
+async function readWithProgress(res: Response, onProgress: (percent: number) => void): Promise<ArrayBuffer> {
     const total = Number(res.headers.get('content-length')) || 0;
     if (!res.body) return res.arrayBuffer();
     const reader = res.body.getReader();
@@ -683,10 +1107,9 @@ async function readWithProgress(res: Response, e: Entry): Promise<ArrayBuffer> {
         received += value.byteLength;
         if (total > 0) {
             const percent = Math.min(99, Math.floor((received / total) * 100));
-            if (percent !== lastReported && entry === e) {
+            if (percent !== lastReported) {
                 lastReported = percent;
-                e.progress = percent;
-                notifyAll();
+                onProgress(percent);
             }
         }
     }
@@ -699,12 +1122,13 @@ async function readWithProgress(res: Response, e: Entry): Promise<ArrayBuffer> {
     return out.buffer;
 }
 
-function fail(e: Entry, reason: VrmAvatarFailure, detail?: string) {
-    failures.set(e.url, { reason, detail });
-    if (entry === e) {
-        disposeEntry(e);
-        entry = null;
-    }
+/** VRM か 3D 背景の読み込みに失敗した。もう片方はそのまま描き続ける。 */
+function failSlot(e: Entry, slot: AvatarSlot | BackgroundSlot, err: unknown) {
+    failures.set(slot.url, err instanceof LoadFailure
+        ? { reason: err.reason, detail: err.detail }
+        : { reason: 'parse', detail: err instanceof Error ? err.message : undefined });
+    if (e.avatar === slot) dropAvatar(e);
+    if (e.background === slot) dropBackground(e);
     recompute();
 }
 
@@ -745,7 +1169,9 @@ function observeHost(e: Entry, host: HTMLElement) {
         e.size = { width, height };
         e.renderer.setPixelRatio(avatarPixelRatio(window.devicePixelRatio));
         e.renderer.setSize(width, height, false);
-        resizeCamera(e);
+        if (e.shownAvatar) resizeCamera(e);
+        else if (e.shownBackground?.model) placeRoomCamera(e.roomCamera, e.shownBackground.model, width, height);
+        drawIfStopped(e);
     };
     if (typeof ResizeObserver !== 'undefined') {
         e.resizeObserver = new ResizeObserver(measure);
@@ -762,18 +1188,26 @@ function syncAspect(e: Entry) {
     e.camera.updateProjectionMatrix();
 }
 
-/** ループが止まっている間にカメラや大きさが変わっても、次に見えたときの最初の一枚が正しいように。 */
-function renderIfStopped(e: Entry) {
-    if (e.status === 'ready' && e.raf === null) e.renderer.render(e.scene, e.camera);
+/** いま見せている物を一枚描く。 */
+function draw(e: Entry) {
+    const camera = e.shownAvatar ? e.camera : e.roomCamera;
+    const model = e.shownBackground?.model;
+    if (model) hideWhatBlocks(model, camera);
+    e.renderer.render(e.scene, camera);
 }
 
-/** カメラを最初の構図 (computeAvatarFraming) に置く。呼ぶのは、VRM を読み込んだとき
- * (新しい Entry)、構図 ('upper' / 'full') が替わったとき、利用者がダブルクリック
+/** 描画のループが止まっている間に、見せる物・カメラ・大きさが変わったときに一枚描く。
+ * 3D の部屋だけを見せている間は、いつもループが止まっている。 */
+function drawIfStopped(e: Entry) {
+    if (e.raf === null && e.size.width > 0 && (e.shownAvatar || e.shownBackground)) draw(e);
+}
+
+/** カメラを最初の構図 (computeAvatarFraming) に置く。呼ぶのは、見せる VRM が替わったとき、構図 ('upper' / 'full') が替わったとき、利用者がダブルクリック
  * (指ではダブルタップ) したとき、利用者がまだカメラを動かしていない間に枠の大きさが
  * 変わったときだけ。 */
 function resetCamera(e: Entry) {
     syncAspect(e);
-    const bones = e.bones;
+    const bones = e.shownAvatar?.bones;
     if (bones) {
         const framing = computeAvatarFraming(bones, e.framing ?? 'upper', e.camera.aspect, AVATAR_CAMERA_FOV_DEG);
         const controls = e.controls;
@@ -794,8 +1228,10 @@ function resetCamera(e: Entry) {
         e.userMoved = false;
         e.zoomAim = null;
         controls.enabled = true;
+    } else {
+        e.controls.enabled = false;
     }
-    renderIfStopped(e);
+    drawIfStopped(e);
 }
 
 /** 枠の大きさが変わったとき。aspect と投影を直す。利用者がまだカメラを動かしていなければ、
@@ -809,18 +1245,18 @@ function resizeCamera(e: Entry) {
         return;
     }
     syncAspect(e);
-    const bones = e.bones;
+    const bones = e.shownAvatar?.bones;
     if (bones) {
         const framing = computeAvatarFraming(bones, e.framing ?? 'upper', e.camera.aspect, AVATAR_CAMERA_FOV_DEG);
         applyOrbitLimits(e, computeAvatarOrbitLimits(bones, framing, e.camera.aspect, AVATAR_CAMERA_FOV_DEG));
     }
-    renderIfStopped(e);
+    drawIfStopped(e);
 }
 
 function shouldRun(): boolean {
-    if (!entry || entry.status !== 'ready') return false;
+    if (!entry?.shownAvatar) return false;
     const holder = holderId !== null ? borrowers.get(holderId) : undefined;
-    if (!holder || !holder.visible || holder.url !== entry.url) return false;
+    if (!holder || !holder.visible) return false;
     if (!holder.host || entry.canvas.parentElement !== holder.host) return false;
     return typeof document === 'undefined' || document.visibilityState === 'visible';
 }
@@ -846,7 +1282,7 @@ function updateLoop() {
             // カメラの位置を追うよう、VRM を進める (animate) より先に呼ぶ。
             if (e.controls.enabled) e.controls.update();
             animate(e, dt);
-            e.renderer.render(e.scene, e.camera);
+            draw(e);
         };
         e.raf = requestAnimationFrame(tick);
     } else if (e.raf !== null) {
@@ -857,52 +1293,53 @@ function updateLoop() {
 }
 
 function animate(e: Entry, dt: number) {
-    const vrm = e.vrm;
-    if (!vrm) return;
-    e.time += dt;
+    const slot = e.shownAvatar;
+    const vrm = slot?.vrm;
+    if (!slot || !vrm) return;
+    slot.time += dt;
     const holder = holderId !== null ? borrowers.get(holderId) : undefined;
     const speaking = !!holder?.speaking;
     const voiced = !!holder?.voiced;
 
     // まばたき (不規則な間隔)
-    if (e.blinkElapsed === null) {
-        e.blinkWait -= dt;
-        if (e.blinkWait <= 0) e.blinkElapsed = 0;
+    if (slot.blinkElapsed === null) {
+        slot.blinkWait -= dt;
+        if (slot.blinkWait <= 0) slot.blinkElapsed = 0;
     }
     let blink = 0;
-    if (e.blinkElapsed !== null) {
-        e.blinkElapsed += dt;
-        blink = blinkWeight(e.blinkElapsed);
-        if (e.blinkElapsed >= BLINK_TOTAL_SEC) {
-            e.blinkElapsed = null;
-            e.blinkWait = nextBlinkDelaySec(Math.random());
+    if (slot.blinkElapsed !== null) {
+        slot.blinkElapsed += dt;
+        blink = blinkWeight(slot.blinkElapsed);
+        if (slot.blinkElapsed >= BLINK_TOTAL_SEC) {
+            slot.blinkElapsed = null;
+            slot.blinkWait = nextBlinkDelaySec(Math.random());
         }
     }
 
     // 口: 声が鳴っていて音量が読めれば音量に合わせ、読めなければ (または文字だけの発話なら)
     // 時間で開け閉めし、どちらでもなければ閉じる (decideMouthTarget)。
     const mouthTarget = decideMouthTarget({
-        voiced, speaking, voiceLevel: voiced ? getVoiceLevel() : null, timeSec: e.time,
+        voiced, speaking, voiceLevel: voiced ? getVoiceLevel() : null, timeSec: slot.time,
     });
-    e.mouth = smoothToward(
-        e.mouth, mouthTarget, dt,
-        mouthTarget > e.mouth ? MOUTH_OPEN_TIME_CONSTANT_SEC : MOUTH_CLOSE_TIME_CONSTANT_SEC,
+    slot.mouth = smoothToward(
+        slot.mouth, mouthTarget, dt,
+        mouthTarget > slot.mouth ? MOUTH_OPEN_TIME_CONSTANT_SEC : MOUTH_CLOSE_TIME_CONSTANT_SEC,
     );
 
     const expressions = vrm.expressionManager;
     if (expressions) {
         expressions.setValue('blink', blink);
-        expressions.setValue('aa', e.mouth < 0.01 ? 0 : e.mouth);
+        expressions.setValue('aa', slot.mouth < 0.01 ? 0 : slot.mouth);
     }
 
     // 呼吸程度の揺れ
     const spine = vrm.humanoid.getNormalizedBoneNode('spine');
     if (spine) {
-        const sway = breathingSway(e.time);
+        const sway = breathingSway(slot.time);
         spine.rotation.set(sway.x, 0, sway.z);
     }
 
-    updateVrm(e, vrm, dt);
+    updateVrm(slot, vrm, dt);
 }
 
 /** VRM を一フレーム分進める。
@@ -915,10 +1352,10 @@ function animate(e: Entry, dt: number) {
  * 鎖の根が動いた後に揺れを計算するため)。`VRM.update` の途中に処理を差し込む口は無いので、
  * 先に `humanoid.update()` を呼んで raw bone の姿勢を決め、写してから `VRM.update` を呼ぶ。
  * `VRM.update` の中の humanoid の更新は、同じ normalized bone から同じ値をもう一度写すだけになる。 */
-function updateVrm(e: Entry, vrm: VRM, dt: number) {
-    if (e.followers.length > 0) {
+function updateVrm(slot: AvatarSlot, vrm: VRM, dt: number) {
+    if (slot.followers.length > 0) {
         vrm.humanoid.update();
-        copyFollowerPose(e.followers);
+        copyFollowerPose(slot.followers);
     }
     vrm.update(dt);
 }
@@ -1031,9 +1468,45 @@ function copyFollowerPose(followers: readonly FollowerBone[]) {
     }
 }
 
+function closeSlot(slot: Slot) {
+    if (slot.disposeTimer) clearTimeout(slot.disposeTimer);
+    slot.disposeTimer = null;
+    slot.abort.abort();
+}
+
+function dropAvatar(e: Entry) {
+    const slot = e.avatar;
+    if (!slot) return;
+    closeSlot(slot);
+    if (slot.vrm) {
+        e.scene.remove(slot.vrm.scene);
+        VRMUtils.deepDispose(slot.vrm.scene);
+        slot.vrm = null;
+    }
+    e.avatar = null;
+    if (e.shownAvatar === slot) {
+        e.shownAvatar = null;
+        e.stale = true;
+    }
+}
+
+function dropBackground(e: Entry) {
+    const slot = e.background;
+    if (!slot) return;
+    closeSlot(slot);
+    if (slot.model) {
+        e.scene.remove(slot.model.root);
+        VRMUtils.deepDispose(slot.model.root);
+        slot.model = null;
+    }
+    e.background = null;
+    if (e.shownBackground === slot) {
+        e.shownBackground = null;
+        e.stale = true;
+    }
+}
+
 function disposeEntry(e: Entry) {
-    if (disposeTimer) { clearTimeout(disposeTimer); disposeTimer = null; }
-    e.abort.abort();
     if (e.raf !== null) cancelAnimationFrame(e.raf);
     e.raf = null;
     e.resizeObserver?.disconnect();
@@ -1043,14 +1516,10 @@ function disposeEntry(e: Entry) {
     e.canvas.removeEventListener('webglcontextlost', e.onContextLost);
     removeCameraListeners(e);
     e.controls.dispose();
-    if (e.vrm) {
-        e.scene.remove(e.vrm.scene);
-        VRMUtils.deepDispose(e.vrm.scene);
-        e.vrm = null;
-    }
+    dropAvatar(e);
+    dropBackground(e);
+    VRMUtils.deepDispose(e.contactShadow);
     e.renderer.dispose();
     e.renderer.forceContextLoss();
     e.canvas.remove();
 }
-
-export type { VrmAvatarStatus, VrmAvatarView };

@@ -329,9 +329,9 @@ export default function RightSidebar({ isOpen, onClose, currentBuildingId, detai
                         </div>
 
                         {/* ルームビュー (内装画像と、部屋にいるペルソナの姿)。UI区画に出している
-                            幅 (showRoomView=false) では二重に出さない。内装画像もペルソナも
+                            幅 (showRoomView=false) では二重に出さない。内装画像も 3D 背景もペルソナも
                             無ければ節ごと出さない (docs/intent/screen_avatar.md 設計 1)。 */}
-                        {showRoomView && (details.image_path || details.occupants.length > 0) && (
+                        {showRoomView && (details.image_path || details.background_3d_url || details.occupants.length > 0) && (
                             <div className={styles.section}>
                                 <h3 data-i18n="components.RightSidebar.roomViewHeading" className={styles.heading}>
                                     <ImageIcon size={16} />{uiText("components.RightSidebar.roomViewHeading")}</h3>
