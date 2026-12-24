@@ -665,6 +665,78 @@ export function isBeyondAnyPlane(camera: Vec3, planes: readonly HidePlane[]): bo
         (camera.x - point.x) * outward.x + (camera.y - point.y) * outward.y + (camera.z - point.z) * outward.z > 0);
 }
 
+/** glTF の node の extras に付ける、もう一つの印の名前。値が true の node は、カメラとペルソナの体の
+ * 間に来て体を隠すときだけ描かない (blocksBody)。床に置いた家具に使う。 */
+export const HIDE_WHEN_BLOCKING_PERSONA = 'hideWhenBlockingPersona';
+
+/** 物のある所を覚える升目の一辺 (メートル)。 */
+const OCCUPIED_CELL = 0.1;
+const CELL_RANGE = 512;
+
+function cellKey(x: number, y: number, z: number): number {
+    const ix = Math.floor(x / OCCUPIED_CELL) + CELL_RANGE;
+    const iy = Math.floor(y / OCCUPIED_CELL) + CELL_RANGE;
+    const iz = Math.floor(z / OCCUPIED_CELL) + CELL_RANGE;
+    const size = CELL_RANGE * 2;
+    if (!(ix >= 0 && ix < size && iy >= 0 && iy < size && iz >= 0 && iz < size)) return -1;
+    return (ix * size + iy) * size + iz;
+}
+
+/** 三角形 a b c が通る升目を cells に足す。毎フレーム三角形を調べると重いので、読み込んだときに
+ * 一度だけ升目にしておく。 */
+export function addTriangleCells(cells: Set<number>, a: Vec3, b: Vec3, c: Vec3): void {
+    const longest = Math.max(distance3(a, b), distance3(b, c), distance3(c, a));
+    if (!Number.isFinite(longest)) return;
+    // 升目の半分より細かく刻む。桁外れに大きい三角形で止まらないよう、刻む数に上限を置く。
+    const n = Math.min(Math.max(Math.ceil(longest / (OCCUPIED_CELL / 2)), 1), 200);
+    for (let i = 0; i <= n; i++) {
+        for (let j = 0; j <= n - i; j++) {
+            const u = i / n, v = j / n, w = 1 - u - v;
+            const key = cellKey(a.x * w + b.x * u + c.x * v, a.y * w + b.y * u + c.y * v, a.z * w + b.z * u + c.z * v);
+            if (key >= 0) cells.add(key);
+        }
+    }
+}
+
+/** ペルソナの体を、床から立つ板として扱うときの寸法 (床の上の中心・頭のてっぺんの高さ・幅の半分)。 */
+export interface BodyExtent { x: number; z: number; top: number; halfWidth: number }
+
+export function bodyExtentOf(bones: AvatarBonePositions): BodyExtent {
+    const { hips, head, leftUpperArm, rightUpperArm } = bones;
+    const shoulders = leftUpperArm && rightUpperArm ? distance3(leftUpperArm, rightUpperArm) : 0.3;
+    return { x: hips.x, z: hips.z, top: head.y + 0.15, halfWidth: Math.min(Math.max(shoulders * 0.75, 0.15), 0.5) };
+}
+
+const BODY_ROWS = 7;
+const BODY_COLUMNS = [-1, 0, 1];
+/** 体の点のうち、これより多い割合が隠れたら、体を隠しているとみなす。つま先に少し重なるだけなら、出しておく。 */
+const BLOCKED_RATIO = 0.1;
+/** 体のすぐ近く (メートル) は調べない。体に触れている物を、手前の物と取り違えないため。 */
+const BODY_CLEARANCE = 0.25;
+
+/** 升目 cells にある物が、カメラから見てペルソナの体を隠しているか。 */
+export function blocksBody(cells: ReadonlySet<number>, camera: Vec3, body: BodyExtent): boolean {
+    const dx = body.x - camera.x, dz = body.z - camera.z;
+    const flat = Math.hypot(dx, dz) || 1;
+    let blocked = 0;
+    for (let row = 0; row < BODY_ROWS; row++) {
+        const y = body.top * (row + 0.5) / BODY_ROWS;
+        for (const column of BODY_COLUMNS) {
+            // 板は、いつもカメラのほうを向く。
+            const to = { x: body.x - dz / flat * column * body.halfWidth, y, z: body.z + dx / flat * column * body.halfWidth };
+            const length = distance3(camera, to);
+            const steps = Math.ceil((length - BODY_CLEARANCE) / (OCCUPIED_CELL / 2));
+            for (let i = 0; i < steps; i++) {
+                const t = i * (OCCUPIED_CELL / 2) / length;
+                if (!cells.has(cellKey(camera.x + (to.x - camera.x) * t, camera.y + (y - camera.y) * t, camera.z + (to.z - camera.z) * t))) continue;
+                blocked++;
+                break;
+            }
+        }
+    }
+    return blocked > BODY_ROWS * BODY_COLUMNS.length * BLOCKED_RATIO;
+}
+
 /** 決まった向きから部屋を描くときの、縦の画角と、映す範囲のずらし (px)。
  * ReferenceCamera の縦横比と枠の縦横比が違うときは、内装画像 (object-fit: cover) と同じように、
  * 枠を隙間なく埋めて、はみ出す分を切る。viewOffset は、ReferenceCamera の映す範囲を、その幅と

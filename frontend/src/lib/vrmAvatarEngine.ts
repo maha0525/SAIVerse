@@ -29,9 +29,13 @@ import {
     ORBIT_MAX_POLAR_RAD,
     ORBIT_MIN_POLAR_RAD,
     VRM_KEEP_AFTER_RELEASE_MS,
+    HIDE_WHEN_BLOCKING_PERSONA,
+    addTriangleCells,
     avatarPixelRatio,
     blinkWeight,
     BLINK_TOTAL_SEC,
+    blocksBody,
+    bodyExtentOf,
     breathingSway,
     chooseAvatarHolder,
     clampOrbitTarget,
@@ -57,6 +61,7 @@ import {
     type AvatarBonePositions,
     type AvatarFramingMode,
     type AvatarOrbitLimits,
+    type BodyExtent,
     type FollowerCandidate,
     type FollowerSourceBone,
     type HidePlane,
@@ -141,8 +146,9 @@ interface AvatarSlot extends Slot {
 /** 読み込んだ 3D の部屋。Anchor_Stand が原点に来て +Z を向くように、root を置いてある。 */
 interface RoomModel {
     root: THREE.Group;
-    /** 「カメラがこの面より外へ出たら描かない」という印の付いた node と、その面。 */
-    hideable: { node: THREE.Object3D; planes: HidePlane[] }[];
+    /** 描かないことがある node。planes は「カメラがこの面より外へ出たら描かない」という印の面。
+     * cells は「ペルソナの体を隠すときだけ描かない」という印の付いた node の、物のある升目 (印が無ければ null)。 */
+    hideable: { node: THREE.Object3D; planes: HidePlane[]; cells: Set<number> | null }[];
     hasLights: boolean;
     reference: {
         position: THREE.Vector3;
@@ -949,7 +955,9 @@ function buildRoom(gltf: GLTF): RoomModel {
             const outward = new THREE.Vector3(plane.outward.x, plane.outward.y, plane.outward.z).transformDirection(root.matrixWorld);
             return { point: { x: point.x, y: point.y, z: point.z }, outward: { x: outward.x, y: outward.y, z: outward.z } };
         });
-        if (planes.length > 0) model.hideable.push({ node: obj, planes });
+        const mark: unknown = obj.userData[HIDE_WHEN_BLOCKING_PERSONA];
+        const cells = mark === true || mark === 1 ? occupiedCells(obj) : null;
+        if (planes.length > 0 || cells) model.hideable.push({ node: obj, planes, cells });
     });
 
     // 広い景色が、遠くで切り取られないようにする。
@@ -977,6 +985,26 @@ function buildRoom(gltf: GLTF): RoomModel {
         };
     }
     return model;
+}
+
+/** node とその子の、形のある所の升目 (addTriangleCells)。 */
+function occupiedCells(node: THREE.Object3D): Set<number> {
+    const cells = new Set<number>();
+    const corners = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+    node.traverse(obj => {
+        const mesh = obj as THREE.Mesh;
+        const position = mesh.isMesh ? mesh.geometry.getAttribute('position') : null;
+        if (!position) return;
+        const index = mesh.geometry.getIndex();
+        const count = index ? index.count : position.count;
+        for (let i = 0; i + 2 < count; i += 3) {
+            corners.forEach((corner, k) => corner
+                .fromBufferAttribute(position, index ? index.getX(i + k) : i + k)
+                .applyMatrix4(mesh.matrixWorld));
+            addTriangleCells(cells, corners[0], corners[1], corners[2]);
+        }
+    });
+    return cells;
 }
 
 /** 床や壁の絵が、斜めから見てもぼやけないようにする。 */
@@ -1014,9 +1042,13 @@ function placeRoomCamera(camera: THREE.PerspectiveCamera, model: RoomModel, widt
     camera.updateMatrixWorld(true);
 }
 
-/** カメラが印の面より外にある物を隠し、中へ戻った物を出す。 */
-function hideWhatBlocks(model: RoomModel, camera: THREE.Camera) {
-    for (const { node, planes } of model.hideable) node.visible = !isBeyondAnyPlane(camera.position, planes);
+/** カメラが印の面より外にある物と、ペルソナの体を隠している家具を描かず、そうでなくなった物を出す。
+ * body は、部屋の中に 3D のペルソナがいないとき null。 */
+function hideWhatBlocks(model: RoomModel, camera: THREE.Camera, body: BodyExtent | null) {
+    for (const { node, planes, cells } of model.hideable) {
+        node.visible = !isBeyondAnyPlane(camera.position, planes)
+            && !(cells && body && blocksBody(cells, camera.position, body));
+    }
 }
 
 /** 3D の部屋だけを、誰もいない部屋を描くときと同じ向きから一枚の絵に写す
@@ -1081,7 +1113,7 @@ function photographRoom(
     renderer.setPixelRatio(1);
     renderer.setSize(width, height, false);
     renderer.setClearColor(ROOM_CLEAR_COLOR, 1);
-    hideWhatBlocks(model, camera);
+    hideWhatBlocks(model, camera, null);
     renderer.render(scene, camera);
     scene.remove(camera);
     return new Promise((resolve, reject) => {
@@ -1192,7 +1224,8 @@ function syncAspect(e: Entry) {
 function draw(e: Entry) {
     const camera = e.shownAvatar ? e.camera : e.roomCamera;
     const model = e.shownBackground?.model;
-    if (model) hideWhatBlocks(model, camera);
+    const bones = e.shownAvatar?.bones;
+    if (model) hideWhatBlocks(model, camera, bones ? bodyExtentOf(bones) : null);
     e.renderer.render(e.scene, camera);
 }
 
