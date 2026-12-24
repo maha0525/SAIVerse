@@ -599,6 +599,18 @@ def main():
             logging.info("[shutdown] llama-server processes stopped")
         except Exception as e:
             logging.debug("[shutdown] llama-server cleanup error: %s", e)
+        try:
+            from saiverse.addon_hooks import dispatch_hook_sync
+
+            dispatch_hook_sync(
+                "server_shutdown",
+                timeout_sec=10.0,
+                city_id=getattr(manager, "city_id", None) if manager else None,
+                ui_port=getattr(manager, "ui_port", None) if manager else None,
+            )
+            logging.info("[shutdown] addon server_shutdown hooks settled")
+        except Exception:
+            logging.exception("[shutdown] failed to run addon server_shutdown hooks")
         shutdown_subprocess(api_server_process, "API Server")
         logging.info("[shutdown] API Server subprocess stopped")
         if manager:
@@ -650,6 +662,19 @@ def main():
         # and release deferred per-persona SAIMemory startup backups.
         threading.Thread(target=run_startup_backup, args=(db_path,), daemon=True).start()
         release_startup_backups()
+
+        # Notify enabled addons that the backend server is up (non-blocking).
+        try:
+            from saiverse.addon_hooks import dispatch_hook
+
+            dispatch_hook(
+                "server_started",
+                city_id=getattr(manager, "city_id", None) if manager else None,
+                ui_port=getattr(manager, "ui_port", None) if manager else None,
+                listen_host=listen_host,
+            )
+        except Exception:
+            logging.exception("Failed to dispatch server_started addon hook")
         yield
         # 終了処理はここに書かない。上の shutdown_everything (atexit / SIGTERM) が
         # 唯一の終了経路で、二本目を作ると順序が絡む (発言生成の後始末 → MCP →
