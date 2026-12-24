@@ -31,6 +31,9 @@ const {
     maxPolarAboveFloor,
     parseHidePlanes,
     isBeyondAnyPlane,
+    addTriangleCells,
+    blocksBody,
+    bodyExtentOf,
     coverReferenceView,
     ROOM_DEFAULT_VIEW,
     CAMERA_FLOOR_CLEARANCE,
@@ -655,6 +658,40 @@ assert.equal(maxPolarAboveFloor(1.6, 1), ORBIT_MAX_POLAR_RAD, 'far from the floo
     assert.equal(isBeyondAnyPlane({ x: 2, y: 1, z: 3 }, planes), true, 'one plane is enough');
     for (const bad of [undefined, null, 'x', {}, [1]]) assert.deepEqual(parseHidePlanes(bad), []);
     assert.equal(isBeyondAnyPlane({ x: 9, y: 9, z: 9 }, []), false);
+}
+
+// ── 3D 背景: ペルソナの体を隠すときだけ描かない家具 ──
+{
+    // 左奥 (x -1.1〜-0.6、z -0.8〜-0.3) に立つ、高さ 0.9m の箱の四つの側面
+    const cells = new Set();
+    const v = (x, y, z) => ({ x, y, z });
+    const wall = (x0, z0, x1, z1) => {
+        addTriangleCells(cells, v(x0, 0, z0), v(x1, 0, z1), v(x1, 0.9, z1));
+        addTriangleCells(cells, v(x0, 0, z0), v(x1, 0.9, z1), v(x0, 0.9, z0));
+    };
+    wall(-1.1, -0.8, -0.6, -0.8); wall(-0.6, -0.8, -0.6, -0.3); wall(-0.6, -0.3, -1.1, -0.3); wall(-1.1, -0.3, -1.1, -0.8);
+    const body = bodyExtentOf({
+        hips: v(0, 0.9, 0), head: v(0, 1.45, 0), leftFoot: null, rightFoot: null,
+        leftUpperArm: v(0.12, 1.3, 0), rightUpperArm: v(-0.12, 1.3, 0),
+    });
+    const at = (deg, d, y = 1) => v(Math.sin(deg * Math.PI / 180) * d, y, Math.cos(deg * Math.PI / 180) * d);
+    for (const d of [2, 3.7, 4.3]) {
+        assert.equal(blocksBody(cells, at(-123, d), body), true, `between the camera and the body at ${d}m`);
+        // 奥の壁より外にカメラがあっても、ペルソナの向こう側や横にあるだけの家具は出しておく
+        for (const deg of [0, 28, 60, 90, 120, 150, 180, -28, -60]) {
+            assert.equal(blocksBody(cells, at(deg, d), body), false, `does not cover the body from ${deg} deg at ${d}m`);
+        }
+    }
+    assert.equal(blocksBody(cells, v(-1.5, 6, -1), body), false, 'seen over the top');
+    // 体に触れている物は、手前の物とは扱わない
+    const rug = new Set();
+    addTriangleCells(rug, v(-0.2, 0.01, -0.2), v(0.2, 0.01, -0.2), v(0, 0.01, 0.2));
+    assert.equal(blocksBody(rug, at(0, 3.7), body), false);
+    // 数でない座標や、部屋からずっと遠い形では、何も足さない
+    const none = new Set();
+    addTriangleCells(none, v(NaN, 0, 0), v(0, 0, 0), v(1, 0, 0));
+    addTriangleCells(none, v(900, 0, 0), v(901, 0, 0), v(900, 1, 0));
+    assert.equal(none.size, 0);
 }
 
 // ── 3D 背景: 決まった向きから描くときの切り取り (object-fit: cover と同じ) ──
