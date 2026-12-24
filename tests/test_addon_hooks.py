@@ -343,6 +343,60 @@ class AddonHooksTests(unittest.TestCase):
 
         self.assertTrue(called.wait(timeout=2.0))
 
+    # ------------------------------------------------------------------
+    # server_started / server_shutdown & dispatch_hook_sync
+    # ------------------------------------------------------------------
+
+    def test_server_lifecycle_events_in_known_events(self) -> None:
+        self.assertIn("server_started", addon_hooks.KNOWN_EVENTS)
+        self.assertIn("server_shutdown", addon_hooks.KNOWN_EVENTS)
+
+    def test_dispatch_hook_sync_waits_for_all_handlers_and_isolates_errors(self) -> None:
+        observed: List[str] = []
+        obs_lock = threading.Lock()
+
+        def ok_handler(ui_port: int = 0, **_payload: Any) -> None:
+            time.sleep(0.05)
+            with obs_lock:
+                observed.append(f"ok:{ui_port}")
+
+        def bad_handler(**_payload: Any) -> None:
+            raise RuntimeError("boom during shutdown")
+
+        addon_hooks.register_hook("server_shutdown", bad_handler)
+        addon_hooks.register_hook("server_shutdown", ok_handler)
+
+        completed = addon_hooks.dispatch_hook_sync(
+            "server_shutdown", timeout_sec=2.0, ui_port=8000
+        )
+        self.assertEqual(completed, 2)
+        self.assertEqual(observed, ["ok:8000"])
+
+    def test_dispatch_hook_sync_respects_timeout_without_hanging(self) -> None:
+        release = threading.Event()
+        fast_done = threading.Event()
+
+        def slow_handler(**_payload: Any) -> None:
+            release.wait(timeout=5.0)
+
+        def fast_handler(**_payload: Any) -> None:
+            fast_done.set()
+
+        addon_hooks.register_hook("server_shutdown", slow_handler)
+        addon_hooks.register_hook("server_shutdown", fast_handler)
+
+        t0 = time.monotonic()
+        completed = addon_hooks.dispatch_hook_sync("server_shutdown", timeout_sec=0.15)
+        elapsed = time.monotonic() - t0
+        release.set()
+
+        self.assertTrue(fast_done.is_set())
+        self.assertEqual(completed, 1)
+        self.assertLess(elapsed, 1.0)
+
+    def test_dispatch_hook_sync_empty_returns_zero(self) -> None:
+        self.assertEqual(addon_hooks.dispatch_hook_sync("server_shutdown"), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

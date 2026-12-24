@@ -54,6 +54,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -69,11 +70,20 @@ LOGGER = logging.getLogger(__name__)
 #   両イベントとも payload: ``persona_id``, ``building_id``, ``from_building_id``。
 #   入室時の ``building_id`` は入った先、 退室時の ``building_id`` は出た元
 #   (= ペルソナの居場所が「どこに居たか / どこに居るようになったか」と読める向き)。
+# - ``server_started``: ``main.py`` のバックエンドサーバー起動完了時 (uvicorn
+#   lifespan 起動時) に 1 回発火。 payload: ``city_id``, ``ui_port``,
+#   ``listen_host``。外部ビューアや常駐ゲートウェイを SAIVerse と同時起動
+#   したいアドオン向け。
+# - ``server_shutdown``: ``main.py`` の唯一の終了経路 (``shutdown_everything``)
+#   で発火。 ``dispatch_hook_sync`` で上限付き同期待機されるため、アドオン側で
+#   起動した外部プロセスを安全に閉じられる。 payload: ``city_id``, ``ui_port``。
 KNOWN_EVENTS: frozenset = frozenset(
     {
         "persona_speak",
         "persona_entered_building",
         "persona_exited_building",
+        "server_started",
+        "server_shutdown",
     }
 )
 
@@ -185,6 +195,60 @@ def dispatch_hook(
                 getattr(handler, "__module__", "?"),
                 getattr(handler, "__name__", "?"),
             )
+
+
+def dispatch_hook_sync(
+    event: str,
+    *,
+    timeout_sec: float = 10.0,
+    **payload: Any,
+) -> int:
+    """登録済みのハンドラを並列実行し、最大 ``timeout_sec`` 秒だけ完了を待つ。
+
+    ``server_shutdown`` のようにプロセス終了直前 (``atexit`` / ``SIGTERM``) で
+    走らせるイベント向け。``atexit`` 実行時には ``ThreadPoolExecutor`` が既に
+    シャットダウン済みの可能性があるため、専用の daemon ``Thread`` を起こして
+    全ハンドラを並列実行し、締切時刻まで ``join`` する。
+
+    1 つのアドオンが固まっても他のアドオンと本体終了を道連れにしないよう、
+    例外は ``_safe_invoke`` で隔離し、締切を超えたハンドラは WARNING ログを
+    残して打ち切る。
+
+    Returns:
+        締切内に終了したハンドラの件数。
+    """
+    with _lock:
+        handlers = list(_handlers.get(event, ()))
+    if not handlers:
+        return 0
+
+    threads: List[Tuple[Callable[..., Any], threading.Thread]] = []
+    for handler in handlers:
+        t = threading.Thread(
+            target=_safe_invoke,
+            args=(handler, payload),
+            name=f"addon-hook-sync-{event}",
+            daemon=True,
+        )
+        t.start()
+        threads.append((handler, t))
+
+    deadline = time.monotonic() + max(0.0, float(timeout_sec))
+    completed = 0
+    for handler, t in threads:
+        remaining = max(0.0, deadline - time.monotonic())
+        t.join(timeout=remaining)
+        if t.is_alive():
+            LOGGER.warning(
+                "addon_hooks: sync hook timed out after %.1fs (event=%r handler=%s.%s)",
+                timeout_sec,
+                event,
+                getattr(handler, "__module__", "?"),
+                getattr(handler, "__name__", "?"),
+            )
+        else:
+            completed += 1
+    return completed
 
 
 def _submit_chained(
