@@ -57,6 +57,10 @@ def glb(**overrides) -> bytes:
     return head + raw + struct.pack("<I4s", len(triangle), b"BIN\0") + triangle
 
 
+def primitive(**fields) -> bytes:
+    return glb(meshes=[{"primitives": [{"attributes": {"POSITION": 0}, **fields}]}])
+
+
 class _World:
     def __init__(self, tmp_path: Path, monkeypatch):
         from api.routes import building_background, info, world
@@ -168,7 +172,7 @@ def test_replacing_changes_the_url_and_removes_the_previous_file(world):
     (glb(extensionsUsed=["KHR_draco_mesh_compression"]), "room.glb", "unsupported"),
     (glb(meshes=[]), "room.glb", "broken"),
     (glb(meshes=[{"primitives": []}]), "room.glb", "empty"),
-    (glb(meshes=[{"primitives": [{"attributes": {"POSITION": 9}}]}]), "room.glb", "empty"),
+    (glb(meshes=[{"primitives": [{"attributes": {"POSITION": 9}}]}]), "room.glb", "broken"),
     (glb(scenes=[{"nodes": []}]), "room.glb", "empty"),
     (glb(scenes=[]), "room.glb", "empty"),
     (glb(scenes=[{"nodes": [5]}]), "room.glb", "broken"),
@@ -179,6 +183,27 @@ def test_replacing_changes_the_url_and_removes_the_previous_file(world):
     (glb(accessors=[{"componentType": 5126, "type": "VEC3", "count": 3}]), "room.glb", "empty"),
     (glb(buffers=[{"byteLength": 4, "uri": "data:,"}], bufferViews=[{"buffer": 0, "byteLength": 8}]),
      "room.glb", "broken"),
+    # 頂点が正しくても、ほかの番号の指す先が一つでも無ければ、画面では部屋の全体が読めない
+    (glb(asset={"version": "1.0"}), "room.glb", "broken"),
+    (primitive(indices=99), "room.glb", "broken"),
+    (primitive(attributes={"POSITION": 0, "NORMAL": 99}), "room.glb", "broken"),
+    (primitive(targets=[{"POSITION": 99}]), "room.glb", "broken"),
+    (primitive(material=0), "room.glb", "broken"),
+    (primitive(mode=9), "room.glb", "broken"),
+    (glb(meshes=[{"primitives": [{"attributes": {"POSITION": 0}}, {}]}]), "room.glb", "broken"),
+    (glb(nodes=[{"mesh": 0, "translation": None}]), "room.glb", "broken"),
+    (glb(nodes=[{"mesh": 0, "name": 5}]), "room.glb", "broken"),
+    (glb(materials=[{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}]), "room.glb", "broken"),
+    (glb(textures=[{"source": 0}]), "room.glb", "broken"),
+    (glb(images=[{"bufferView": 9}]), "room.glb", "broken"),
+    (glb(nodes=[{"mesh": 0, "skin": 0}]), "room.glb", "broken"),
+    (glb(nodes=[{"mesh": 0}, {"camera": 0}]), "room.glb", "broken"),
+    (glb(nodes=[{"mesh": 0, "extensions": {"KHR_lights_punctual": {"light": 0}}}]), "room.glb", "broken"),
+    (glb(nodes=[{"mesh": 0}, {"children": [2]}, {"children": [1]}]), "room.glb", "broken"),
+    (glb(animations=[{"samplers": [{"input": 0, "output": 9}],
+                      "channels": [{"sampler": 0, "target": {"node": 0, "path": "scale"}}]}]),
+     "room.glb", "broken"),
+    (glb(accessors=[{**POSITIONS, "count": 2, "byteOffset": 2}]), "room.glb", "broken"),
 ])
 def test_refused_files_leave_the_previous_background(world, data, name, key):
     before = world.upload(glb()).json()

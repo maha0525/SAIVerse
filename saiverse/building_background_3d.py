@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import logging
@@ -23,7 +24,7 @@ import threading
 import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
-from urllib.parse import quote
+from urllib.parse import quote, unquote_to_bytes
 
 from saiverse.data_paths import get_saiverse_home
 
@@ -238,67 +239,264 @@ def _is_size(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
+def _objects_of(parent: Dict[str, Any], key: str) -> list:
+    """一覧を読む。中身が全部 JSON のオブジェクトであることも確かめる。"""
+    items = _list_of(parent, key)
+    if not all(isinstance(item, dict) for item in items):
+        raise BackgroundRejectedError("broken", f"{key} has an entry that is not an object")
+    return items
+
+
+def _object_of(parent: Dict[str, Any], key: str) -> Dict[str, Any]:
+    value = parent.get(key, {})
+    if not isinstance(value, dict):
+        raise BackgroundRejectedError("broken", f"{key} is not an object")
+    return value
+
+
+def _check_reference(value: Any, items: list, what: str) -> None:
+    if not _is_index(value, items):
+        raise BackgroundRejectedError("broken", f"{what} refers to a missing entry: {str(value)[:50]}")
+
+
+def _data_uri_length(uri: str) -> int:
+    header, comma, body = uri.partition(",")
+    try:
+        if not comma:
+            raise ValueError("no comma")
+        raw = unquote_to_bytes(body)
+        return len(base64.b64decode(raw, validate=True) if header.lower().endswith(";base64") else raw)
+    except ValueError as exc:
+        raise BackgroundRejectedError("broken", "a data URI cannot be decoded") from exc
+
+
+def _check_run(view_index: Any, views: list, offset: Any, component: int, item_bytes: int,
+               count: int, what: str) -> None:
+    """数の並びが bufferView の中に収まり、読める位置から始まっているかを確かめる。
+
+    GLTFLoader の ``loadAccessor`` と同じ計算にする。数の間が空いている並び (byteStride) では、
+    最後の一組の後ろの空きまで読むので、そこまで bufferView に入っていないと読み込みに失敗する。
+    """
+    _check_reference(view_index, views, what)
+    view = views[view_index]
+    stride = view.get("byteStride") or item_bytes
+    if not _is_size(offset) or not _is_size(stride):
+        raise BackgroundRejectedError("broken", f"{what} has an invalid offset")
+    first = offset if stride == item_bytes else offset // stride * stride
+    size = _COMPONENT_BYTES[component]
+    if offset % size or stride % size or first + stride * count > view["byteLength"]:
+        raise BackgroundRejectedError("broken", f"{what} is out of range")
+
+
 def _check_data_ranges(document: Dict[str, Any], binary_length: int) -> None:
     """形や画像のデータの場所 (bufferViews と accessors) が、ファイルの中に収まっているかを確かめる。"""
-    buffers = _list_of(document, "buffers")
+    buffers = _objects_of(document, "buffers")
     for index, buffer in enumerate(buffers):
-        if not isinstance(buffer, dict) or not _is_size(buffer.get("byteLength")):
+        if not _is_size(buffer.get("byteLength")):
             raise BackgroundRejectedError("broken", f"buffer {index} has no valid length")
-        if index == 0 and buffer.get("uri") is None and buffer["byteLength"] > binary_length:
-            raise BackgroundRejectedError("broken", "the binary chunk is shorter than its buffer")
-    views = _list_of(document, "bufferViews")
+        uri = buffer.get("uri")
+        if uri is None and ("uri" in buffer or index != 0):
+            raise BackgroundRejectedError("broken", f"buffer {index} has no data")
+        available = binary_length if uri is None else _data_uri_length(uri)
+        if buffer["byteLength"] > available:
+            raise BackgroundRejectedError("broken", f"buffer {index} is longer than its data")
+    views = _objects_of(document, "bufferViews")
     for index, view in enumerate(views):
-        if not isinstance(view, dict) or not _is_index(view.get("buffer"), buffers):
-            raise BackgroundRejectedError("broken", f"bufferView {index} has no buffer")
+        _check_reference(view.get("buffer"), buffers, f"bufferView {index}")
         offset, length = view.get("byteOffset", 0), view.get("byteLength")
         if not _is_size(offset) or not _is_size(length) \
                 or offset + length > buffers[view["buffer"]]["byteLength"]:
             raise BackgroundRejectedError("broken", f"bufferView {index} is out of range")
-    for index, accessor in enumerate(_list_of(document, "accessors")):
-        broken = BackgroundRejectedError("broken", f"accessor {index} is invalid")
-        if not isinstance(accessor, dict) or not _is_size(accessor.get("count")):
-            raise broken
-        component, kind = accessor.get("componentType"), accessor.get("type")
-        if not isinstance(component, int) or component not in _COMPONENT_BYTES \
+    for index, accessor in enumerate(_objects_of(document, "accessors")):
+        what = f"accessor {index}"
+        component, kind, count = accessor.get("componentType"), accessor.get("type"), accessor.get("count")
+        if not _is_size(count) or not isinstance(component, int) or component not in _COMPONENT_BYTES \
                 or not isinstance(kind, str) or kind not in _COMPONENT_COUNTS:
-            raise broken
-        view_index = accessor.get("bufferView")
-        if view_index is None or accessor["count"] == 0:
-            continue
-        if not _is_index(view_index, views):
-            raise broken
+            raise BackgroundRejectedError("broken", f"{what} is invalid")
         item_bytes = _COMPONENT_BYTES[component] * _COMPONENT_COUNTS[kind]
-        offset, stride = accessor.get("byteOffset", 0), views[view_index].get("byteStride", item_bytes)
-        if not _is_size(offset) or not _is_size(stride) \
-                or offset + stride * (accessor["count"] - 1) + item_bytes > views[view_index]["byteLength"]:
-            raise broken
+        if "bufferView" in accessor:
+            _check_run(accessor["bufferView"], views, accessor.get("byteOffset", 0),
+                       component, item_bytes, count, what)
+        if "sparse" in accessor:
+            sparse = _object_of(accessor, "sparse")
+            indices, values = _object_of(sparse, "indices"), _object_of(sparse, "values")
+            changed, index_type = sparse.get("count"), indices.get("componentType")
+            if not _is_size(changed) or changed > count or index_type not in (5121, 5123, 5125) \
+                    or _COMPONENT_COUNTS[kind] > 4:
+                raise BackgroundRejectedError("broken", f"{what} is invalid")
+            _check_run(indices.get("bufferView"), views, indices.get("byteOffset", 0),
+                       index_type, _COMPONENT_BYTES[index_type], changed, what)
+            _check_run(values.get("bufferView"), views, values.get("byteOffset", 0),
+                       component, item_bytes, changed, what)
+
+
+def _check_names_and_numbers(document: Dict[str, Any]) -> None:
+    """名前が文字列で、位置や向きなどが決まった個数の数かを確かめる (違うと読み込みの途中で失敗する)。"""
+    for key in ("nodes", "meshes", "cameras", "animations"):
+        for index, item in enumerate(_objects_of(document, key)):
+            if not isinstance(item.get("name", ""), str):
+                raise BackgroundRejectedError("broken", f"{key} {index} has an invalid name")
+            for field, size in (("translation", 3), ("rotation", 4), ("scale", 3), ("matrix", 16),
+                                ("weights", None)):
+                values = _list_of(item, field)
+                if field in item and size is not None and len(values) != size \
+                        or not all(type(number) in (int, float) for number in values):
+                    raise BackgroundRejectedError("broken", f"{key} {index} has an invalid {field}")
+
+
+def _check_material_textures(value: Any, textures: list, what: str) -> None:
+    """材質 (拡張の中も含む) の ``〜Texture`` が、実在する texture を指しているかを確かめる。"""
+    if not isinstance(value, dict):
+        return
+    for key, child in value.items():
+        if key == "extras":
+            continue
+        if key.lower().endswith("texture"):
+            if not isinstance(child, dict):
+                raise BackgroundRejectedError("broken", f"{what} has an invalid {key}")
+            _check_reference(child.get("index"), textures, f"{what} {key}")
+        _check_material_textures(child, textures, what)
+
+
+def _check_references(document: Dict[str, Any]) -> None:
+    """番号で指している先が、全部ファイルの中にあるかを確かめる。
+
+    GLTFLoader は、一か所でも無い番号があると、部屋の全体を読めずに終わる。だから、描くものが
+    見つかった時点で止めずに、画面の側が番号で引く所を全部見る。
+    """
+    nodes, meshes = _objects_of(document, "nodes"), _objects_of(document, "meshes")
+    accessors, materials = _objects_of(document, "accessors"), _objects_of(document, "materials")
+    textures, images = _objects_of(document, "textures"), _objects_of(document, "images")
+    views, skins = _objects_of(document, "bufferViews"), _objects_of(document, "skins")
+    cameras = _objects_of(document, "cameras")
+    lights = _objects_of(
+        _object_of(_object_of(document, "extensions"), "KHR_lights_punctual"), "lights",
+    )
+
+    for index, image in enumerate(images):
+        if "bufferView" in image:
+            _check_reference(image["bufferView"], views, f"image {index}")
+        elif not isinstance(image.get("uri"), str):
+            raise BackgroundRejectedError("broken", f"image {index} has no data")
+    for index, texture in enumerate(textures):
+        extensions = _object_of(texture, "extensions")
+        replaced = [name for name in ("EXT_texture_webp", "EXT_texture_avif") if name in extensions]
+        for name in replaced:
+            _check_reference(_object_of(extensions, name).get("source"), images, f"texture {index}")
+        if not replaced or "source" in texture:
+            _check_reference(texture.get("source"), images, f"texture {index}")
+    for index, material in enumerate(materials):
+        _check_material_textures(material, textures, f"material {index}")
+
+    for index, mesh in enumerate(meshes):
+        what = f"mesh {index}"
+        if "primitives" not in mesh:
+            raise BackgroundRejectedError("broken", f"{what} has no primitives")
+        for primitive in _objects_of(mesh, "primitives"):
+            if "attributes" not in primitive:
+                raise BackgroundRejectedError("broken", f"{what} has no attributes")
+            groups = [_object_of(primitive, "attributes"), *_objects_of(primitive, "targets")]
+            for reference in (value for group in groups for value in group.values()):
+                _check_reference(reference, accessors, what)
+            if "indices" in primitive:
+                _check_reference(primitive["indices"], accessors, what)
+            if "material" in primitive:
+                _check_reference(primitive["material"], materials, what)
+            mode = primitive.get("mode", 4)
+            if not _is_size(mode) or mode > 6:
+                raise BackgroundRejectedError("broken", f"{what} has an unknown mode")
+
+    for index, skin in enumerate(skins):
+        if "joints" not in skin:
+            raise BackgroundRejectedError("broken", f"skin {index} has no joints")
+        for joint in _list_of(skin, "joints"):
+            _check_reference(joint, nodes, f"skin {index}")
+        if "inverseBindMatrices" in skin:
+            _check_reference(skin["inverseBindMatrices"], accessors, f"skin {index}")
+    for index, camera in enumerate(cameras):
+        kind = camera.get("type")
+        if kind not in ("perspective", "orthographic") or not isinstance(camera.get(kind), dict):
+            raise BackgroundRejectedError("broken", f"camera {index} is invalid")
+    for index, light in enumerate(lights):
+        if light.get("type") not in ("directional", "point", "spot"):
+            raise BackgroundRejectedError("broken", f"light {index} is invalid")
+        _object_of(light, "spot")
+        if not isinstance(light.get("name", ""), str):
+            raise BackgroundRejectedError("broken", f"light {index} has an invalid name")
+
+    for index, node in enumerate(nodes):
+        what = f"node {index}"
+        for key, items in (("mesh", meshes), ("skin", skins), ("camera", cameras)):
+            if key in node:
+                _check_reference(node[key], items, f"{what} {key}")
+        extensions = _object_of(node, "extensions")
+        light = _object_of(extensions, "KHR_lights_punctual")
+        if "light" in light:
+            _check_reference(light["light"], lights, f"{what} light")
+        instancing = _object_of(extensions, "EXT_mesh_gpu_instancing")
+        for reference in _object_of(instancing, "attributes").values():
+            _check_reference(reference, accessors, what)
+    _check_node_tree(nodes)
+    for index, scene in enumerate(_objects_of(document, "scenes")):
+        for child in _list_of(scene, "nodes"):
+            _check_reference(child, nodes, f"scene {index}")
+
+    for index, animation in enumerate(_objects_of(document, "animations")):
+        what = f"animation {index}"
+        samplers = _objects_of(animation, "samplers")
+        if "channels" not in animation:
+            raise BackgroundRejectedError("broken", f"{what} has no channels")
+        for channel in _objects_of(animation, "channels"):
+            _check_reference(channel.get("sampler"), samplers, what)
+            target, sampler = channel.get("target"), samplers[channel["sampler"]]
+            if not isinstance(target, dict):
+                raise BackgroundRejectedError("broken", f"{what} has no target")
+            if "node" in target:
+                _check_reference(target["node"], nodes, what)
+                _check_reference(sampler.get("input"), accessors, what)
+                _check_reference(sampler.get("output"), accessors, what)
+                if accessors[sampler["input"]]["count"] == 0:
+                    raise BackgroundRejectedError("broken", f"{what} has no keyframes")
+
+
+def _check_node_tree(nodes: list) -> None:
+    """node の親子が輪になっていないかを確かめる (輪があると、画面の読み込みがいつまでも終わらない)。"""
+    parents = [0] * len(nodes)
+    for index, node in enumerate(nodes):
+        for child in _list_of(node, "children"):
+            _check_reference(child, nodes, f"node {index} children")
+            parents[child] += 1
+    ready = [index for index, count in enumerate(parents) if count == 0]
+    visited = 0
+    while ready:
+        visited += 1
+        for child in _list_of(nodes[ready.pop()], "children"):
+            parents[child] -= 1
+            if parents[child] == 0:
+                ready.append(child)
+    if visited != len(nodes):
+        raise BackgroundRejectedError("broken", "the nodes form a loop")
 
 
 def _shows_something(document: Dict[str, Any]) -> bool:
-    """画面に出る scene から、頂点を持つ mesh にたどり着けるか。"""
+    """画面に出る scene から、頂点を持つ mesh にたどり着けるか。:func:`_check_references` の後に呼ぶ。"""
     scenes, nodes = _list_of(document, "scenes"), _list_of(document, "nodes")
     meshes, accessors = _list_of(document, "meshes"), _list_of(document, "accessors")
     scene_index = document.get("scene", 0)
-    if not _is_index(scene_index, scenes) or not isinstance(scenes[scene_index], dict):
+    if not _is_index(scene_index, scenes):
         return False
     pending, seen = list(_list_of(scenes[scene_index], "nodes")), set()
     while pending:
         index = pending.pop()
-        if not _is_index(index, nodes) or not isinstance(nodes[index], dict):
-            raise BackgroundRejectedError("broken", "a scene refers to a missing node")
         if index in seen:
             continue
         seen.add(index)
         pending.extend(_list_of(nodes[index], "children"))
-        mesh_index = nodes[index].get("mesh")
-        if mesh_index is None:
+        if "mesh" not in nodes[index]:
             continue
-        if not _is_index(mesh_index, meshes) or not isinstance(meshes[mesh_index], dict):
-            raise BackgroundRejectedError("broken", "a node refers to a missing mesh")
-        for primitive in _list_of(meshes[mesh_index], "primitives"):
-            attributes = primitive.get("attributes") if isinstance(primitive, dict) else None
-            position = attributes.get("POSITION") if isinstance(attributes, dict) else None
-            if not _is_index(position, accessors):
+        for primitive in _list_of(meshes[nodes[index]["mesh"]], "primitives"):
+            position = _object_of(primitive, "attributes").get("POSITION")
+            if position is None:
                 continue
             # データの場所が書かれていない頂点は、全部が原点に集まって何も見えない。
             accessor = accessors[position]
@@ -313,10 +511,13 @@ def check_background_file(path: Path) -> None:
     - ファイルの外の画像やデータを参照しているものは断る。ルームビューを開いただけで、利用者の
       ブラウザが知らない相手へ通信してしまうため。
     - 画面の側で読めない圧縮などを使っているものは断る。
-    - 描くものが無いもの、データの場所がファイルの外を指すものは断る。受け取ると前のファイルを
+    - 描くものが無いもの、データの場所や番号の指す先がファイルの中に無いものは断る。受け取ると前のファイルを
       消すので、画面に出ないと分かるファイルを、ここで止める。
     """
     document, binary_length = _read_gltf(path)
+    version = _object_of(document, "asset").get("version")
+    if not isinstance(version, str) or not version.startswith("2."):
+        raise BackgroundRejectedError("broken", "asset.version is not 2.x")
     for key in ("buffers", "images"):
         for item in _list_of(document, key):
             uri = item.get("uri") if isinstance(item, dict) else None
@@ -328,6 +529,8 @@ def check_background_file(path: Path) -> None:
     if unreadable:
         raise BackgroundRejectedError("unsupported", ", ".join(sorted(unreadable))[:200])
     _check_data_ranges(document, binary_length)
+    _check_names_and_numbers(document)
+    _check_references(document)
     if not _shows_something(document):
         raise BackgroundRejectedError("empty")
 
