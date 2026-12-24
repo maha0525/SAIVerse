@@ -252,6 +252,8 @@ _DAY_REPORTS_DIR = "day_reports"
 # ファイルを指す値を運ばないため (取り込み側は ai に無い列を触らない)。
 _AVATAR_DIR = AVATAR_DIR_NAME
 _PROFILE_OMITTED_COLUMNS = frozenset({"AVATAR_VRM_PATH"})
+# 私室の 3D 背景も、同じ理由でファイルを入れず、building の列も書かない。
+_ROOM_OMITTED_COLUMNS = frozenset({"BACKGROUND_3D_PATH", "BACKGROUND_3D_ENABLED"})
 
 # メッセージ metadata の添付の置き場 (api/routes/chat.py の /chat/send が書く 3 つ)。
 _ATTACHMENT_KEYS = ("images", "documents", "media")
@@ -1092,7 +1094,7 @@ def _write_items(
     if room_id and _table_exists(world, "building"):
         rooms = list(_iter_rows(world, "SELECT * FROM building WHERE BUILDINGID = ?", (room_id,)))
         if rooms:
-            room = rooms[0]
+            room = {k: v for k, v in rooms[0].items() if k not in _ROOM_OMITTED_COLUMNS}
             files: Dict[str, Any] = {"IMAGE_PATH": None, "fixtures": {}}
             image = _resolve_stored_path(room.get("IMAGE_PATH"), home)
             if image is not None:

@@ -253,6 +253,11 @@ class Building(Base):
     # チャット画面の入退室通知だけの表示設定。NULL は全体設定を継承する。
     # 履歴の保存・ペルソナへの送信やコンテキストには使わない。
     SHOW_MOVEMENT_NOTICES = Column(Boolean, nullable=True)
+    # ルームビューで内装画像の代わりに描く 3D の部屋 (GLB) の場所。user_data のフォルダからの
+    # 相対パス。NULL なら無し。ペルソナには渡さない (docs/intent/screen_avatar.md「3D 背景」)。
+    BACKGROUND_3D_PATH = Column(String(512), nullable=True)
+    # ルームビューに 3D 背景を出すか。NULL は True と同じ。
+    BACKGROUND_3D_ENABLED = Column(Boolean, nullable=True)
     __table_args__ = (UniqueConstraint('CITYID', 'BUILDINGNAME', name='uq_city_building_name'),)
 
 

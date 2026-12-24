@@ -811,6 +811,10 @@ class AdminService(HistoryMixin, PersonaMixin):
                 "The next startup continues it.",
                 building_id, retirement.new_id, exc_info=True,
             )
+        # 3D 背景のファイルも消す。失敗は WARNING に残り、削除は成功のまま。
+        from saiverse.building_background_3d import clean_up_deleted_building
+
+        clean_up_deleted_building(self, building_id)
         logging.info(
             "Deleted building '%s' (%s): items %s=%d (removed rows=%d), fixtures=%d, "
             "observers=%d. Conversation records are kept under '%s'.",
@@ -842,6 +846,7 @@ class AdminService(HistoryMixin, PersonaMixin):
         extra_prompt_files: Optional[List[str]] = None,
         item_display_limit: Any = UNSET,
         show_movement_notices: Any = UNSET,
+        background_3d_enabled: Any = UNSET,
     ) -> str:
         """Building の設定を更新する。
 
@@ -853,7 +858,11 @@ class AdminService(HistoryMixin, PersonaMixin):
 
         ``show_movement_notices`` は入退室通知の画面表示だけの設定。
         UNSET = 保持 / None = 全体設定を継承 / bool = 部屋ごとの上書き。
+
+        ``background_3d_enabled`` はルームビューに 3D 背景を出すか。UNSET = 保持。
         """
+        if background_3d_enabled is not UNSET and not isinstance(background_3d_enabled, bool):
+            return "Error: background_3d_enabled must be true or false."
         if show_movement_notices is not UNSET and show_movement_notices is not None:
             if not isinstance(show_movement_notices, bool):
                 return "Error: 入退室通知の表示設定には true / false / null を指定してください。"
@@ -906,6 +915,8 @@ class AdminService(HistoryMixin, PersonaMixin):
                 building.ITEM_DISPLAY_LIMIT = item_display_limit
             if show_movement_notices is not UNSET:
                 building.SHOW_MOVEMENT_NOTICES = show_movement_notices
+            if background_3d_enabled is not UNSET:
+                building.BACKGROUND_3D_ENABLED = background_3d_enabled
 
             db.commit()
             logging.info("Updated building '%s' (%s).", name, building_id)

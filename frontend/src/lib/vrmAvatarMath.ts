@@ -25,13 +25,6 @@ export type VrmAvatarStatus =
     | { phase: 'ready' }
     | { phase: 'failed'; reason: VrmAvatarFailure; detail?: string };
 
-/** 一つの部品 (借り手) から見た 3D アバターの様子。holding が true の間だけ、
- * その部品の枠の中に canvas があり、3D が見えている。 */
-export interface VrmAvatarView {
-    holding: boolean;
-    status: VrmAvatarStatus;
-}
-
 export interface AvatarBorrowerVisibility {
     id: number;
     visible: boolean;
@@ -616,3 +609,83 @@ export function breathingSway(timeSec: number): { x: number; z: number } {
         z: 0.008 * Math.sin(timeSec * tau / 7.3 + 0.6),
     };
 }
+
+// ── 3D 背景 (docs/intent/screen_avatar.md「3D 背景」) ──
+// 座標は、ペルソナが立つ点 (Anchor_Stand) が原点になるように部屋をずらした後のもの。床は y = 0。
+
+/** ルームビューの 3D の様子。avatar と background は、互いに関係なく読み込み・失敗する。 */
+export interface RoomStageView {
+    /** この部品の canvas に、3D アバターが見えている。カメラを動かせるのは、この間だけ。 */
+    avatarShown: boolean;
+    /** この部品の canvas に、3D の部屋が見えている。 */
+    roomShown: boolean;
+    avatar: VrmAvatarStatus;
+    background: VrmAvatarStatus;
+}
+
+/** 3D 背景があるとき、カメラを床からこれより下へは行かせない (メートル)。 */
+export const CAMERA_FLOOR_CLEARANCE = 0.05;
+
+/** 3D 背景があるときの、カメラを回す縦の範囲の下の端 (OrbitControls の maxPolarAngle)。
+ * 回る中心の高さ targetY から distance 離れたカメラの高さは targetY + distance × cos(角度)。 */
+export function maxPolarAboveFloor(targetY: number, distance: number): number {
+    if (!(distance > 0)) return ORBIT_MAX_POLAR_RAD;
+    const cos = Math.min(Math.max((CAMERA_FLOOR_CLEARANCE - targetY) / distance, -1), 1);
+    return Math.max(ORBIT_MIN_POLAR_RAD, Math.min(ORBIT_MAX_POLAR_RAD, Math.acos(cos)));
+}
+
+/** 「カメラがこの面より外へ出たら描かない」という印の、面の一つ。point は面の上の点、
+ * outward は部屋の外への向き。 */
+export interface HidePlane { point: Vec3; outward: Vec3 }
+
+/** glTF の node の extras に付けた印の名前。値は `{ point: [x, y, z], outward: [x, y, z] }` の
+ * 配列で、座標は GLB の座標。カメラがどれか一つの面より外にあれば、その node を描かない。 */
+export const HIDE_WHEN_CAMERA_BEYOND = 'hideWhenCameraBeyond';
+
+function toVec3(value: unknown): Vec3 | null {
+    if (!Array.isArray(value) || value.length !== 3 || !value.every(v => typeof v === 'number' && Number.isFinite(v))) return null;
+    return { x: value[0], y: value[1], z: value[2] };
+}
+
+/** extras の値から面を読む。形の合わない面は無いものとして扱う。 */
+export function parseHidePlanes(value: unknown): HidePlane[] {
+    if (!Array.isArray(value)) return [];
+    const planes: HidePlane[] = [];
+    for (const item of value) {
+        const plane = item as { point?: unknown; outward?: unknown } | null;
+        const point = toVec3(plane?.point);
+        const outward = toVec3(plane?.outward);
+        if (point && outward && Math.hypot(outward.x, outward.y, outward.z) > 1e-9) planes.push({ point, outward });
+    }
+    return planes;
+}
+
+export function isBeyondAnyPlane(camera: Vec3, planes: readonly HidePlane[]): boolean {
+    return planes.some(({ point, outward }) =>
+        (camera.x - point.x) * outward.x + (camera.y - point.y) * outward.y + (camera.z - point.z) * outward.z > 0);
+}
+
+/** 決まった向きから部屋を描くときの、縦の画角と、映す範囲のずらし (px)。
+ * ReferenceCamera の縦横比と枠の縦横比が違うときは、内装画像 (object-fit: cover) と同じように、
+ * 枠を隙間なく埋めて、はみ出す分を切る。viewOffset は、ReferenceCamera の映す範囲を、その幅と
+ * 高さの何倍ずらすか (右と下が正)。水平に向けたまま上下をずらして写す (あおり) ために使う。 */
+export function coverReferenceView(
+    fovDeg: number, referenceAspect: number, viewOffset: { x: number; y: number }, width: number, height: number,
+): { fovDeg: number; offsetX: number; offsetY: number } {
+    const reference = safeAspectOf(referenceAspect);
+    const aspect = safeAspectOf(width / height);
+    const wide = aspect > reference;
+    const referenceHeight = wide ? width / reference : height;
+    return {
+        fovDeg: wide ? 2 * Math.atan(tanHalfFov(fovDeg) * reference / aspect) * 180 / Math.PI : fovDeg,
+        offsetX: viewOffset.x * referenceHeight * reference,
+        offsetY: viewOffset.y * referenceHeight,
+    };
+}
+
+/** ReferenceCamera の無い部屋を描くときのカメラ。立つ場所 (原点) に人が立っていたら全身が見える所から、
+ * わずかに見下ろす。部屋の大きさからは決めない — 窓の外の景色まで持つ部屋では、全体を枠に入れると
+ * 肝心の部屋が豆粒になる。 */
+export const ROOM_DEFAULT_VIEW: AvatarCameraFraming & { fovDeg: number } = {
+    position: { x: 0, y: 1.4, z: 3.2 }, target: { x: 0, y: 1.0, z: 0 }, fovDeg: 45,
+};

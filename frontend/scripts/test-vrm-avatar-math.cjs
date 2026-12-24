@@ -28,6 +28,12 @@ const {
     BLINK_TOTAL_SEC,
     breathingSway,
     VRM_KEEP_AFTER_RELEASE_MS,
+    maxPolarAboveFloor,
+    parseHidePlanes,
+    isBeyondAnyPlane,
+    coverReferenceView,
+    ROOM_DEFAULT_VIEW,
+    CAMERA_FLOOR_CLEARANCE,
     AVATAR_CAMERA_FOV_DEG,
     matchFollowerBones,
     stripNameNumberSuffix,
@@ -624,4 +630,57 @@ for (let t = 0; t < 20; t += 0.1) {
     assert.ok(Math.abs(s.x) <= 0.02 && Math.abs(s.z) <= 0.02);
 }
 
-console.log('VRM avatar holder choice, framing, camera orbit limits, double tap, arm pose, follower bones, mouth, blink and sway rules passed.');
+// ── 3D 背景: カメラを床より下へ行かせない ──
+for (const targetY of [-0.02, 0.05, 0.4, 0.9, 1.6]) {
+    for (const distance of [0.3, 1, 3.7, 8]) {
+        const polar = maxPolarAboveFloor(targetY, distance);
+        assert.ok(polar <= ORBIT_MAX_POLAR_RAD && polar >= ORBIT_MIN_POLAR_RAD);
+        assert.ok(targetY + distance * Math.cos(polar) >= CAMERA_FLOOR_CLEARANCE - 1e-9, `above the floor (${targetY}, ${distance})`);
+    }
+}
+assert.equal(maxPolarAboveFloor(1.6, 1), ORBIT_MAX_POLAR_RAD, 'far from the floor, the usual limit stays');
+
+// ── 3D 背景: カメラが面の外へ出たら描かない印 ──
+{
+    const planes = parseHidePlanes([
+        { point: [0, 0, -1.6], outward: [0, 0, -1] },
+        { point: [1.4, 0, 0], outward: [2, 0, 0] },
+        { point: [0, 0], outward: [0, 0, 1] },
+        { point: [0, 0, 0], outward: [0, 0, 0] },
+        null,
+    ]);
+    assert.equal(planes.length, 2, 'malformed planes are ignored');
+    assert.equal(isBeyondAnyPlane({ x: 0, y: 1, z: 3 }, planes), false);
+    assert.equal(isBeyondAnyPlane({ x: 0, y: 1, z: -2 }, planes), true);
+    assert.equal(isBeyondAnyPlane({ x: 2, y: 1, z: 3 }, planes), true, 'one plane is enough');
+    for (const bad of [undefined, null, 'x', {}, [1]]) assert.deepEqual(parseHidePlanes(bad), []);
+    assert.equal(isBeyondAnyPlane({ x: 9, y: 9, z: 9 }, []), false);
+}
+
+// ── 3D 背景: 決まった向きから描くときの切り取り (object-fit: cover と同じ) ──
+{
+    const tan = deg => Math.tan(deg * Math.PI / 360);
+    const close = (a, b) => Math.abs(a - b) < 1e-9;
+    const offset = { x: 0.1, y: 0.2 };
+    const same = coverReferenceView(40, 16 / 9, offset, 1600, 900);
+    assert.ok(close(same.fovDeg, 40) && close(same.offsetX, 160) && close(same.offsetY, 180));
+    // 細い枠: 縦はそのまま、左右を切る。ずらしは元の絵の大きさで数える
+    const narrow = coverReferenceView(40, 16 / 9, offset, 450, 900);
+    assert.equal(narrow.fovDeg, 40);
+    assert.ok(close(narrow.offsetX, 160) && close(narrow.offsetY, 180));
+    // 横長の枠: 横がそのまま入り、上下を切る
+    const wide = coverReferenceView(40, 16 / 9, offset, 3200, 900);
+    assert.ok(close(tan(wide.fovDeg) * (3200 / 900), tan(40) * (16 / 9)));
+    assert.ok(close(wide.offsetX, 320) && close(wide.offsetY, 360));
+}
+
+// ── 3D 背景: ReferenceCamera の無い部屋は、そこに人が立っていたら全身が見える所から見る ──
+{
+    const { position, target, fovDeg } = ROOM_DEFAULT_VIEW;
+    const pitch = Math.atan2(position.y - target.y, position.z - target.z);
+    const half = fovDeg * Math.PI / 360;
+    assert.ok(position.y - position.z * Math.tan(pitch + half) < 0, 'the feet are in view');
+    assert.ok(position.y - position.z * Math.tan(pitch - half) > 1.9, 'the head is in view');
+}
+
+console.log('VRM avatar holder choice, framing, camera orbit limits, double tap, arm pose, follower bones, mouth, blink, sway and 3D room rules passed.');

@@ -1,0 +1,128 @@
+/* Building の設定画面の「3D 背景」の欄。BuildingSettingsModal.module.css と同じく、
+   ダーク既定 + 下の :global([data-theme="light"]) で明るい側を上書きする。 */
+.field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    margin-bottom: 1.25rem;
+    color: #f9fafb;
+    font-size: 0.875rem;
+}
+
+.label {
+    font-weight: 500;
+    color: #d1d5db;
+}
+
+.file {
+    display: flex;
+    align-items: baseline;
+    gap: 0.6rem;
+    min-width: 0;
+}
+
+.fileName {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.fileSize {
+    flex-shrink: 0;
+    font-size: 0.8rem;
+    color: #9ca3af;
+}
+
+.actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.button {
+    padding: 0.4rem 0.9rem;
+    border: 1px solid #4b5563;
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    font-size: 0.85rem;
+    text-align: left;
+    cursor: pointer;
+}
+
+.button:hover:not(:disabled) {
+    background: #374151;
+}
+
+.button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.progress {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    font-size: 0.8rem;
+    color: #9ca3af;
+}
+
+.error,
+.done {
+    font-size: 0.8rem;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+}
+
+.error {
+    color: #fca5a5;
+}
+
+.done {
+    color: #86efac;
+}
+
+.toggle {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    cursor: pointer;
+}
+
+.hint {
+    font-size: 0.75rem;
+    line-height: 1.5;
+    color: #6b7280;
+}
+
+/* ── Light Mode Overrides ── */
+:global([data-theme="light"]) .field {
+    color: #1f2937;
+}
+
+:global([data-theme="light"]) .label {
+    color: #475569;
+}
+
+:global([data-theme="light"]) .fileSize,
+:global([data-theme="light"]) .progress {
+    color: #64748b;
+}
+
+:global([data-theme="light"]) .button {
+    border-color: #cbd5e1;
+}
+
+:global([data-theme="light"]) .button:hover:not(:disabled) {
+    background: #f1f5f9;
+}
+
+:global([data-theme="light"]) .error {
+    color: #b91c1c;
+}
+
+:global([data-theme="light"]) .done {
+    color: #15803d;
+}

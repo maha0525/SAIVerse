@@ -1967,6 +1967,7 @@ class SAIVerseManager(
         extra_prompt_files: Optional[List[str]] = None,
         item_display_limit: Any = UNSET,
         show_movement_notices: Any = UNSET,
+        background_3d_enabled: Any = UNSET,
     ) -> str:
         """ワールドエディタからBuildingの設定を更新する
 
@@ -1974,12 +1975,14 @@ class SAIVerseManager(
         は :data:`~manager.admin.UNSET` なら触らない — 送ってこない画面の保存で
         設定が消えないようにするため (docs/intent/room_item_display_cap.md 設計 4)。
 
-        ``show_movement_notices`` は画面専用の設定として DB にだけ保存し、
-        ペルソナが読む Building の実行時状態には持ち込まない。
+        ``show_movement_notices`` と ``background_3d_enabled`` (ルームビューに 3D 背景を
+        出すか) は画面専用の設定として DB にだけ保存し、ペルソナが読む Building の実行時状態には持ち込まない。
         """
         display_settings = {}
         if show_movement_notices is not UNSET:
             display_settings["show_movement_notices"] = show_movement_notices
+        if background_3d_enabled is not UNSET:
+            display_settings["background_3d_enabled"] = background_3d_enabled
         result = self.admin.update_building(
             building_id,
             name,

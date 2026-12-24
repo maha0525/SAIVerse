@@ -53,6 +53,9 @@ class BuildingDetailsResponse(BaseModel):
     name: str
     description: str = ""
     image_path: Optional[str] = None  # Building interior image for visual context
+    # Building の 3D 背景 (GLB) を返す API の URL。入っていて、表示がオフでないときだけ入る
+    # (docs/intent/screen_avatar.md「3D 背景」)。画面だけが使い、ペルソナには渡さない。
+    background_3d_url: Optional[str] = None
     occupants: List[OccupantInfo]  # AI personas only
     users: List[OccupantInfo] = []  # Users present in the building (intent §D-3)
     items: List[ItemInfo]
@@ -251,14 +254,19 @@ def get_building_details(building_id: Optional[str] = None, manager = Depends(ge
 
     # Get Building image path from database
     building_image_path = None
+    background_3d_url = None
     try:
         from database.session import SessionLocal
         from database.models import Building as BuildingModel
+        from saiverse.building_background_3d import background_info
         session = SessionLocal()
         try:
             db_building = session.query(BuildingModel).filter(BuildingModel.BUILDINGID == building_id).first()
             if db_building and db_building.IMAGE_PATH:
                 building_image_path = db_building.IMAGE_PATH
+            if db_building and db_building.BACKGROUND_3D_ENABLED is not False:
+                background = background_info(building_id, db_building.BACKGROUND_3D_PATH)
+                background_3d_url = background["url"] if background else None
         finally:
             session.close()
     except Exception as e:
@@ -324,6 +332,7 @@ def get_building_details(building_id: Optional[str] = None, manager = Depends(ge
         "name": building.name,
         "description": building.description or "",
         "image_path": building_image_path,
+        "background_3d_url": background_3d_url,
         "occupants": occupants_list,
         "users": users_list,
         "items": items_list,
