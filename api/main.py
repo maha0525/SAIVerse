@@ -28,8 +28,9 @@ from api.routes import observer, feeds
 api_router.include_router(observer.router, prefix="/observer", tags=["observer"])
 api_router.include_router(feeds.router, prefix="/feeds", tags=["feeds"])
 
-from api.routes import voice_call
+from api.routes import voice_call, room_view_live
 api_router.include_router(voice_call.router, prefix="/voice", tags=["voice-call"])
+api_router.include_router(room_view_live.router, prefix="/room-view", tags=["room-view-live"])
 
 from api.routes import addon, addon_actions, addon_catalog, addon_events, codex_auth, oauth
 # addon_events(/events など固定パス)を addon(/{addon_name} キャッチオール)より

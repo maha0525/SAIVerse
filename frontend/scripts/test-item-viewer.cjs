@@ -167,6 +167,7 @@ function createHarness(component, props = {}, relativePath = path.relative) {
             };
             // Global setting for the automatic room view switch: off (the default).
             if (name === '@/lib/useRoomViewAutoSwitchSetting') return { useRoomViewAutoSwitchSetting: () => false };
+            if (name === '@/lib/useRoomViewLiveMirror') return { useRoomViewLiveMirror: () => ({ hasViewers: false }) };
             if (name === '@/lib/clientActions/playAudio') return {
                 subscribeAudioPlayback: () => () => {}, getPlayingAudioMessageId: () => null, getPlayingAudioMessageIdServerSnapshot: () => null,
             };

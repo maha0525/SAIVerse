@@ -66,9 +66,11 @@ interface RightSidebarProps {
      * 持つのは、 建物を見て回っても通話が切れないようにするため (この
      * サイドバーは building が変わると開いているものを全部閉じる)。 */
     onStartVoiceCall?: (personaId: string, personaName: string, buildingId: string) => void;
+    /** ルームビューで表示中のペルソナ ID が変わったときに親へ伝える。 */
+    onRoomViewShownPersonaChange?: (personaId: string | undefined) => void;
 }
 
-export default function RightSidebar({ isOpen, onClose, currentBuildingId, details, refetchDetails, showRoomView, speakerId, speakingId, voicedId, onPersonaChanged, onStartVoiceCall }: RightSidebarProps) {
+export default function RightSidebar({ isOpen, onClose, currentBuildingId, details, refetchDetails, showRoomView, speakerId, speakingId, voicedId, onPersonaChanged, onStartVoiceCall, onRoomViewShownPersonaChange }: RightSidebarProps) {
     useLocale();
     // details は page.tsx の useBuildingDetails が「閲覧中の部屋の応答」だけを渡す
     // (前の部屋の応答が残って描かれる事故の守りは、フックの側にある)。
@@ -333,7 +335,7 @@ export default function RightSidebar({ isOpen, onClose, currentBuildingId, detai
                             <div className={styles.section}>
                                 <h3 data-i18n="components.RightSidebar.roomViewHeading" className={styles.heading}>
                                     <ImageIcon size={16} />{uiText("components.RightSidebar.roomViewHeading")}</h3>
-                                <RoomView details={details} speakerId={speakerId} speakingId={speakingId} voicedId={voicedId} placement="sidebar" />
+                                <RoomView details={details} speakerId={speakerId} speakingId={speakingId} voicedId={voicedId} placement="sidebar" onShownPersonaChange={onRoomViewShownPersonaChange} />
                             </div>
                         )}
 
