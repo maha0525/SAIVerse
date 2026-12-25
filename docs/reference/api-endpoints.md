@@ -5,7 +5,7 @@
 
 API 全エンドポイントの一覧（自動生成）。すべて `/api` 配下にマウントされる。メソッド WS は WebSocket。
 
-**エンドポイント数**: 415（tag グループ: 28）
+**エンドポイント数**: 417（tag グループ: 28）
 
 ## addon
 
@@ -350,9 +350,11 @@ API 全エンドポイントの一覧（自動生成）。すべて `/api` 配�
 | POST | `/api/people/{persona_id}/memopedia/pages` | Create a new Memopedia page. |
 | POST | `/api/people/{persona_id}/memopedia/pages/move` | Move multiple pages to a trunk (or any parent page). |
 | GET | `/api/people/{persona_id}/memopedia/pages/{page_id}` | Get a Memopedia page content as Markdown, plus fragments. |
-| PUT | `/api/people/{persona_id}/memopedia/pages/{page_id}` | Update a Memopedia page (title, summary, content, keywords). |
+| PUT | `/api/people/{persona_id}/memopedia/pages/{page_id}` | Update a Memopedia page (title, summary, content, keywords) and optionally its fragments. |
 | DELETE | `/api/people/{persona_id}/memopedia/pages/{page_id}` | Delete a Memopedia page (soft delete). |
 | POST | `/api/people/{persona_id}/memopedia/pages/{page_id}/desk` | 机に開く / 棚に戻す (open=true: 机に開く、open=false: 棚に戻す)。 |
+| PUT | `/api/people/{persona_id}/memopedia/pages/{page_id}/fragments/{fragment_id}` | Update a single Memopedia fragment and notify the persona via perception buffer. |
+| DELETE | `/api/people/{persona_id}/memopedia/pages/{page_id}/fragments/{fragment_id}` | Delete a single Memopedia fragment and notify the persona via perception buffer. |
 | GET | `/api/people/{persona_id}/memopedia/pages/{page_id}/history` | Get the edit history for a Memopedia page. |
 | PUT | `/api/people/{persona_id}/memopedia/pages/{page_id}/important` | Set or unset the important flag for a page. |
 | POST | `/api/people/{persona_id}/memopedia/pages/{page_id}/rollback/{edit_id}` | Rollback a page to the state before a specific edit. |

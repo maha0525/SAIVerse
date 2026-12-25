@@ -1591,6 +1591,7 @@ def reduce_perceptions(items: List[PerceptionItem]) -> List[PerceptionItem]:
 # 例: persona_recall は「過去の会話の想起」本文そのものなので見出し不要)。
 _KIND_HEADERS = {
     "core_memory_correction": "[コア記憶の更新通知]",
+    "memopedia_correction": "[Memopediaの更新通知]",
     "world_state": "[システム通知]",       # 世界状態の差分 (入退室・アイテム・スペル 等)
     "feed": "[フィード]",                  # フィード施設の新着記事 (rss_feed_intake.md)
     "persona_recall": "",                     # 入室時の過去会話想起 (本文が自己完結)

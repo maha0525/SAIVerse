@@ -50,8 +50,11 @@ from sai_memory.memopedia.storage import (
     set_important_flag,
     # Fragment operations
     create_fragment as storage_create_fragment,
+    delete_fragment as storage_delete_fragment,
     fragment_exists,
+    get_fragment as storage_get_fragment,
     get_fragments_for_entity,
+    update_fragment as storage_update_fragment,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -107,6 +110,25 @@ class EntityApplyResult:
     fragments_created: int = 0
     #: 同じ出所・同じ文が既にあったので作らなかった数 (再試行の二度目)
     fragments_deduped: int = 0
+
+
+@dataclass(frozen=True)
+class FragmentUpdateResult:
+    """Result of updating a single Memopedia fragment."""
+
+    before: MemopediaFragment
+    after: MemopediaFragment
+    changed: bool
+
+
+@dataclass(frozen=True)
+class PageAndFragmentEditResult:
+    """Result of an atomic page + fragment edit operation."""
+
+    page: MemopediaPage
+    page_changed: bool
+    fragment_updates: List[FragmentUpdateResult]
+    fragment_deletes: List[MemopediaFragment]
 
 
 class Memopedia:
@@ -1430,6 +1452,248 @@ class Memopedia:
             return get_fragments_for_entity(
                 self.conn, entity_id,
                 vividness_filter=vividness_filter,
+            )
+
+    def get_fragment(self, fragment_id: str) -> Optional["MemopediaFragment"]:
+        """Get a single fragment by ID."""
+        with self._lock:
+            return storage_get_fragment(self.conn, fragment_id)
+
+    @staticmethod
+    def _ensure_editable_fragment_page(
+        conn: sqlite3.Connection,
+        page_id: str,
+        operation: str,
+    ) -> Optional[MemopediaPage]:
+        """Validate that the parent page exists, is not deleted, and allows fragment edits."""
+        if page_id.startswith("root_"):
+            raise ValueError(f"Cannot modify fragments on root page: {page_id}")
+        row = conn.execute(
+            "SELECT COALESCE(is_deleted, 0) FROM memopedia_pages WHERE id = ?",
+            (page_id,),
+        ).fetchone()
+        if row is None or bool(row[0]):
+            return None
+        page = get_page(conn, page_id)
+        if page is None:
+            return None
+        if page.category == "chronicle":
+            raise ChronicleProtectedError(page_id, operation)
+        return page
+
+    def _update_fragment_in_tx(
+        self,
+        conn: sqlite3.Connection,
+        fragment_id: str,
+        *,
+        content: str,
+        source_date: Optional[str] = None,
+        update_source_date: bool = False,
+        expected_page_id: Optional[str] = None,
+    ) -> Optional[FragmentUpdateResult]:
+        new_content = (content or "").strip()
+        if not new_content:
+            raise ValueError("Fragment content cannot be empty")
+
+        old = storage_get_fragment(conn, fragment_id)
+        if old is None:
+            return None
+        if expected_page_id is not None and old.entity_id != expected_page_id:
+            return None
+
+        page = self._ensure_editable_fragment_page(conn, old.entity_id, "fragment update")
+        if page is None:
+            return None
+
+        normalized_date: Optional[str] = old.source_date
+        if update_source_date:
+            normalized_date = (source_date or "").strip() or None
+
+        if new_content == old.content and normalized_date == old.source_date:
+            return FragmentUpdateResult(before=old, after=old, changed=False)
+
+        updated = storage_update_fragment(
+            conn,
+            fragment_id,
+            content=new_content,
+            source_date=normalized_date,
+            update_source_date=update_source_date,
+            commit=False,
+        )
+        if updated is None:
+            return None
+        self._touch_page_in_tx(conn, old.entity_id)
+        return FragmentUpdateResult(before=old, after=updated, changed=True)
+
+    def update_fragment(
+        self,
+        fragment_id: str,
+        *,
+        content: str,
+        source_date: Optional[str] = None,
+        update_source_date: bool = False,
+        expected_page_id: Optional[str] = None,
+    ) -> Optional[FragmentUpdateResult]:
+        """Update a single fragment atomically (clears stale embedding in same tx)."""
+        with self._atomic() as conn:
+            return self._update_fragment_in_tx(
+                conn,
+                fragment_id,
+                content=content,
+                source_date=source_date,
+                update_source_date=update_source_date,
+                expected_page_id=expected_page_id,
+            )
+
+    def _delete_fragment_in_tx(
+        self,
+        conn: sqlite3.Connection,
+        fragment_id: str,
+        *,
+        expected_page_id: Optional[str] = None,
+    ) -> Optional[MemopediaFragment]:
+        old = storage_get_fragment(conn, fragment_id)
+        if old is None:
+            return None
+        if expected_page_id is not None and old.entity_id != expected_page_id:
+            return None
+
+        page = self._ensure_editable_fragment_page(conn, old.entity_id, "fragment delete")
+        if page is None:
+            return None
+
+        deleted = storage_delete_fragment(conn, fragment_id, commit=False)
+        if deleted is None:
+            return None
+        self._touch_page_in_tx(conn, old.entity_id)
+        return deleted
+
+    def delete_fragment(
+        self,
+        fragment_id: str,
+        *,
+        expected_page_id: Optional[str] = None,
+    ) -> Optional[MemopediaFragment]:
+        """Delete a single fragment and its embedding atomically."""
+        with self._atomic() as conn:
+            return self._delete_fragment_in_tx(
+                conn,
+                fragment_id,
+                expected_page_id=expected_page_id,
+            )
+
+    def apply_page_and_fragment_edits(
+        self,
+        page_id: str,
+        *,
+        title: Optional[str] = None,
+        summary: Optional[str] = None,
+        content: Optional[str] = None,
+        keywords: Optional[List[str]] = None,
+        is_trunk: Optional[bool] = None,
+        fragment_updates: Sequence[tuple[str, str, Optional[str], bool]] = (),
+        fragment_deletes: Sequence[str] = (),
+        edit_source: Optional[str] = None,
+    ) -> Optional[PageAndFragmentEditResult]:
+        """Apply page metadata/content edits and fragment edits/deletes in one atomic transaction.
+
+        If any fragment edit or delete fails validation (empty content, conflicting
+        update+delete on the same ID, missing fragment, wrong parent page), the entire
+        transaction is rolled back so no partial update is committed.
+
+        Page fields are only written when they actually differ from the current row,
+        so fragment-only saves do not spuriously bump ``updated_at`` or emit duplicate
+        index diff notifications.
+        """
+        if page_id.startswith("root_"):
+            raise ValueError(f"Cannot edit root page: {page_id}")
+
+        update_ids = [u[0] for u in fragment_updates]
+        delete_ids = list(dict.fromkeys(fragment_deletes))
+        if len(update_ids) != len(set(update_ids)):
+            raise ValueError("Duplicate fragment ID in fragment_updates")
+        overlap = set(update_ids) & set(delete_ids)
+        if overlap:
+            raise ValueError(
+                f"Fragment cannot be both updated and deleted: {', '.join(sorted(overlap))}"
+            )
+
+        with self._atomic() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(is_deleted, 0) FROM memopedia_pages WHERE id = ?",
+                (page_id,),
+            ).fetchone()
+            if row is None or bool(row[0]):
+                return None
+            page = get_page(conn, page_id)
+            if page is None:
+                return None
+
+            if is_trunk and page.category == "chronicle":
+                raise ChronicleProtectedError(page_id, "trunk promotion")
+            if (fragment_updates or delete_ids) and page.category == "chronicle":
+                raise ChronicleProtectedError(page_id, "fragment modification")
+
+            page_fields_changed = (
+                (title is not None and title != page.title)
+                or (summary is not None and summary != page.summary)
+                or (content is not None and content != page.content)
+                or (keywords is not None and keywords != page.keywords)
+            )
+            trunk_changed = is_trunk is not None and bool(is_trunk) != bool(page.is_trunk)
+
+            updated_page = page
+            if page_fields_changed:
+                updated_page = self._update_page_in_tx(
+                    conn,
+                    page_id,
+                    title=title,
+                    summary=summary,
+                    content=content,
+                    keywords=keywords,
+                    edit_source=edit_source,
+                ) or page
+
+            if trunk_changed:
+                now = int(time.time())
+                conn.execute(
+                    "UPDATE memopedia_pages SET is_trunk = ?, updated_at = ? WHERE id = ?",
+                    (int(bool(is_trunk)), now, page_id),
+                )
+                updated_page = get_page(conn, page_id) or updated_page
+
+            applied_updates: List[FragmentUpdateResult] = []
+            for fid, f_content, f_date, f_update_date in fragment_updates:
+                res = self._update_fragment_in_tx(
+                    conn,
+                    fid,
+                    content=f_content,
+                    source_date=f_date,
+                    update_source_date=f_update_date,
+                    expected_page_id=page_id,
+                )
+                if res is None:
+                    raise LookupError(f"Fragment not found on page {page_id}: {fid}")
+                if res.changed:
+                    applied_updates.append(res)
+
+            applied_deletes: List[MemopediaFragment] = []
+            for fid in delete_ids:
+                deleted = self._delete_fragment_in_tx(
+                    conn,
+                    fid,
+                    expected_page_id=page_id,
+                )
+                if deleted is None:
+                    raise LookupError(f"Fragment not found on page {page_id}: {fid}")
+                applied_deletes.append(deleted)
+
+            final_page = get_page(conn, page_id) or updated_page
+            return PageAndFragmentEditResult(
+                page=final_page,
+                page_changed=page_fields_changed or trunk_changed,
+                fragment_updates=applied_updates,
+                fragment_deletes=applied_deletes,
             )
 
     def render_page_body(self, page_id: str) -> str:

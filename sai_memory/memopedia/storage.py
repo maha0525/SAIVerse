@@ -1523,6 +1523,97 @@ def fragment_exists(
     return row is not None
 
 
+def get_fragment(
+    conn: sqlite3.Connection,
+    fragment_id: str,
+) -> Optional[MemopediaFragment]:
+    """Get a single fragment by ID."""
+    row = conn.execute(
+        "SELECT id, content, entity_id, chronicle_entry_id, vividness, source_date, created_at "
+        "FROM memopedia_fragments WHERE id = ?",
+        (fragment_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    return MemopediaFragment(
+        id=row[0],
+        content=row[1],
+        entity_id=row[2],
+        chronicle_entry_id=row[3],
+        vividness=row[4],
+        source_date=row[5],
+        created_at=row[6],
+    )
+
+
+def update_fragment(
+    conn: sqlite3.Connection,
+    fragment_id: str,
+    *,
+    content: str,
+    source_date: Optional[str] = None,
+    update_source_date: bool = False,
+    commit: bool = True,
+) -> Optional[MemopediaFragment]:
+    """Update a fragment's content (and optionally source_date) and clear its stale embedding.
+
+    Clearing ``memopedia_fragment_embeddings`` in the same transaction guarantees
+    that the old, incorrect content is never recalled after an edit even if
+    re-embedding has not run yet.
+    """
+    existing = get_fragment(conn, fragment_id)
+    if existing is None:
+        return None
+
+    new_source_date = source_date if update_source_date else existing.source_date
+    conn.execute(
+        "UPDATE memopedia_fragments SET content = ?, source_date = ? WHERE id = ?",
+        (content, new_source_date, fragment_id),
+    )
+    conn.execute(
+        "DELETE FROM memopedia_fragment_embeddings WHERE fragment_id = ?",
+        (fragment_id,),
+    )
+    if commit:
+        conn.commit()
+    return MemopediaFragment(
+        id=existing.id,
+        content=content,
+        entity_id=existing.entity_id,
+        chronicle_entry_id=existing.chronicle_entry_id,
+        vividness=existing.vividness,
+        source_date=new_source_date,
+        created_at=existing.created_at,
+    )
+
+
+def delete_fragment(
+    conn: sqlite3.Connection,
+    fragment_id: str,
+    *,
+    commit: bool = True,
+) -> Optional[MemopediaFragment]:
+    """Delete a fragment and its embedding in a single transaction.
+
+    Returns the deleted fragment (prior state) if it existed, else None.
+    """
+    existing = get_fragment(conn, fragment_id)
+    if existing is None:
+        return None
+
+    conn.execute(
+        "DELETE FROM memopedia_fragment_embeddings WHERE fragment_id = ?",
+        (fragment_id,),
+    )
+    conn.execute(
+        "DELETE FROM memopedia_fragments WHERE id = ?",
+        (fragment_id,),
+    )
+    if commit:
+        conn.commit()
+    return existing
+
+
 def get_fragments_for_entity(
     conn: sqlite3.Connection,
     entity_id: str,

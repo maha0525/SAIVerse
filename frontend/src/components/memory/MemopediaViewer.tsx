@@ -9,7 +9,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import SaiverseLink from '../SaiverseLink';
 import SaiverseMarkdownImage from '../SaiverseMarkdownImage';
-import { Book, ChevronRight, ChevronDown, ChevronLeft, History, Clock, GitCommit, Tag, Edit2, Trash2, Save, X, Plus, FolderTree, Sparkles, Star } from 'lucide-react';
+import { Book, ChevronRight, ChevronDown, ChevronLeft, History, Clock, GitCommit, Tag, Edit2, Trash2, Save, X, Plus, FolderTree, Sparkles, Star, RotateCcw } from 'lucide-react';
 import styles from './MemopediaViewer.module.css';
 
 interface MemopediaPage {
@@ -124,8 +124,30 @@ export default function MemopediaViewer({ personaId }: MemopediaViewerProps) {
     const [editSummary, setEditSummary] = useState("");
     const [editContent, setEditContent] = useState("");
     const [editKeywords, setEditKeywords] = useState("");
+    const [editInitialPage, setEditInitialPage] = useState<{
+        title: string;
+        summary: string;
+        content: string;
+        keywords: string;
+    } | null>(null);
+    const [editFragments, setEditFragments] = useState<Record<string, string>>({});
+    const [deletedFragmentIds, setDeletedFragmentIds] = useState<Set<string>>(new Set());
     // P4-c: editVividness は廃止。
     const [isSaving, setIsSaving] = useState(false);
+
+    // Inline fragment edit/delete state (view mode)
+    const [inlineEditFragId, setInlineEditFragId] = useState<string | null>(null);
+    const [inlineEditFragContent, setInlineEditFragContent] = useState("");
+    const [inlineDeleteFragId, setInlineDeleteFragId] = useState<string | null>(null);
+    const [busyFragmentId, setBusyFragmentId] = useState<string | null>(null);
+
+    // Async race guards: track active (personaId, selectedPageId) and latest loadPage sequence
+    const pageLoadSeqRef = useRef(0);
+    const activeTargetRef = useRef<{ personaId: string; pageId: string | null }>({
+        personaId,
+        pageId: selectedPageId,
+    });
+    activeTargetRef.current = { personaId, pageId: selectedPageId };
 
     // Delete confirmation state
     const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
@@ -137,7 +159,6 @@ export default function MemopediaViewer({ personaId }: MemopediaViewerProps) {
     const [createTitle, setCreateTitle] = useState("");
     const [createSummary, setCreateSummary] = useState("");
     const [createContent, setCreateContent] = useState("");
-    const [createKeywords, setCreateKeywords] = useState("");
     // P4-c: createVividness は廃止。
     const [createIsTrunk, setCreateIsTrunk] = useState(false);
     const [isCreating, setIsCreating] = useState(false);
@@ -173,15 +194,23 @@ export default function MemopediaViewer({ personaId }: MemopediaViewerProps) {
     }, [tree]);
 
     useEffect(() => {
+        pageLoadSeqRef.current += 1;
+        setPageContent("");
+        setPageFragments([]);
+        setShowHistory(false);
+        setSelectedHistoryEntry(null);
+        setIsEditing(false);
+        setEditInitialPage(null);
+        setEditFragments({});
+        setDeletedFragmentIds(new Set());
+        setInlineEditFragId(null);
+        setInlineEditFragContent("");
+        setInlineDeleteFragId(null);
+        setBusyFragmentId(null);
         if (selectedPageId) {
             loadPage(selectedPageId);
-            setShowHistory(false);
-            setSelectedHistoryEntry(null);
-            setIsEditing(false);
-        } else {
-            setPageContent("");
         }
-    }, [selectedPageId]);
+    }, [personaId, selectedPageId]);
 
     const loadTree = async () => {
         try {
@@ -206,20 +235,45 @@ export default function MemopediaViewer({ personaId }: MemopediaViewerProps) {
     };
 
     const loadPage = async (pageId: string) => {
+        const reqSeq = ++pageLoadSeqRef.current;
+        const targetPersonaId = personaId;
         setIsLoadingPage(true);
         try {
-            const res = await apiFetch(`/api/people/${personaId}/memopedia/pages/${pageId}`);
+            const res = await apiFetch(`/api/people/${targetPersonaId}/memopedia/pages/${pageId}`);
+            if (
+                reqSeq !== pageLoadSeqRef.current
+                || activeTargetRef.current.personaId !== targetPersonaId
+                || activeTargetRef.current.pageId !== pageId
+            ) {
+                return;
+            }
             if (res.ok) {
                 const data = await res.json();
+                if (
+                    reqSeq !== pageLoadSeqRef.current
+                    || activeTargetRef.current.personaId !== targetPersonaId
+                    || activeTargetRef.current.pageId !== pageId
+                ) {
+                    return;
+                }
                 setPageContent(data.content);
                 setPageFragments(data.fragments || []);
             }
         } catch (error) {
+            if (
+                reqSeq !== pageLoadSeqRef.current
+                || activeTargetRef.current.personaId !== targetPersonaId
+                || activeTargetRef.current.pageId !== pageId
+            ) {
+                return;
+            }
             console.error("Failed to load page content", error);
             setPageContent("*Failed to load content*");
             setPageFragments([]);
         } finally {
-            setIsLoadingPage(false);
+            if (reqSeq === pageLoadSeqRef.current) {
+                setIsLoadingPage(false);
+            }
         }
     };
 
@@ -249,7 +303,7 @@ export default function MemopediaViewer({ personaId }: MemopediaViewerProps) {
 
     // Edit mode handlers
     const startEditing = () => {
-        if (!selectedPageId || !tree) return;
+        if (!selectedPageId || !tree || isLoadingPage || busyFragmentId !== null) return;
         const allPages = Object.values(tree).flat() as MemopediaPage[];
         const findPage = (pages: MemopediaPage[]): MemopediaPage | null => {
             for (const p of pages) {
@@ -300,16 +354,135 @@ export default function MemopediaViewer({ personaId }: MemopediaViewerProps) {
         // Use trimEnd() to preserve leading whitespace (important for code blocks and indentation)
         content = lines.slice(contentStartIdx).join('\n').trimEnd();
 
+        const initialKeywords = page.keywords?.join(', ') || '';
         setEditTitle(title);
         setEditSummary(summary);
         setEditContent(content);
-        setEditKeywords(page.keywords?.join(', ') || '');
+        setEditKeywords(initialKeywords);
+        setEditInitialPage({ title, summary, content, keywords: initialKeywords });
+
+        const fragMap: Record<string, string> = {};
+        for (const f of pageFragments) {
+            fragMap[f.id] = f.content;
+        }
+        setEditFragments(fragMap);
+        setDeletedFragmentIds(new Set());
+        setInlineEditFragId(null);
+        setInlineDeleteFragId(null);
         setIsEditing(true);
         setShowHistory(false);
     };
 
     const cancelEditing = () => {
         setIsEditing(false);
+        setEditInitialPage(null);
+        setEditFragments({});
+        setDeletedFragmentIds(new Set());
+    };
+
+    const toggleEditFragmentDelete = (fragId: string) => {
+        setDeletedFragmentIds(prev => {
+            const next = new Set(prev);
+            if (next.has(fragId)) {
+                next.delete(fragId);
+            } else {
+                next.add(fragId);
+            }
+            return next;
+        });
+    };
+
+    const startInlineFragmentEdit = (frag: MemopediaFragment) => {
+        setInlineDeleteFragId(null);
+        setInlineEditFragId(frag.id);
+        setInlineEditFragContent(frag.content);
+    };
+
+    const cancelInlineFragmentEdit = () => {
+        setInlineEditFragId(null);
+        setInlineEditFragContent("");
+    };
+
+    const saveInlineFragmentEdit = async (fragId: string) => {
+        if (!selectedPageId || busyFragmentId !== null || isLoadingPage) return;
+        const targetPersonaId = personaId;
+        const targetPageId = selectedPageId;
+        const trimmed = inlineEditFragContent.trim();
+        if (!trimmed) {
+            alert(uiText("components.memory.MemopediaViewer.text103"));
+            return;
+        }
+        setBusyFragmentId(fragId);
+        try {
+            const res = await apiFetch(
+                `/api/people/${targetPersonaId}/memopedia/pages/${targetPageId}/fragments/${fragId}`,
+                {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ content: trimmed }),
+                }
+            );
+            const stillSameTarget =
+                activeTargetRef.current.personaId === targetPersonaId
+                && activeTargetRef.current.pageId === targetPageId;
+            if (res.ok) {
+                const data = await res.json();
+                if (stillSameTarget) {
+                    setPageFragments(prev =>
+                        prev.map(f => (f.id === fragId ? data.fragment : f))
+                    );
+                    setInlineEditFragId(prev => (prev === fragId ? null : prev));
+                    setInlineEditFragContent("");
+                }
+            } else {
+                const err = await res.json().catch(() => ({}));
+                alert(uiText("components.memory.MemopediaViewer.text111", { p1: err.detail || 'Unknown error' }));
+            }
+        } catch (error) {
+            console.error('Failed to update fragment', error);
+            alert(uiText("components.memory.MemopediaViewer.text112"));
+        } finally {
+            setBusyFragmentId(prev => (prev === fragId ? null : prev));
+        }
+    };
+
+    const confirmInlineFragmentDelete = async (fragId: string) => {
+        if (!selectedPageId || busyFragmentId !== null || isLoadingPage) return;
+        const targetPersonaId = personaId;
+        const targetPageId = selectedPageId;
+        setBusyFragmentId(fragId);
+        try {
+            const res = await apiFetch(
+                `/api/people/${targetPersonaId}/memopedia/pages/${targetPageId}/fragments/${fragId}`,
+                {
+                    method: 'DELETE',
+                }
+            );
+            const stillSameTarget =
+                activeTargetRef.current.personaId === targetPersonaId
+                && activeTargetRef.current.pageId === targetPageId;
+            if (res.ok) {
+                if (stillSameTarget) {
+                    setPageFragments(prev => prev.filter(f => f.id !== fragId));
+                    setInlineDeleteFragId(prev => (prev === fragId ? null : prev));
+                    setInlineEditFragId(prev => {
+                        if (prev === fragId) {
+                            setInlineEditFragContent("");
+                            return null;
+                        }
+                        return prev;
+                    });
+                }
+            } else {
+                const err = await res.json().catch(() => ({}));
+                alert(uiText("components.memory.MemopediaViewer.text113", { p1: err.detail || 'Unknown error' }));
+            }
+        } catch (error) {
+            console.error('Failed to delete fragment', error);
+            alert(uiText("components.memory.MemopediaViewer.text114"));
+        } finally {
+            setBusyFragmentId(prev => (prev === fragId ? null : prev));
+        }
     };
 
     // P4-c: handleVividnessChange は廃止。代わりに机の開閉を管理する。
@@ -337,31 +510,80 @@ export default function MemopediaViewer({ personaId }: MemopediaViewerProps) {
 
     const saveEdit = async () => {
         if (!selectedPageId) return;
+        const targetPersonaId = personaId;
+        const targetPageId = selectedPageId;
+
+        // Validate and collect fragment edits/deletes
+        const fragmentUpdates: { id: string; content: string }[] = [];
+        for (const frag of pageFragments) {
+            if (deletedFragmentIds.has(frag.id)) continue;
+            const draft = editFragments[frag.id] ?? frag.content;
+            const trimmed = draft.trim();
+            if (!trimmed) {
+                alert(uiText("components.memory.MemopediaViewer.text103"));
+                return;
+            }
+            if (trimmed !== frag.content) {
+                fragmentUpdates.push({ id: frag.id, content: trimmed });
+            }
+        }
+        const fragmentDeletes = Array.from(deletedFragmentIds);
+
+        const pageFieldsChanged = !editInitialPage
+            || editTitle !== editInitialPage.title
+            || editSummary !== editInitialPage.summary
+            || editContent !== editInitialPage.content
+            || editKeywords !== editInitialPage.keywords;
+
+        if (!pageFieldsChanged && fragmentUpdates.length === 0 && fragmentDeletes.length === 0) {
+            cancelEditing();
+            return;
+        }
+
         setIsSaving(true);
         try {
-            const keywords = editKeywords
-                .split(',')
-                .map(k => k.trim())
-                .filter(k => k.length > 0);
+            const payload: Record<string, unknown> = {};
+            if (pageFieldsChanged) {
+                const keywords = editKeywords
+                    .split(',')
+                    .map(k => k.trim())
+                    .filter(k => k.length > 0);
+                payload.title = editTitle;
+                payload.summary = editSummary;
+                payload.content = editContent;
+                payload.keywords = keywords;
+            }
+            if (fragmentUpdates.length > 0) {
+                payload.fragment_updates = fragmentUpdates;
+            }
+            if (fragmentDeletes.length > 0) {
+                payload.fragment_deletes = fragmentDeletes;
+            }
 
-            const res = await apiFetch(`/api/people/${personaId}/memopedia/pages/${selectedPageId}`, {
+            const res = await apiFetch(`/api/people/${targetPersonaId}/memopedia/pages/${targetPageId}`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    title: editTitle,
-                    summary: editSummary,
-                    content: editContent,
-                    keywords,
-                    // P4-c: vividness は廃止。送信しない。
-                }),
+                body: JSON.stringify(payload),
             });
 
             if (res.ok) {
-                setIsEditing(false);
-                await loadTree();
-                await loadPage(selectedPageId);
+                const stillSamePersona = activeTargetRef.current.personaId === targetPersonaId;
+                const stillSameTarget =
+                    stillSamePersona && activeTargetRef.current.pageId === targetPageId;
+                if (stillSameTarget) {
+                    cancelEditing();
+                }
+                if (stillSamePersona) {
+                    await loadTree();
+                }
+                if (
+                    activeTargetRef.current.personaId === targetPersonaId
+                    && activeTargetRef.current.pageId === targetPageId
+                ) {
+                    await loadPage(targetPageId);
+                }
             } else {
-                const err = await res.json();
+                const err = await res.json().catch(() => ({}));
                 alert(uiText("components.memory.MemopediaViewer.text010", { p1: err.detail || 'Unknown error' }));
             }
         } catch (error) {
@@ -402,7 +624,6 @@ export default function MemopediaViewer({ personaId }: MemopediaViewerProps) {
         setCreateTitle("");
         setCreateSummary("");
         setCreateContent("");
-        setCreateKeywords("");
         // P4-c: createVividness は廃止。
         setCreateIsTrunk(false);
         setShowCreateModal(true);
@@ -416,11 +637,6 @@ export default function MemopediaViewer({ personaId }: MemopediaViewerProps) {
         }
         setIsCreating(true);
         try {
-            const keywords = createKeywords
-                .split(',')
-                .map(k => k.trim())
-                .filter(k => k.length > 0);
-
             const res = await apiFetch(`/api/people/${personaId}/memopedia/pages`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -429,7 +645,6 @@ export default function MemopediaViewer({ personaId }: MemopediaViewerProps) {
                     title: createTitle,
                     summary: createSummary,
                     content: createContent,
-                    keywords,
                     // P4-c: vividness は廃止。送信しない。
                     is_trunk: createIsTrunk,
                 }),
@@ -862,6 +1077,7 @@ export default function MemopediaViewer({ personaId }: MemopediaViewerProps) {
                                     <button data-i18n="components.memory.MemopediaViewer.text036"
                                         className={styles.editButton}
                                         onClick={startEditing}
+                                        disabled={isLoadingPage || busyFragmentId !== null}
                                         title={uiText("components.memory.MemopediaViewer.text036")}
                                     >
                                         <Edit2 size={16} />
@@ -870,6 +1086,7 @@ export default function MemopediaViewer({ personaId }: MemopediaViewerProps) {
                                     <button data-i18n="components.memory.MemopediaViewer.text038"
                                         className={`${styles.historyButton} ${showHistory ? styles.active : ''}`}
                                         onClick={() => showHistory ? setShowHistory(false) : handleShowHistory()}
+                                        disabled={isLoadingPage || busyFragmentId !== null}
                                         title={uiText("components.memory.MemopediaViewer.text038")}
                                     >
                                         <History size={16} />
@@ -878,6 +1095,7 @@ export default function MemopediaViewer({ personaId }: MemopediaViewerProps) {
                                     <button data-i18n="components.memory.MemopediaViewer.text040"
                                         className={styles.deleteButton}
                                         onClick={() => setShowDeleteConfirm(true)}
+                                        disabled={isLoadingPage || busyFragmentId !== null}
                                         title={uiText("components.memory.MemopediaViewer.text040")}
                                     >
                                         <Trash2 size={16} />
@@ -990,16 +1208,18 @@ export default function MemopediaViewer({ personaId }: MemopediaViewerProps) {
                                 className={styles.formInput}
                             />
                         </div>
-                        <div className={styles.formGroup}>
-                            <label data-i18n="components.memory.MemopediaViewer.text053">{uiText("components.memory.MemopediaViewer.text053")}</label>
-                            <input data-i18n="components.memory.MemopediaViewer.text054"
-                                type="text"
-                                value={editKeywords}
-                                onChange={e => setEditKeywords(e.target.value)}
-                                className={styles.formInput}
-                                placeholder={uiText("components.memory.MemopediaViewer.text054")}
-                            />
-                        </div>
+                        {Boolean(editInitialPage?.keywords.trim()) && (
+                            <div className={styles.formGroup}>
+                                <label data-i18n="components.memory.MemopediaViewer.text053">{uiText("components.memory.MemopediaViewer.text053")}</label>
+                                <input data-i18n="components.memory.MemopediaViewer.text054"
+                                    type="text"
+                                    value={editKeywords}
+                                    onChange={e => setEditKeywords(e.target.value)}
+                                    className={styles.formInput}
+                                    placeholder={uiText("components.memory.MemopediaViewer.text054")}
+                                />
+                            </div>
+                        )}
                         {/* P4-c: 鮮明度 select 廃止 */}
                         <div className={styles.formGroup}>
                             <label data-i18n="components.memory.MemopediaViewer.text055">{uiText("components.memory.MemopediaViewer.text055")}</label>
@@ -1007,9 +1227,104 @@ export default function MemopediaViewer({ personaId }: MemopediaViewerProps) {
                                 value={editContent}
                                 onChange={e => setEditContent(e.target.value)}
                                 className={styles.formTextarea}
-                                rows={15}
+                                rows={10}
                             />
                         </div>
+                        {pageFragments.length > 0 && (() => {
+                            const grouped: Record<string, MemopediaFragment[]> = {};
+                            for (const f of pageFragments) {
+                                const key = f.source_date || "unknown";
+                                if (!grouped[key]) grouped[key] = [];
+                                grouped[key].push(f);
+                            }
+                            const editedCount = pageFragments.filter(f =>
+                                !deletedFragmentIds.has(f.id) &&
+                                (editFragments[f.id] ?? f.content).trim() !== f.content
+                            ).length;
+                            const deletedCount = deletedFragmentIds.size;
+                            return (
+                                <div className={styles.fragmentsEditSection}>
+                                    <div className={styles.fragmentsEditHeader}>
+                                        <span className={styles.fragmentsEditLabel}>
+                                            {uiText("components.memory.MemopediaViewer.label003")}
+                                            {deletedCount > 0
+                                                ? `${pageFragments.length} → ${pageFragments.length - deletedCount}`
+                                                : pageFragments.length})
+                                        </span>
+                                        <div className={styles.fragmentsEditBadges}>
+                                            {editedCount > 0 && (
+                                                <span data-i18n="components.memory.MemopediaViewer.text109" className={styles.fragmentEditedBadge}>
+                                                    {uiText("components.memory.MemopediaViewer.text109", { p1: editedCount })}
+                                                </span>
+                                            )}
+                                            {deletedCount > 0 && (
+                                                <span data-i18n="components.memory.MemopediaViewer.text110" className={styles.fragmentDeletedBadge}>
+                                                    {uiText("components.memory.MemopediaViewer.text110", { p1: deletedCount })}
+                                                </span>
+                                            )}
+                                        </div>
+                                    </div>
+                                    <p data-i18n="components.memory.MemopediaViewer.text116" className={styles.fragmentsNoticeHint}>
+                                        {uiText("components.memory.MemopediaViewer.text116")}
+                                    </p>
+                                    {Object.entries(grouped).map(([date, frags]) => (
+                                        <div key={date} className={styles.fragmentDateGroup}>
+                                            <div className={styles.fragmentDate}>{date}</div>
+                                            <div className={styles.fragmentEditList}>
+                                                {frags.map(f => {
+                                                    const isMarkedDeleted = deletedFragmentIds.has(f.id);
+                                                    const draftValue = editFragments[f.id] ?? f.content;
+                                                    const isModified = !isMarkedDeleted && draftValue.trim() !== f.content;
+                                                    return (
+                                                        <div
+                                                            key={f.id}
+                                                            className={`${styles.fragmentEditRow} ${isMarkedDeleted ? styles.fragmentEditRowDeleted : ''} ${isModified ? styles.fragmentEditRowModified : ''}`}
+                                                        >
+                                                            <div className={styles.fragmentEditInputWrap}>
+                                                                <textarea
+                                                                    value={draftValue}
+                                                                    onChange={e =>
+                                                                        setEditFragments(prev => ({
+                                                                            ...prev,
+                                                                            [f.id]: e.target.value,
+                                                                        }))
+                                                                    }
+                                                                    className={styles.fragmentEditTextarea}
+                                                                    rows={2}
+                                                                    disabled={isMarkedDeleted || isSaving}
+                                                                />
+                                                                {isMarkedDeleted && (
+                                                                    <span data-i18n="components.memory.MemopediaViewer.text107" className={styles.fragmentRowStatusDeleted}>
+                                                                        {uiText("components.memory.MemopediaViewer.text107")}
+                                                                    </span>
+                                                                )}
+                                                                {isModified && (
+                                                                    <span data-i18n="components.memory.MemopediaViewer.text108" className={styles.fragmentRowStatusEdited}>
+                                                                        {uiText("components.memory.MemopediaViewer.text108")}
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                            <button
+                                                                type="button"
+                                                                data-i18n="components.memory.MemopediaViewer.text105 components.memory.MemopediaViewer.text106"
+                                                                className={isMarkedDeleted ? styles.fragmentUndoBtn : styles.fragmentDeleteBtn}
+                                                                onClick={() => toggleEditFragmentDelete(f.id)}
+                                                                disabled={isSaving}
+                                                                title={isMarkedDeleted
+                                                                    ? uiText("components.memory.MemopediaViewer.text106")
+                                                                    : uiText("components.memory.MemopediaViewer.text105")}
+                                                            >
+                                                                {isMarkedDeleted ? <RotateCcw size={14} /> : <Trash2 size={14} />}
+                                                            </button>
+                                                        </div>
+                                                    );
+                                                })}
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            );
+                        })()}
                         <div className={styles.formActions}>
                             <button data-i18n="components.memory.MemopediaViewer.text056"
                                 className={styles.cancelButton}
@@ -1100,6 +1415,7 @@ export default function MemopediaViewer({ personaId }: MemopediaViewerProps) {
                                     <div className={styles.fragmentsSection}>
                                         <h3 className={styles.fragmentsTitle}>{uiText("components.memory.MemopediaViewer.label003")}{pageFragments.length})</h3>
                                         {(() => {
+                                            const canModifyFragments = Boolean(selectedPageId && !selectedPageId.startsWith('root_'));
                                             const grouped: Record<string, MemopediaFragment[]> = {};
                                             for (const f of pageFragments) {
                                                 const key = f.source_date || "unknown";
@@ -1110,11 +1426,105 @@ export default function MemopediaViewer({ personaId }: MemopediaViewerProps) {
                                                 <div key={date} className={styles.fragmentDateGroup}>
                                                     <div className={styles.fragmentDate}>{date}</div>
                                                     <ul className={styles.fragmentList}>
-                                                        {frags.map(f => (
-                                                            <li key={f.id} className={styles.fragmentItem}>
-                                                                {f.content}
-                                                            </li>
-                                                        ))}
+                                                        {frags.map(f => {
+                                                            const isRowEditing = inlineEditFragId === f.id;
+                                                            const isRowConfirmDelete = inlineDeleteFragId === f.id;
+                                                            const isBusy = busyFragmentId === f.id;
+                                                            const isAnyBusy = busyFragmentId !== null || isLoadingPage;
+                                                            return (
+                                                                <li key={f.id} className={styles.fragmentItem}>
+                                                                    {isRowEditing ? (
+                                                                        <div className={styles.fragmentInlineEditor}>
+                                                                            <textarea
+                                                                                value={inlineEditFragContent}
+                                                                                onChange={e => setInlineEditFragContent(e.target.value)}
+                                                                                className={styles.fragmentEditTextarea}
+                                                                                rows={2}
+                                                                                disabled={isBusy}
+                                                                            />
+                                                                            <div className={styles.fragmentInlineActions}>
+                                                                                <button
+                                                                                    type="button"
+                                                                                    data-i18n="components.memory.MemopediaViewer.text056"
+                                                                                    className={styles.fragmentInlineCancelBtn}
+                                                                                    onClick={cancelInlineFragmentEdit}
+                                                                                    disabled={isBusy}
+                                                                                >
+                                                                                    <X size={13} />{uiText("components.memory.MemopediaViewer.text056")}
+                                                                                </button>
+                                                                                <button
+                                                                                    type="button"
+                                                                                    data-i18n="components.memory.MemopediaViewer.text057 components.memory.MemopediaViewer.text058"
+                                                                                    className={styles.fragmentInlineSaveBtn}
+                                                                                    onClick={() => saveInlineFragmentEdit(f.id)}
+                                                                                    disabled={isBusy}
+                                                                                >
+                                                                                    <Save size={13} />
+                                                                                    {isBusy ? uiText("components.memory.MemopediaViewer.text057") : uiText("components.memory.MemopediaViewer.text058")}
+                                                                                </button>
+                                                                            </div>
+                                                                        </div>
+                                                                    ) : (
+                                                                        <div className={styles.fragmentItemRow}>
+                                                                            <span className={styles.fragmentItemText}>{f.content}</span>
+                                                                            {canModifyFragments && (
+                                                                                isRowConfirmDelete ? (
+                                                                                    <span className={styles.fragmentInlineConfirm}>
+                                                                                        <span data-i18n="components.memory.MemopediaViewer.text115" className={styles.fragmentConfirmText}>
+                                                                                            {uiText("components.memory.MemopediaViewer.text115")}
+                                                                                        </span>
+                                                                                        <button
+                                                                                            type="button"
+                                                                                            data-i18n="components.memory.MemopediaViewer.text072"
+                                                                                            className={styles.fragmentInlineCancelBtn}
+                                                                                            onClick={() => setInlineDeleteFragId(null)}
+                                                                                            disabled={isBusy}
+                                                                                        >
+                                                                                            {uiText("components.memory.MemopediaViewer.text072")}
+                                                                                        </button>
+                                                                                        <button
+                                                                                            type="button"
+                                                                                            data-i18n="components.memory.MemopediaViewer.text073 components.memory.MemopediaViewer.text074"
+                                                                                            className={styles.fragmentInlineDeleteConfirmBtn}
+                                                                                            onClick={() => confirmInlineFragmentDelete(f.id)}
+                                                                                            disabled={isBusy}
+                                                                                        >
+                                                                                            {isBusy ? uiText("components.memory.MemopediaViewer.text073") : uiText("components.memory.MemopediaViewer.text074")}
+                                                                                        </button>
+                                                                                    </span>
+                                                                                ) : (
+                                                                                    <span className={styles.fragmentRowButtons}>
+                                                                                        <button
+                                                                                            type="button"
+                                                                                            data-i18n="components.memory.MemopediaViewer.text104"
+                                                                                            className={styles.fragmentIconBtn}
+                                                                                            onClick={() => startInlineFragmentEdit(f)}
+                                                                                            disabled={isAnyBusy}
+                                                                                            title={uiText("components.memory.MemopediaViewer.text104")}
+                                                                                        >
+                                                                                            <Edit2 size={13} />
+                                                                                        </button>
+                                                                                        <button
+                                                                                            type="button"
+                                                                                            data-i18n="components.memory.MemopediaViewer.text105"
+                                                                                            className={`${styles.fragmentIconBtn} ${styles.fragmentIconDeleteBtn}`}
+                                                                                            onClick={() => {
+                                                                                                setInlineEditFragId(null);
+                                                                                                setInlineDeleteFragId(f.id);
+                                                                                            }}
+                                                                                            disabled={isAnyBusy}
+                                                                                            title={uiText("components.memory.MemopediaViewer.text105")}
+                                                                                        >
+                                                                                            <Trash2 size={13} />
+                                                                                        </button>
+                                                                                    </span>
+                                                                                )
+                                                                            )}
+                                                                        </div>
+                                                                    )}
+                                                                </li>
+                                                            );
+                                                        })}
                                                     </ul>
                                                 </div>
                                             ));
@@ -1180,16 +1590,6 @@ export default function MemopediaViewer({ personaId }: MemopediaViewerProps) {
                                     onChange={e => setCreateSummary(e.target.value)}
                                     className={styles.formInput}
                                     placeholder={uiText("components.memory.MemopediaViewer.text079")}
-                                />
-                            </div>
-                            <div className={styles.formGroup}>
-                                <label data-i18n="components.memory.MemopediaViewer.text080">{uiText("components.memory.MemopediaViewer.text080")}</label>
-                                <input data-i18n="components.memory.MemopediaViewer.text081"
-                                    type="text"
-                                    value={createKeywords}
-                                    onChange={e => setCreateKeywords(e.target.value)}
-                                    className={styles.formInput}
-                                    placeholder={uiText("components.memory.MemopediaViewer.text081")}
                                 />
                             </div>
                             {/* P4-c: 鮮明度 select 廃止 */}

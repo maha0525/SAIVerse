@@ -592,6 +592,13 @@
     border-color: rgba(250, 82, 82, 0.5);
 }
 
+.editButton:disabled,
+.historyButton:disabled,
+.deleteButton:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
 /* Edit Form */
 .editForm {
     height: 100%;
@@ -1108,21 +1115,411 @@
     font-size: 0.9rem;
     color: #e2e8f0;
     line-height: 1.5;
-    margin-bottom: 0.15rem;
+    margin-bottom: 0.3rem;
 }
 
-:global([data-theme="light"]) .fragmentsSection {
+.fragmentItemRow {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.5rem;
+}
+
+.fragmentItemText {
+    flex: 1;
+    min-width: 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+    max-width: 100%;
+}
+
+.fragmentRowButtons {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    flex-shrink: 0;
+    opacity: 0.65;
+    transition: opacity 0.15s;
+}
+
+.fragmentItem:hover .fragmentRowButtons,
+.fragmentItem:focus-within .fragmentRowButtons {
+    opacity: 1;
+}
+
+.fragmentIconBtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.2rem 0.35rem;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #94a3b8;
+    cursor: pointer;
+    transition: all 0.15s;
+}
+
+.fragmentIconBtn:hover:not(:disabled) {
+    background: rgba(77, 171, 247, 0.15);
+    border-color: rgba(77, 171, 247, 0.35);
+    color: #4dabf7;
+}
+
+.fragmentIconDeleteBtn:hover:not(:disabled) {
+    background: rgba(250, 82, 82, 0.15);
+    border-color: rgba(250, 82, 82, 0.35);
+    color: #fa5252;
+}
+
+.fragmentIconBtn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+}
+
+.fragmentInlineEditor {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    margin: 0.25rem 0;
+}
+
+.fragmentInlineActions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.4rem;
+}
+
+.fragmentInlineConfirm {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    flex-shrink: 0;
+    flex-wrap: wrap;
+}
+
+.fragmentConfirmText {
+    font-size: 0.78rem;
+    color: #fa5252;
+}
+
+.fragmentInlineCancelBtn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.2rem 0.55rem;
+    font-size: 0.78rem;
+    border-radius: 4px;
+    border: 1px solid #444;
+    background: rgba(134, 142, 150, 0.12);
+    color: #adb5bd;
+    cursor: pointer;
+}
+
+.fragmentInlineCancelBtn:hover:not(:disabled) {
+    background: rgba(134, 142, 150, 0.22);
+}
+
+.fragmentInlineSaveBtn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.2rem 0.6rem;
+    font-size: 0.78rem;
+    border-radius: 4px;
+    border: 1px solid rgba(77, 171, 247, 0.5);
+    background: rgba(77, 171, 247, 0.2);
+    color: #4dabf7;
+    cursor: pointer;
+}
+
+.fragmentInlineSaveBtn:hover:not(:disabled) {
+    background: rgba(77, 171, 247, 0.3);
+}
+
+.fragmentInlineDeleteConfirmBtn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.2rem 0.6rem;
+    font-size: 0.78rem;
+    border-radius: 4px;
+    border: 1px solid rgba(250, 82, 82, 0.5);
+    background: rgba(250, 82, 82, 0.2);
+    color: #fa5252;
+    cursor: pointer;
+}
+
+.fragmentInlineDeleteConfirmBtn:hover:not(:disabled) {
+    background: rgba(250, 82, 82, 0.3);
+}
+
+/* Edit-form Fragments section */
+.fragmentsEditSection {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid #334155;
+}
+
+.fragmentsEditHeader {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+.fragmentsEditLabel {
+    font-size: 0.9rem;
+    font-weight: 600;
+    color: #cbd5e1;
+}
+
+.fragmentsEditBadges {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.fragmentEditedBadge {
+    font-size: 0.75rem;
+    padding: 0.1rem 0.5rem;
+    border-radius: 999px;
+    background: rgba(77, 171, 247, 0.18);
+    color: #4dabf7;
+    border: 1px solid rgba(77, 171, 247, 0.35);
+}
+
+.fragmentDeletedBadge {
+    font-size: 0.75rem;
+    padding: 0.1rem 0.5rem;
+    border-radius: 999px;
+    background: rgba(250, 82, 82, 0.18);
+    color: #fa5252;
+    border: 1px solid rgba(250, 82, 82, 0.35);
+}
+
+.fragmentsNoticeHint {
+    margin: 0;
+    font-size: 0.78rem;
+    color: #94a3b8;
+}
+
+.fragmentEditList {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.fragmentEditRow {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.5rem;
+    padding: 0.45rem;
+    border-radius: 6px;
+    border: 1px solid #333;
+    background: rgba(255, 255, 255, 0.02);
+}
+
+.fragmentEditRowModified {
+    border-color: rgba(77, 171, 247, 0.45);
+    background: rgba(77, 171, 247, 0.06);
+}
+
+.fragmentEditRowDeleted {
+    border-color: rgba(250, 82, 82, 0.45);
+    background: rgba(250, 82, 82, 0.06);
+}
+
+.fragmentEditInputWrap {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+}
+
+.fragmentEditTextarea {
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+    background: #2c2e33;
+    border: 1px solid #444;
+    border-radius: 5px;
+    padding: 0.45rem 0.65rem;
+    color: #e0e0e0;
+    font-size: 0.88rem;
+    font-family: inherit;
+    line-height: 1.45;
+    resize: vertical;
+    min-height: 52px;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+}
+
+.fragmentEditTextarea:focus {
+    outline: none;
+    border-color: #4dabf7;
+}
+
+.fragmentEditRowDeleted .fragmentEditTextarea {
+    text-decoration: line-through;
+    opacity: 0.55;
+}
+
+.fragmentRowStatusDeleted {
+    font-size: 0.72rem;
+    color: #fa5252;
+}
+
+.fragmentRowStatusEdited {
+    font-size: 0.72rem;
+    color: #4dabf7;
+}
+
+.fragmentDeleteBtn,
+.fragmentUndoBtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.4rem;
+    border-radius: 5px;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: all 0.15s;
+}
+
+.fragmentDeleteBtn {
+    background: rgba(250, 82, 82, 0.1);
+    border: 1px solid rgba(250, 82, 82, 0.3);
+    color: #fa5252;
+}
+
+.fragmentDeleteBtn:hover:not(:disabled) {
+    background: rgba(250, 82, 82, 0.22);
+    border-color: #fa5252;
+}
+
+.fragmentUndoBtn {
+    background: rgba(77, 171, 247, 0.12);
+    border: 1px solid rgba(77, 171, 247, 0.35);
+    color: #4dabf7;
+}
+
+.fragmentUndoBtn:hover:not(:disabled) {
+    background: rgba(77, 171, 247, 0.24);
+    border-color: #4dabf7;
+}
+
+:global([data-theme="light"]) .fragmentsSection,
+:global([data-theme="light"]) .fragmentsEditSection {
     border-top-color: #e2e8f0;
 }
 
-:global([data-theme="light"]) .fragmentsTitle {
-    color: #64748b;
+:global([data-theme="light"]) .fragmentsTitle,
+:global([data-theme="light"]) .fragmentsEditLabel {
+    color: #475569;
 }
 
 :global([data-theme="light"]) .fragmentDate {
-    color: #94a3b8;
+    color: #64748b;
 }
 
 :global([data-theme="light"]) .fragmentItem {
     color: #1e293b;
+}
+
+:global([data-theme="light"]) .fragmentsNoticeHint {
+    color: #64748b;
+}
+
+:global([data-theme="light"]) .fragmentIconBtn {
+    color: #64748b;
+}
+
+:global([data-theme="light"]) .fragmentIconBtn:hover:not(:disabled) {
+    background: rgba(37, 99, 235, 0.1);
+    border-color: rgba(37, 99, 235, 0.3);
+    color: #2563eb;
+}
+
+:global([data-theme="light"]) .fragmentIconDeleteBtn:hover:not(:disabled) {
+    background: rgba(220, 38, 38, 0.1);
+    border-color: rgba(220, 38, 38, 0.3);
+    color: #dc2626;
+}
+
+:global([data-theme="light"]) .fragmentInlineCancelBtn {
+    border-color: #cbd5e1;
+    background: #f1f5f9;
+    color: #475569;
+}
+
+:global([data-theme="light"]) .fragmentInlineSaveBtn {
+    border-color: rgba(37, 99, 235, 0.4);
+    background: rgba(37, 99, 235, 0.1);
+    color: #2563eb;
+}
+
+:global([data-theme="light"]) .fragmentInlineDeleteConfirmBtn {
+    border-color: rgba(220, 38, 38, 0.4);
+    background: rgba(220, 38, 38, 0.1);
+    color: #dc2626;
+}
+
+:global([data-theme="light"]) .fragmentEditRow {
+    border-color: #e2e8f0;
+    background: #f8fafc;
+}
+
+:global([data-theme="light"]) .fragmentEditRowModified {
+    border-color: rgba(37, 99, 235, 0.4);
+    background: rgba(37, 99, 235, 0.05);
+}
+
+:global([data-theme="light"]) .fragmentEditRowDeleted {
+    border-color: rgba(220, 38, 38, 0.4);
+    background: rgba(220, 38, 38, 0.05);
+}
+
+:global([data-theme="light"]) .fragmentEditTextarea {
+    background: #ffffff;
+    border-color: #cbd5e1;
+    color: #1f2937;
+}
+
+:global([data-theme="light"]) .fragmentEditedBadge,
+:global([data-theme="light"]) .fragmentRowStatusEdited {
+    color: #2563eb;
+}
+
+:global([data-theme="light"]) .fragmentDeletedBadge,
+:global([data-theme="light"]) .fragmentRowStatusDeleted,
+:global([data-theme="light"]) .fragmentConfirmText {
+    color: #dc2626;
+}
+
+:global([data-theme="light"]) .fragmentDeleteBtn {
+    background: rgba(220, 38, 38, 0.08);
+    border-color: rgba(220, 38, 38, 0.3);
+    color: #dc2626;
+}
+
+:global([data-theme="light"]) .fragmentDeleteBtn:hover:not(:disabled) {
+    background: rgba(220, 38, 38, 0.16);
+    border-color: #dc2626;
+}
+
+:global([data-theme="light"]) .fragmentUndoBtn {
+    background: rgba(37, 99, 235, 0.08);
+    border-color: rgba(37, 99, 235, 0.3);
+    color: #2563eb;
+}
+
+:global([data-theme="light"]) .fragmentUndoBtn:hover:not(:disabled) {
+    background: rgba(37, 99, 235, 0.16);
+    border-color: #2563eb;
 }
