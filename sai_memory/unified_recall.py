@@ -589,6 +589,55 @@ def embed_memopedia_fragments(
     return total
 
 
+def embed_memopedia_fragment_ids(
+    conn: sqlite3.Connection,
+    embedder,
+    fragment_ids: List[str],
+    *,
+    batch_size: int = 64,
+    db_lock: Optional[Any] = None,
+) -> int:
+    """Generate and store embeddings for specific Memopedia fragment IDs only.
+
+    Used after UI fragment edits so corrected memories become semantically
+    searchable immediately without scanning or embedding the entire backlog.
+    """
+    unique_ids = list(dict.fromkeys(fid for fid in fragment_ids if fid))
+    if not unique_ids:
+        return 0
+
+    from contextlib import nullcontext
+
+    step = max(1, int(batch_size))
+    total = 0
+    for start in range(0, len(unique_ids), step):
+        chunk_ids = unique_ids[start:start + step]
+        placeholders = ",".join("?" for _ in chunk_ids)
+        with (db_lock if db_lock is not None else nullcontext()):
+            rows = conn.execute(
+                f"""
+                SELECT f.id, f.content, p.title
+                FROM memopedia_fragments f
+                LEFT JOIN memopedia_pages p ON f.entity_id = p.id
+                WHERE f.id IN ({placeholders})
+                """,
+                tuple(chunk_ids),
+            ).fetchall()
+
+        if not rows:
+            continue
+
+        ids = [row[0] for row in rows]
+        texts = [_fragment_embed_text(row[1], row[2]) for row in rows]
+        vectors = embedder.embed(texts, is_query=False)
+        stored, _skipped = _store_unchanged(
+            conn, ids, texts, vectors, _current_fragment_text, store_fragment_embedding,
+            db_lock=db_lock,
+        )
+        total += stored
+    return total
+
+
 # ---------------------------------------------------------------------------
 # Unified search
 # ---------------------------------------------------------------------------

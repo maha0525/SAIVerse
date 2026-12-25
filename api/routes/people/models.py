@@ -384,6 +384,17 @@ class ReembedStatusResponse(BaseModel):
 # Memopedia Models
 # -----------------------------------------------------------------------------
 
+class MemopediaFragmentUpdateItem(BaseModel):
+    id: str
+    content: str
+    source_date: Optional[str] = None
+
+
+class UpdateMemopediaFragmentRequest(BaseModel):
+    content: str
+    source_date: Optional[str] = None
+
+
 class UpdateMemopediaPageRequest(BaseModel):
     title: Optional[str] = None
     summary: Optional[str] = None
@@ -391,6 +402,8 @@ class UpdateMemopediaPageRequest(BaseModel):
     keywords: Optional[List[str]] = None
     # P4-c: vividness は廃止。フィールドを除去した。
     is_trunk: Optional[bool] = None
+    fragment_updates: Optional[List[MemopediaFragmentUpdateItem]] = None
+    fragment_deletes: Optional[List[str]] = None
 
 
 class CreateMemopediaPageRequest(BaseModel):

@@ -4399,14 +4399,6 @@
     "ja": "ページの概要",
     "en": "Page summary"
   },
-  "components.memory.MemopediaViewer.text080": {
-    "ja": "キーワード (カンマ区切り)",
-    "en": "Keywords (comma-separated)"
-  },
-  "components.memory.MemopediaViewer.text081": {
-    "ja": "キーワード1, キーワード2, ...",
-    "en": "keyword1, keyword2, ..."
-  },
   "components.memory.MemopediaViewer.text082": {
     "ja": "Trunkとして作成",
     "en": "Create as trunk"
@@ -4490,6 +4482,62 @@
   "components.memory.MemopediaViewer.text102": {
     "ja": "ページを表示",
     "en": "View page"
+  },
+  "components.memory.MemopediaViewer.text103": {
+    "ja": "Fragmentの内容が空の項目があります。空にする代わりに削除してください。",
+    "en": "One or more fragments are empty. Delete them instead of leaving them blank."
+  },
+  "components.memory.MemopediaViewer.text104": {
+    "ja": "Fragmentを編集",
+    "en": "Edit fragment"
+  },
+  "components.memory.MemopediaViewer.text105": {
+    "ja": "Fragmentを削除",
+    "en": "Delete fragment"
+  },
+  "components.memory.MemopediaViewer.text106": {
+    "ja": "削除を取り消す",
+    "en": "Undo delete"
+  },
+  "components.memory.MemopediaViewer.text107": {
+    "ja": "削除予定",
+    "en": "Marked for deletion"
+  },
+  "components.memory.MemopediaViewer.text108": {
+    "ja": "変更あり",
+    "en": "Edited"
+  },
+  "components.memory.MemopediaViewer.text109": {
+    "ja": "編集 {p1} 件",
+    "en": "{p1} edited"
+  },
+  "components.memory.MemopediaViewer.text110": {
+    "ja": "削除 {p1} 件",
+    "en": "{p1} to delete"
+  },
+  "components.memory.MemopediaViewer.text111": {
+    "ja": "Fragmentの更新に失敗しました: {p1}",
+    "en": "Failed to update fragment: {p1}"
+  },
+  "components.memory.MemopediaViewer.text112": {
+    "ja": "Fragmentの更新に失敗しました",
+    "en": "Failed to update fragment"
+  },
+  "components.memory.MemopediaViewer.text113": {
+    "ja": "Fragmentの削除に失敗しました: {p1}",
+    "en": "Failed to delete fragment: {p1}"
+  },
+  "components.memory.MemopediaViewer.text114": {
+    "ja": "Fragmentの削除に失敗しました",
+    "en": "Failed to delete fragment"
+  },
+  "components.memory.MemopediaViewer.text115": {
+    "ja": "このFragmentを削除しますか？",
+    "en": "Delete this fragment?"
+  },
+  "components.memory.MemopediaViewer.text116": {
+    "ja": "記憶断片の編集・削除は次回のやり取り時にペルソナへ知覚通知されます",
+    "en": "Edits and deletions to fragments are delivered to the persona via perception notice on the next turn"
   },
   "components.memory.MemoryBrowser.text001": {
     "ja": "ペルソナが気に留めた言葉 ({p1})",

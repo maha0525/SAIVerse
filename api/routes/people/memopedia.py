@@ -1,16 +1,18 @@
 import contextlib
+import json
 import logging
 import os
 import threading
 import uuid
 from pathlib import Path
-from typing import Dict, Any
+from typing import Dict, Any, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from api.deps import get_manager
 from saiverse.data_paths import get_personas_dir
 from .models import (
     UpdateMemopediaPageRequest,
+    UpdateMemopediaFragmentRequest,
     CreateMemopediaPageRequest,
     SetTrunkRequest,
     SetImportantRequest,
@@ -44,6 +46,105 @@ def _get_memopedia(adapter):
     """
     from sai_memory.memopedia import Memopedia
     return Memopedia(adapter.conn, db_lock=adapter._db_lock)
+
+
+def _serialize_fragment(frag) -> Dict[str, Any]:
+    return {
+        "id": frag.id,
+        "content": frag.content,
+        "source_date": frag.source_date,
+        "chronicle_entry_id": frag.chronicle_entry_id,
+        "created_at": frag.created_at,
+    }
+
+
+def _notify_memopedia_fragment_correction(
+    adapter,
+    *,
+    page_id: str,
+    page_title: str,
+    page_short_id: Optional[int],
+    fragment_id: str,
+    action: str,
+    before_content: str,
+    after_content: Optional[str] = None,
+    before_date: Optional[str] = None,
+    after_date: Optional[str] = None,
+) -> None:
+    """Fragment の訂正・削除を知覚バッファへ積む (次の Beat/Pulse 頭でペルソナが知覚)。
+
+    コア記憶訂正 (api/routes/people/core_memory.py の _notify_persona_correction) と
+    同じ仮想センサー方式: 記憶を黙って書き換えず、ペルソナ本人が何がどう変わったかを
+    知覚バッファ経由で認識できるようにする。
+    push 失敗は API 応答を妨げない (WARNING に落として続行)。
+    """
+    if adapter is None or not getattr(adapter, "is_ready", lambda: False)():
+        return
+    push_fn = getattr(adapter, "push_perception", None)
+    if not callable(push_fn):
+        return
+
+    ref_suffix = f"（memopedia:{page_short_id}）" if page_short_id is not None else ""
+    if action == "edit":
+        lines = [
+            f"ユーザーがあなたの Memopedia「{page_title}」{ref_suffix}の記憶断片を訂正しました。",
+            f"変更前: {before_content}",
+            f"変更後: {after_content or ''}",
+        ]
+        if before_date != after_date:
+            lines.append(f"日付: {before_date or '不明'} → {after_date or '不明'}")
+        notice = "\n".join(lines)
+    elif action == "delete":
+        notice = (
+            f"ユーザーがあなたの Memopedia「{page_title}」{ref_suffix}の記憶断片を削除しました。\n"
+            f"削除された内容: {before_content}"
+        )
+    else:
+        return
+
+    try:
+        metadata = json.dumps(
+            {
+                "page_id": page_id,
+                "page_title": page_title,
+                "fragment_id": fragment_id,
+                "action": action,
+            },
+            ensure_ascii=False,
+        )
+        push_fn(
+            "memopedia_correction",
+            notice,
+            reduce_key=f"memopedia_frag:{fragment_id}",
+            metadata=metadata,
+        )
+    except Exception:
+        LOGGER.warning(
+            "[memopedia] fragment correction perception push failed page=%s fragment=%s",
+            page_id, fragment_id, exc_info=True,
+        )
+
+
+def _reembed_updated_fragments(adapter, fragment_ids: List[str]) -> None:
+    """編集された Fragment だけを再埋め込みする (失敗しても保存成功は壊さない)。"""
+    if not fragment_ids or adapter is None:
+        return
+    can_embed = getattr(adapter, "can_embed", None)
+    if not callable(can_embed) or not can_embed():
+        return
+    try:
+        from sai_memory.unified_recall import embed_memopedia_fragment_ids
+        embed_memopedia_fragment_ids(
+            adapter.conn,
+            adapter.embedder,
+            fragment_ids,
+            db_lock=adapter._db_lock,
+        )
+    except Exception:
+        LOGGER.warning(
+            "[memopedia] fragment re-embedding failed ids=%s (will retry at next metabolism)",
+            fragment_ids, exc_info=True,
+        )
 
 
 def _adapter_db_lock(manager, persona_id: str):
@@ -174,45 +275,81 @@ def update_memopedia_page(
     request: UpdateMemopediaPageRequest,
     manager = Depends(get_manager)
 ):
-    """Update a Memopedia page (title, summary, content, keywords)."""
+    """Update a Memopedia page (title, summary, content, keywords) and optionally its fragments."""
     if page_id.startswith("root_"):
         raise HTTPException(status_code=400, detail="Cannot edit root pages")
-    
+
     from sai_memory.memopedia import ChronicleProtectedError
+
+    frag_updates = [
+        (
+            item.id,
+            item.content,
+            item.source_date,
+            "source_date" in getattr(item, "model_fields_set", set()),
+        )
+        for item in (request.fragment_updates or [])
+    ]
+    frag_deletes = list(request.fragment_deletes or [])
 
     with get_adapter(persona_id, manager) as adapter:
         try:
             memopedia = _get_memopedia(adapter)
-            # 事前検証 (2026-08-19 Codex 第五巡 #2): chronicle × is_trunk=True は
-            # **update_page より前に** 409 で止める。update_page 確定後に
-            # set_trunk で弾くと、本文だけ変わって trunk 化は拒否という部分適用
-            # (409 なのにページは変わった) になる。
-            if request.is_trunk:
-                page = memopedia.get_page(page_id)
-                if page is not None and page.category == "chronicle":
-                    raise HTTPException(
-                        status_code=409,
-                        detail=str(
-                            ChronicleProtectedError(page_id, "trunk promotion")
-                        ),
-                    )
-            updated = memopedia.update_page(
-                page_id,
-                title=request.title,
-                summary=request.summary,
-                content=request.content,
-                keywords=request.keywords,
-                edit_source="manual_ui",
-            )
-            if request.is_trunk is not None:
-                try:
-                    memopedia.set_trunk(page_id, request.is_trunk)
-                except ChronicleProtectedError as exc:
-                    # 保険 (事前検証との ms 級競合)。保護は 404 と区別して 409。
-                    raise HTTPException(status_code=409, detail=str(exc))
-                updated = memopedia.get_page(page_id)
-            if not updated:
+            try:
+                edit_result = memopedia.apply_page_and_fragment_edits(
+                    page_id,
+                    title=request.title,
+                    summary=request.summary,
+                    content=request.content,
+                    keywords=request.keywords,
+                    is_trunk=request.is_trunk,
+                    fragment_updates=frag_updates,
+                    fragment_deletes=frag_deletes,
+                    edit_source="manual_ui",
+                )
+            except ChronicleProtectedError as exc:
+                raise HTTPException(status_code=409, detail=str(exc))
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+            except LookupError as exc:
+                raise HTTPException(status_code=404, detail=str(exc))
+
+            if edit_result is None:
                 raise HTTPException(status_code=404, detail="Page not found")
+
+            updated = edit_result.page
+            # Fragment の変更・削除を知覚バッファへ通知 (ロック外)
+            for upd in edit_result.fragment_updates:
+                _notify_memopedia_fragment_correction(
+                    adapter,
+                    page_id=updated.id,
+                    page_title=updated.title,
+                    page_short_id=updated.short_id,
+                    fragment_id=upd.after.id,
+                    action="edit",
+                    before_content=upd.before.content,
+                    after_content=upd.after.content,
+                    before_date=upd.before.source_date,
+                    after_date=upd.after.source_date,
+                )
+            for deleted in edit_result.fragment_deletes:
+                _notify_memopedia_fragment_correction(
+                    adapter,
+                    page_id=updated.id,
+                    page_title=updated.title,
+                    page_short_id=updated.short_id,
+                    fragment_id=deleted.id,
+                    action="delete",
+                    before_content=deleted.content,
+                )
+
+            if edit_result.fragment_updates:
+                _reembed_updated_fragments(
+                    adapter,
+                    [upd.after.id for upd in edit_result.fragment_updates],
+                )
+
+            fragments = memopedia.get_fragments(page_id)
             return {
                 "success": True,
                 "page": {
@@ -222,7 +359,121 @@ def update_memopedia_page(
                     "content": updated.content,
                     "keywords": updated.keywords,
                     "is_trunk": updated.is_trunk,
-                }
+                },
+                "fragments": [_serialize_fragment(f) for f in fragments],
+                "fragments_updated": len(edit_result.fragment_updates),
+                "fragments_deleted": len(edit_result.fragment_deletes),
+            }
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Memopedia error: {e}")
+
+
+@router.put("/{persona_id}/memopedia/pages/{page_id}/fragments/{fragment_id}")
+def update_memopedia_fragment(
+    persona_id: str,
+    page_id: str,
+    fragment_id: str,
+    request: UpdateMemopediaFragmentRequest,
+    manager = Depends(get_manager),
+):
+    """Update a single Memopedia fragment and notify the persona via perception buffer."""
+    if page_id.startswith("root_"):
+        raise HTTPException(status_code=400, detail="Cannot edit fragments on root pages")
+
+    from sai_memory.memopedia import ChronicleProtectedError
+
+    update_source_date = "source_date" in getattr(request, "model_fields_set", set())
+    with get_adapter(persona_id, manager) as adapter:
+        try:
+            memopedia = _get_memopedia(adapter)
+            try:
+                res = memopedia.update_fragment(
+                    fragment_id,
+                    content=request.content,
+                    source_date=request.source_date,
+                    update_source_date=update_source_date,
+                    expected_page_id=page_id,
+                )
+            except ChronicleProtectedError as exc:
+                raise HTTPException(status_code=409, detail=str(exc))
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+
+            if res is None:
+                raise HTTPException(status_code=404, detail="Fragment not found")
+
+            page = memopedia.get_page(page_id)
+            if res.changed:
+                _notify_memopedia_fragment_correction(
+                    adapter,
+                    page_id=page_id,
+                    page_title=page.title if page else page_id,
+                    page_short_id=page.short_id if page else None,
+                    fragment_id=res.after.id,
+                    action="edit",
+                    before_content=res.before.content,
+                    after_content=res.after.content,
+                    before_date=res.before.source_date,
+                    after_date=res.after.source_date,
+                )
+                _reembed_updated_fragments(adapter, [res.after.id])
+
+            return {
+                "success": True,
+                "changed": res.changed,
+                "fragment": _serialize_fragment(res.after),
+            }
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Memopedia error: {e}")
+
+
+@router.delete("/{persona_id}/memopedia/pages/{page_id}/fragments/{fragment_id}")
+def delete_memopedia_fragment(
+    persona_id: str,
+    page_id: str,
+    fragment_id: str,
+    manager = Depends(get_manager),
+):
+    """Delete a single Memopedia fragment and notify the persona via perception buffer."""
+    if page_id.startswith("root_"):
+        raise HTTPException(status_code=400, detail="Cannot delete fragments on root pages")
+
+    from sai_memory.memopedia import ChronicleProtectedError
+
+    with get_adapter(persona_id, manager) as adapter:
+        try:
+            memopedia = _get_memopedia(adapter)
+            page = memopedia.get_page(page_id)
+            try:
+                deleted = memopedia.delete_fragment(
+                    fragment_id,
+                    expected_page_id=page_id,
+                )
+            except ChronicleProtectedError as exc:
+                raise HTTPException(status_code=409, detail=str(exc))
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+
+            if deleted is None:
+                raise HTTPException(status_code=404, detail="Fragment not found")
+
+            _notify_memopedia_fragment_correction(
+                adapter,
+                page_id=page_id,
+                page_title=page.title if page else page_id,
+                page_short_id=page.short_id if page else None,
+                fragment_id=deleted.id,
+                action="delete",
+                before_content=deleted.content,
+            )
+
+            return {
+                "success": True,
+                "deleted_fragment_id": deleted.id,
             }
         except HTTPException:
             raise
